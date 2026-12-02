@@ -9,6 +9,7 @@ import { getActiveView, insertText } from "../editor/commands";
 import { index } from "../editor/projectIndex";
 import SetupDialog, { useSetupAutoPrompt } from "./SetupDialog";
 import { EXE, KEYCHAIN, joinPath, kbd, IS_MAC } from "../platform";
+import { SPELL_DIALECTS, dialectLabel } from "../settings";
 
 export default function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -248,8 +249,11 @@ function SettingsDialog({ tab, onClose }: { tab?: string; onClose: () => void })
               </div>
               <label>Language</label>
               <select className="select" value={st.lint.dialect} onChange={(e) => set({ lint: { dialect: e.target.value } })}>
-                <option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="en-CA">English (Canada)</option><option value="en-AU">English (Australia)</option>
+                {SPELL_DIALECTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
+              <div className="small faint" style={{ gridColumn: "2" }}>
+                Scientific terms, common abbreviations and units are built in, and the names and title words of each project's bibliography (.bib files, thebibliography) are accepted automatically.
+              </div>
               <label>Personal dictionary</label>
               <LinesTextarea rows={6} values={st.lint.userWords} onCommit={(userWords) => set({ lint: { userWords } })} />
               <label>Ignored rules</label>
@@ -521,8 +525,13 @@ function ProjectSettings() {
         <option value="auto">Automatic (detect BibTeX / Biber)</option><option value="bibtex">BibTeX</option><option value="biber">Biber</option><option value="none">None</option>
       </select>
       <label>Spell-check language</label>
-      <select className="select" value={p.meta.spellLanguage} onChange={(e) => s.updateMeta({ spellLanguage: e.target.value })}>
-        <option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="en-CA">English (Canada)</option><option value="en-AU">English (Australia)</option>
+      <select
+        className="select"
+        value={p.meta.spellLanguageChosen ? p.meta.spellLanguage : ""}
+        onChange={(e) => s.updateMeta(e.target.value ? { spellLanguage: e.target.value, spellLanguageChosen: true } : { spellLanguage: "", spellLanguageChosen: false })}
+      >
+        <option value="">Same as app setting ({dialectLabel(s.settings.lint.dialect)})</option>
+        {SPELL_DIALECTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
       <label>Shell escape</label>
       <label className="check"><input type="checkbox" checked={p.meta.shellEscape} onChange={(e) => s.updateMeta({ shellEscape: e.target.checked })} /> Allow -shell-escape (needed for minted, svg; Overleaf enables it)</label>

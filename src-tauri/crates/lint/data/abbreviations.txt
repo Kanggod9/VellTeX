@@ -1,0 +1,23 @@
+# Abbreviations used in academic writing, and units (see README.md for the format).
+# Abbreviations are listed without their period (`Eq.` is the word `Eq` followed by a period).
+
+# ---------------------------------------------------------------- references to parts of a document
+Eq Eqs Eqn Eqns eq eqs eqn eqns Fig Figs fig figs Ref Refs ref refs Sec Secs Sect Sects sec secs
+Tab Tabs Tbl tab App Apps Appx Chap Chaps Ch Thm Thms Lem Lems Prop Props Cor Cors Def Defs Rem Rems
+Ex Exs Alg Algs Lst Supp Suppl Suppls Vol Vols vol vols No Nos pp ed eds Ed Eds Rev Lett Phys Appl
+Opt Nat Commun Sci Adv Proc Natl Acad Mater Chem Soc Nanotechnol Photon Photonics Quantum Inf Comput
+Math Stat Ann Annu Res Int Conf Symp Trans IEEE Mech Comm Biol Med Eng Electron Lett Express
+
+# ---------------------------------------------------------------- Latin and other abbreviations
+cf viz resp approx ca vs etc wrt iff ibid et al op cit sic Dr Prof Mr Mrs Ms Jr Sr th st nd rd
+id est exempli gratia inter alia mutatis mutandis ceteris paribus vice versa per se ab initio
+in situ ex situ in vivo in vitro ex vivo de novo et seq
+
+# ---------------------------------------------------------------- units
+nm pm fm um mm cm dm km Mpc kpc pc ns ps fs ms Hz kHz MHz GHz THz PHz mHz eV meV keV MeV GeV TeV
+ueV neV mW kW GW nW pW fW uW mJ kJ nJ pJ fJ uJ mA nA pA uA mV kV uV nV mT nT uT Pa kPa MPa GPa hPa
+mbar Torr mTorr atm psi rpm dB dBm dBc dBi mol mmol umol nmol pmol fmol mL uL nL ml ul nl mg ug ng
+pg kg Da kDa MDa ppm ppb ppt wt Gy mGy Sv mSv Bq kBq MBq Ci mCi lm lx sr mrad urad nrad arcsec
+arcmin Ohm kOhm MOhm mOhm mS uS nF pF fF uF mF nH uH mH Wb Oe kOe emu erg ergs dyn Jy mJy uJy cal
+kcal kWh MWh GWh TWh Wh mAh Ah mK nK uK fps dpi ppi Mbps Gbps kbps kB MB GB TB KiB MiB GiB TiB
+μm μs μW μJ μeV μL μl μg μmol μF μH μA μV μT μrad μK μN μPa μS μΩ kΩ MΩ mΩ

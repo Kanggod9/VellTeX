@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
-import { forceLinting, diagnosticCount, nextDiagnostic } from "@codemirror/lint";
+import { diagnosticCount, nextDiagnostic } from "@codemirror/lint";
 import { undo, redo } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import {
@@ -13,12 +13,13 @@ import { api, errMsg } from "../api";
 import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced } from "../docs";
 import { buildExtensions, reconfigureAll } from "../editor/setup";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
-import { setLintFile } from "../editor/lint";
+import { setLintFile, requestRelint } from "../editor/lint";
 import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
 import { MenuButton } from "./ui";
 import SymbolPalette from "./SymbolPalette";
 import HistoryView from "./HistoryView";
 import { kbd } from "../platform";
+import { dialectLabel, effectiveDialect } from "../settings";
 
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|pdf|eps|tiff?|zip|gz|ttf|otf|woff2?)$/i;
 
@@ -147,12 +148,14 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     if (v) reconfigureAll(v, settings, dark);
   }, [settings.editor, settings.lint, dark]);
 
-  // Re-lint after a compile (to show compile errors inline).
+  // Re-lint after a compile (to show compile errors inline) and when the project's spell-check
+  // language or dictionary changes.
   const result = s.compile.result;
+  const meta = s.project?.meta;
   useEffect(() => {
     const v = viewRef.current;
-    if (v) forceLinting(v);
-  }, [result]);
+    if (v) requestRelint(v);
+  }, [result, meta?.spellLanguage, meta?.spellLanguageChosen, meta?.dictionary]);
 
   // External reload of a clean document.
   useEffect(() => { const un = onDocReplaced((f) => {
@@ -269,7 +272,9 @@ export default function EditorPane({ dark }: { dark: boolean }) {
           </span>
         )}
         <span className="item click" onClick={() => s.setDialog({ kind: "wordcount" })}>Word count</span>
-        <span className="item">{project?.meta.spellLanguage || settings.lint.dialect}</span>
+        <span className="item" title={`Spell-check language: ${dialectLabel(effectiveDialect(project?.meta, settings.lint.dialect))}`}>
+          {((d) => (d === "en" ? "en (US/UK)" : d))(effectiveDialect(project?.meta, settings.lint.dialect))}
+        </span>
         <span className="item">{s.settings.compile.autoCompile ? "Auto-compile on" : "Auto-compile off"}</span>
       </div>
     </div>

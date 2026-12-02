@@ -5,7 +5,8 @@ VellTeX is a local, Overleaf-compatible LaTeX editor.
 * **Shell:** Tauri 2 (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Rust backend, React +
   TypeScript + CodeMirror 6 + pdf.js frontend.
 * **TeX core:** the user's TeX distribution (TeX Live, MacTeX, TinyTeX, MiKTeX or distribution packages), or a
-  TeX Live installed by the built-in setup into the app's data folder. A portable `texlive/` folder next to
+  TeX Live installed by the built-in setup (by default into the app's data folder; the user may choose
+  another folder, and the setting `tex.binDir` then points at it). A portable `texlive/` folder next to
   the executable (or in the repository, for development) is also detected.
 * **Toolchain:** stable Rust and Node 22+. Always spawn external programs by **absolute path** (Windows can be
   configured with `NoDefaultCurrentDirectoryInExePath`, and macOS GUI apps do not inherit the shell `PATH`).
@@ -161,10 +162,13 @@ pub struct LintOptions {
     pub structure: bool,       // LaTeX syntax/style checks
     pub spelling: bool,
     pub grammar: bool,
-    pub dialect: String,       // "en-US" | "en-GB" | "en-CA" | "en-AU"
+    pub dialect: String,       // "en" (US + UK spellings, default) | "en-US" | "en-GB" | "en-CA" | "en-AU"
     pub user_words: Vec<String>,   // user + project dictionary (case-sensitive exact, plus lowercase match)
     pub disabled_rules: Vec<String>,
 }
+pub struct WordSet { /* words accepted as spelled */ }   // WordSet::new(iter)
+pub enum BibSource { BibTeX, LaTeX }
+pub fn bibliography_words(text: &str, source: BibSource) -> Vec<String>;  // names + title words
 pub enum Severity { Error, Warning, Info, Hint }    // serde lowercase
 pub struct LintDiagnostic {
     pub from: usize, pub to: usize,  // **UTF-16 code-unit offsets** into the text (CodeMirror positions)
@@ -178,8 +182,27 @@ pub struct Linter { /* dictionaries/loaded state; Send + Sync */ }
 impl Linter {
     pub fn new() -> Linter;
     pub fn lint(&self, text: &str, opts: &LintOptions) -> Vec<LintDiagnostic>;
+    pub fn lint_with_words(&self, text: &str, opts: &LintOptions, project_words: &WordSet) -> Vec<LintDiagnostic>;
 }
 ```
+
+Spelling and grammar use Harper with academic writing in mind:
+
+* **Vocabulary:** `crates/lint/data/*.txt` (science and academic terms, scientists' names and the
+  adjectives formed from them, abbreviations and units) is merged into Harper's curated dictionary,
+  so Harper neither flags these words nor suggests splitting them (`waveguide` → `wave guide`).
+* **Word formation** (`vocab.rs`): plurals, `-ly` adverbs, common prefixes (`non`, `multi`, `nano`, …),
+  compounds of two nouns of at least four letters each (`wavevector`) and UK → US spelling variants of known words
+  are accepted, with guards against common misspellings (`datas`, `basicly`, `untill`, `misspeled`).
+* **Names:** a capitalized word before "et al." is a name; the app passes the names and title words of
+  the project's bibliography (`.bib` files and `thebibliography` blocks, see `src-tauri/src/bibwords.rs`,
+  cached per file) as `project_words`.
+* **Grammar:** rules that misread technical prose are off (`InflectedVerbAfterTo`: "to excited
+  states") or filtered (hyphenated compounds, `(a)` panel labels, mass-noun findings only for nouns
+  that are uncountable in academic English too, such as `information`); pure style opinions (Oxford comma,
+  `all of the`) are off and the comma after discourse markers is shown as information.
+* A project's spell-check language overrides the app setting only when chosen for that project
+  (`spellLanguageChosen`).
 
 ---
 

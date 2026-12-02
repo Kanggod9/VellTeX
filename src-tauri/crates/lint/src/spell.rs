@@ -6,16 +6,21 @@
 //!   edited paragraph is re-checked. The cache stores raw results; per-call options (user
 //!   words, enabled categories, disabled rules) are applied afterwards.
 //! * Cold runs over many chunks are spread across threads.
+//! * The dictionary is harper's curated one plus the bundled vocabulary ([`crate::vocab`]);
+//!   findings are then filtered for academic writing: words that are regular forms of known
+//!   words, names before "et al.", British/American variants (dialect `"en"`), and grammar rules
+//!   that misread technical prose (hyphenated compounds, figure labels, countable technical nouns).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use harper_core::linting::{LintGroup, LintKind, Suggestion};
 use harper_core::parsers::PlainEnglish;
-use harper_core::spell::FstDictionary;
+use harper_core::spell::MergedDictionary;
 use harper_core::{Dialect, Document};
 
 use crate::prose::Chunk;
+use crate::vocab::{self, WordCheck, WordSet};
 use crate::{LintOptions, RawDiag, Severity, MAX_SUGGESTIONS};
 
 /// Maximum number of cached chunk results (per dialect) before old entries are evicted.
@@ -47,16 +52,44 @@ const DISABLED_HARPER_RULES: &[&str] = &[
     "WrongNegative",
     // "over all nodes/pairs/runs" is ubiquitous (and correct) in mathematical writing.
     "Overall",
+    // Both styles are correct; British academic writing usually omits the serial comma.
+    "OxfordComma",
+    // `re-examined`, `pre-existing`, `co-author` are standard spellings.
+    "DisjointPrefixes",
+    // Reads participles used as adjectives as verbs: "transitions to excited states",
+    // "restricted to selected angles".
+    "InflectedVerbAfterTo",
+    // "first introduced in" is not redundant.
+    "RedundantFirsts",
+    // "all of the" is fine.
+    "CondenseAllThe",
 ];
 
-/// Maps a BCP-47-ish dialect string to a harper [`Dialect`] (default: American).
-pub(crate) fn dialect_from_str(s: &str) -> Dialect {
+/// Harper rules about style rather than errors: shown as information, not as warnings.
+const STYLE_RULES: &[&str] = &["harper:DiscourseMarkers"];
+
+/// Open compounds that harper's compound-noun rule wrongly wants closed.
+const OPEN_COMPOUNDS: &[&str] = &["flat line", "flat lines", "per cent"];
+
+/// The dialect a lint call checks against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DialectChoice {
+    pub dialect: Dialect,
+    /// Accept every English spelling variant (`"en"`: US and UK).
+    pub any: bool,
+}
+
+/// Maps a BCP-47-ish dialect string to a harper [`Dialect`]. `"en"` (or an empty string) accepts
+/// US and UK spellings alike; unknown strings mean American.
+pub(crate) fn dialect_from_str(s: &str) -> DialectChoice {
+    let one = |dialect| DialectChoice { dialect, any: false };
     match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-        "en-gb" | "en-uk" | "gb" | "uk" | "british" => Dialect::British,
-        "en-ca" | "ca" | "canadian" => Dialect::Canadian,
-        "en-au" | "au" | "australian" => Dialect::Australian,
-        "en-in" | "in" | "indian" => Dialect::Indian,
-        _ => Dialect::American,
+        "" | "en" | "en-any" | "any" | "english" => DialectChoice { dialect: Dialect::American, any: true },
+        "en-gb" | "en-uk" | "gb" | "uk" | "british" => one(Dialect::British),
+        "en-ca" | "ca" | "canadian" => one(Dialect::Canadian),
+        "en-au" | "au" | "australian" => one(Dialect::Australian),
+        "en-in" | "in" | "indian" => one(Dialect::Indian),
+        _ => one(Dialect::American),
     }
 }
 
@@ -110,7 +143,7 @@ impl Cache {
 
 /// The harper-backed spelling/grammar engine.
 pub(crate) struct Harper {
-    dict: Arc<FstDictionary>,
+    dict: Arc<MergedDictionary>,
     pools: [Mutex<Vec<LintGroup>>; DIALECTS],
     cache: Mutex<Cache>,
 }
@@ -122,7 +155,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Harper {
     /// Loads the dictionary and prepares (and warms up) an American-English rule set.
     pub(crate) fn new() -> Self {
-        let dict = FstDictionary::curated();
+        let dict = vocab::dictionary();
         let this = Self {
             dict,
             pools: Default::default(),
@@ -157,14 +190,17 @@ impl Harper {
     }
 
     /// Checks `chunks` and appends spelling/grammar diagnostics (byte offsets) to `out`.
+    /// `project_words` are accepted like the user's dictionary.
     pub(crate) fn lint_chunks(
         &self,
         chunks: &[Chunk],
-        dialect: Dialect,
+        choice: DialectChoice,
         opts: &LintOptions,
+        project_words: &WordSet,
         src: &str,
         out: &mut Vec<RawDiag>,
     ) {
+        let dialect = choice.dialect;
         let di = dialect_index(dialect);
         let mut results: Vec<Option<Arc<[CachedLint]>>> = vec![None; chunks.len()];
 
@@ -212,11 +248,18 @@ impl Harper {
         }
 
         // 3. apply per-call options and map back to the source
-        let user = UserWords::new(&opts.user_words);
+        let user = WordSet::new(&opts.user_words);
+        let check = WordCheck {
+            dict: &self.dict,
+            dialect,
+            any_dialect: choice.any,
+            extra: [&user, project_words],
+            memo: Default::default(),
+        };
         for (chunk, lints) in chunks.iter().zip(results) {
             let Some(lints) = lints else { continue };
             for l in lints.iter() {
-                if let Some(d) = to_diag(chunk, l, opts, &user, src) {
+                if let Some(d) = to_diag(chunk, l, opts, &check, src) {
                     out.push(d);
                 }
             }
@@ -283,7 +326,7 @@ impl Harper {
 }
 
 /// Runs harper on one chunk of prose.
-fn lint_text(group: &mut LintGroup, dict: &Arc<FstDictionary>, text: &str) -> Arc<[CachedLint]> {
+fn lint_text(group: &mut LintGroup, dict: &Arc<MergedDictionary>, text: &str) -> Arc<[CachedLint]> {
     let doc = Document::new(text, &PlainEnglish, dict.as_ref());
     let chars = doc.get_source();
     let mut out: Vec<CachedLint> = Vec::new();
@@ -344,6 +387,9 @@ fn looks_like_prose_word(chars: &[char], start: usize, end: usize) -> bool {
     if upper >= 2 && lower == 0 {
         return false; // ACRONYM
     }
+    if upper >= 2 && lower == 1 && word.last() == Some(&'s') {
+        return false; // plural acronym: QDs, LEDs
+    }
     if word
         .windows(2)
         .any(|w| w[0].is_lowercase() && w[1].is_uppercase())
@@ -368,26 +414,32 @@ fn looks_like_prose_word(chars: &[char], start: usize, end: usize) -> bool {
     true
 }
 
-/// The user/project dictionary for one call.
-struct UserWords<'a> {
-    exact: HashSet<&'a str>,
-    lower: HashSet<String>,
+/// The character at char index `i` of `text`, if any.
+fn char_at(text: &str, i: usize) -> Option<char> {
+    text.chars().nth(i)
 }
 
-impl<'a> UserWords<'a> {
-    fn new(words: &'a [String]) -> Self {
-        Self {
-            exact: words.iter().map(|w| w.trim()).collect(),
-            lower: words.iter().map(|w| w.trim().to_lowercase()).collect(),
-        }
-    }
+/// Whether the flagged span `[start, end)` is part of a hyphenated compound (`time-resolved`,
+/// `in-band`), which harper reads as separate words.
+fn in_hyphen_compound(text: &str, start: usize, end: usize) -> bool {
+    let before = start.checked_sub(1).and_then(|i| char_at(text, i)) == Some('-')
+        && start.checked_sub(2).and_then(|i| char_at(text, i)).is_some_and(char::is_alphanumeric);
+    let after = char_at(text, end) == Some('-') && char_at(text, end + 1).is_some_and(char::is_alphanumeric);
+    before || after
+}
 
-    fn contains(&self, word: &str) -> bool {
-        if self.exact.is_empty() {
-            return false;
-        }
-        self.exact.contains(word) || self.lower.contains(&word.to_lowercase())
-    }
+/// Whether the span is an enumeration label such as the `(a)` of a figure panel or an `a)` item.
+fn is_enumeration_label(text: &str, start: usize, end: usize) -> bool {
+    let prev = start.checked_sub(1).and_then(|i| char_at(text, i));
+    let next = char_at(text, end);
+    next == Some(')') && (prev == Some('(') || prev.is_none_or(char::is_whitespace))
+}
+
+/// Whether a capitalized word is followed by "et al." (an author's name).
+fn followed_by_et_al(text: &str, end: usize) -> bool {
+    let rest: String = text.chars().skip(end).take(16).collect();
+    let rest = rest.trim_start();
+    rest.starts_with("et al") || rest.starts_with("et. al")
 }
 
 fn severity_of(kind: LintKind) -> Severity {
@@ -428,10 +480,11 @@ fn to_diag(
     chunk: &Chunk,
     l: &CachedLint,
     opts: &LintOptions,
-    user: &UserWords<'_>,
+    check: &WordCheck<'_>,
     src: &str,
 ) -> Option<RawDiag> {
     let spelling = l.kind == LintKind::Spelling;
+    let rule = &*l.rule;
     if (spelling && !opts.spelling) || (!spelling && !opts.grammar) {
         return None;
     }
@@ -464,10 +517,36 @@ fn to_diag(
         if chunk.has_placeholder(start, check_end) {
             return None;
         }
+        if in_hyphen_compound(&chunk.text, start, end) {
+            return None;
+        }
     }
     let prose: String = chunk.text.chars().skip(start).take(end - start).collect();
-    if spelling && user.contains(&prose) {
+    // Word-level findings: the user's and the project's words, the bundled vocabulary and
+    // regular forms of known words (plurals, prefixes, compounds, UK/US variants).
+    let word_rule = rule == "harper:SpellCheck" || rule == "harper:SplitWords";
+    if (spelling || word_rule) && check.listed_word(&prose) {
         return None;
+    }
+    if word_rule && check.accepts(&prose) {
+        return None;
+    }
+    if spelling
+        && prose.chars().next().is_some_and(char::is_uppercase)
+        && followed_by_et_al(&chunk.text, end)
+    {
+        return None;
+    }
+    match rule {
+        // Only nouns that are uncountable in academic English too (`informations`), not
+        // countable technical nouns (`excitations`).
+        "harper:MassNouns" if !vocab::is_true_mass_noun(&prose) => return None,
+        // `(a)` of a figure panel is a label, not an article.
+        "harper:AnA" if is_enumeration_label(&chunk.text, start, end) => return None,
+        "harper:CompoundNouns" if OPEN_COMPOUNDS.contains(&prose.to_lowercase().as_str()) => return None,
+        // `nm` is the unit, not the abbreviation `NM`.
+        "harper:OrthographicConsistency" if vocab::is_bundled(&prose) => return None,
+        _ => {}
     }
     let (from, to) = chunk.source_range(start, end)?;
     let source = src.get(from..to)?;
@@ -478,10 +557,15 @@ fn to_diag(
     } else {
         Vec::new()
     };
+    let severity = if STYLE_RULES.contains(&rule) {
+        Severity::Info
+    } else {
+        severity_of(l.kind)
+    };
     Some(RawDiag {
         from,
         to,
-        severity: severity_of(l.kind),
+        severity,
         kind: if spelling { "spelling" } else { "grammar" },
         rule: l.rule.to_string(),
         message: l.message.clone(),
@@ -523,9 +607,25 @@ mod tests {
 
     #[test]
     fn dialects() {
-        assert_eq!(dialect_from_str("en-GB"), Dialect::British);
-        assert_eq!(dialect_from_str("en_AU"), Dialect::Australian);
-        assert_eq!(dialect_from_str("en-CA"), Dialect::Canadian);
-        assert_eq!(dialect_from_str("xx"), Dialect::American);
+        assert_eq!(dialect_from_str("en-GB").dialect, Dialect::British);
+        assert_eq!(dialect_from_str("en_AU").dialect, Dialect::Australian);
+        assert_eq!(dialect_from_str("en-CA").dialect, Dialect::Canadian);
+        assert_eq!(dialect_from_str("xx"), DialectChoice { dialect: Dialect::American, any: false });
+        assert_eq!(dialect_from_str("en"), DialectChoice { dialect: Dialect::American, any: true });
+        assert!(dialect_from_str("").any);
+    }
+
+    #[test]
+    fn context_helpers() {
+        let t = "the time-resolved signal (a) and b) no in-band";
+        let s = t.find("resolved").unwrap();
+        assert!(in_hyphen_compound(t, s, s + 8));
+        let a = t.find("(a)").unwrap() + 1;
+        assert!(is_enumeration_label(t, a, a + 1));
+        let i = t.find("in-band").unwrap();
+        assert!(in_hyphen_compound(t, i, i + 2));
+        assert!(!in_hyphen_compound(t, 0, 3));
+        assert!(followed_by_et_al("Smith et al. showed", 5));
+        assert!(!followed_by_et_al("Smith showed", 5));
     }
 }

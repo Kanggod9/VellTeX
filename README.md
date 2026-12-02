@@ -22,9 +22,10 @@ Your own computer compiles, so there are no compile-time limits, and your docume
 * CodeMirror 6 editor with LaTeX autocomplete (commands, environments, `\ref`/`\cite` keys), snippets,
   find & replace, project-wide search & replace, symbol palette, table and figure dialogs, Vim keys,
   light and dark themes.
-* **Instant checks while you type**, fully offline: spelling and grammar (Harper) plus LaTeX structure rules
-  (unbalanced braces/environments, unclosed math, `&`/`_`/`^` outside math, quotes, `~\ref`, duplicate labels…)
-  with one-click fixes.
+* **Instant checks while you type**, fully offline: spelling and grammar (Harper, tuned for academic writing:
+  built-in scientific vocabulary, abbreviations and units, US + UK spellings, and the names in your
+  bibliography) plus LaTeX structure rules (unbalanced braces/environments, unclosed math, `&`/`_`/`^`
+  outside math, quotes, `~\ref`, duplicate labels…) with one-click fixes.
 * Instant math preview (KaTeX) while the cursor is in math, and a Visual mode that renders headings, emphasis,
   math and citations in place.
 

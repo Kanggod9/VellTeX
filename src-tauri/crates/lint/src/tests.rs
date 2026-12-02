@@ -557,8 +557,16 @@ fn inline_math_does_not_break_grammar() {
 #[test]
 fn dialects_are_respected() {
     let text = "The colour of the centre.";
-    let us = lint(text, &prose_only());
+    let us = lint(
+        text,
+        &LintOptions {
+            dialect: "en-US".into(),
+            ..prose_only()
+        },
+    );
     assert!(!us.is_empty(), "en-US should flag British spelling");
+    let any = lint(text, &prose_only());
+    assert!(any.is_empty(), "the default (en: US and UK) should accept British spelling: {any:?}");
     let gb = lint(
         text,
         &LintOptions {
@@ -951,4 +959,58 @@ fn warm_lint_is_fast() {
     let warm = t.elapsed();
     // Generous bound for debug/CI machines; release builds take a few ms.
     assert!(warm.as_millis() < 500, "warm lint took {warm:?}");
+}
+
+// ------------------------------------------------------------------------------------------
+// Academic and scientific writing: vocabulary, names, abbreviations and grammar false positives.
+
+#[test]
+fn scientific_prose_is_clean() {
+    let text = r"Superconducting transmon qubits, photonic waveguides and metamaterial bandgaps are
+compared by Brzeczyszczykiewicz et al.~\cite{a}. Phonon polaritons in metasurfaces show tunable
+linewidths, and non-Markovian noise follows from the Liouvillian and the adjoint dissipator. The
+wavevectors of the nonradiative microcavities were renormalised and characterised; the colour
+filters were modelled at 780~nm. As shown in Eq.~(3), Figs.~2--4 and Ref.~\cite{b}, the QDs and
+LEDs are stable. Transitions to excited states are suppressed, coupling to selected modes is
+enhanced, the time-resolved signal of the detector is clear, panel (a) shows the spectrum, and no
+in-band peak exists. Both excitations were re-examined; their temperature dependences differ.";
+    let f = found(text, &prose_only());
+    assert!(f.is_empty(), "unexpected findings in scientific prose: {f:?}");
+}
+
+#[test]
+fn misspellings_are_still_found() {
+    for word in ["recieve", "seperate", "untill", "basicly", "truely", "definately", "datas", "misspeled", "photnic", "waveguidse"] {
+        let text = format!("We {word} it here.");
+        let f = found(&text, &prose_only());
+        assert!(
+            f.iter().any(|(_, c)| c == word),
+            "{word} should be flagged: {f:?}"
+        );
+    }
+    assert!(has("We have alot of time.", &prose_only(), "harper:OpenCompounds", "alot"));
+    assert!(has("The informations are new.", &prose_only(), "harper:MassNouns", "informations"));
+    assert!(has("There is a apple here.", &prose_only(), "harper:AnA", "a"));
+    assert!(has("The the result holds.", &prose_only(), "harper:RepeatedWords", "The the"));
+}
+
+#[test]
+fn strict_dialect_still_flags_other_spellings() {
+    let us = LintOptions { dialect: "en-US".into(), ..prose_only() };
+    let text = "The colour centres of the waveguide were characterised.";
+    for word in ["colour", "centres", "characterised"] {
+        assert!(has(text, &us, "harper:SpellCheck", word), "{word}: {:?}", found(text, &us));
+    }
+}
+
+#[test]
+fn project_and_user_words_are_accepted() {
+    let text = "Brzeczykowski showed it, and the inplane mode decays.";
+    let f = found(text, &prose_only());
+    assert!(f.iter().any(|(_, c)| c == "Brzeczykowski"), "{f:?}");
+    assert!(f.iter().any(|(r, c)| r == "harper:SplitWords" && c == "inplane"), "{f:?}");
+    let project = WordSet::new(["Brzeczykowski"]);
+    let opts = LintOptions { user_words: vec!["inplane".into()], ..prose_only() };
+    let d = linter().lint_with_words(text, &opts, &project);
+    assert!(d.is_empty(), "{d:?}");
 }

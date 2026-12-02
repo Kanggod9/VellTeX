@@ -1,0 +1,113 @@
+# Names of scientists and mathematicians used in the names of effects, equations, methods and
+# theorems, and the adjectives formed from them (see README.md for the format).
+
+# ---------------------------------------------------------------- adjectives and nouns from names
+Abelian Bayesian Boolean Brownian Cartesian Euclidean Eulerian Gaussian Gaussianity Hamiltonian
+Hermitian Hessian Jacobian Lagrangian Laplacian Liouvillian Lindbladian Lorentzian Markovian
+Maxwellian Newtonian Poissonian Riemannian Wronskian Fourier Gramian Pfaffian Kählerian Hermiticity
+Markovianity Gaussianities Galilean Keplerian Darwinian Mendelian Turing Boltzmannian Heisenbergian
+Schrödingerian Weylian Majoranas Ohmic Fickian Arrhenian Debye Drude Fermionic Bosonic
+
+# ---------------------------------------------------------------- physics
+Abbe Aharonov Airy Akhiezer Anderson Andreev Arrhenius Autler Avogadro Bardeen Bell Berezinskii
+Bernoulli Berry Bessel Bethe Biot Bloch Bogoliubov Bohm Bohr Boltzmann Born Bose Bragg Brewster
+Brillouin Carnot Casimir Cherenkov Cerenkov Clausius Clebsch Compton Cooper Coulomb Curie Cummings
+Debye Dicke Dirac Doppler Drude Dyson Ehrenfest Einstein Fabry Fano Faraday Fermi Feshbach Feynman
+Fick Fizeau Fock Fokker Floquet Franck Fraunhofer Fresnel Fröhlich Frohlich Gauss Gibbs Ginzburg
+Glauber Goos Hänchen Hanchen Gordan Gorini Gross Gutzwiller Haldane Hanbury Hartree Heaviside
+Heisenberg Helmholtz Hertz Hofstadter Holstein Hong Hooke Hopf Hopfield Hubbard Husimi Huygens Ising
+Jaynes Josephson Joule Kapitza Kardar Keldysh Kelvin Kerr Kirchhoff Kitaev Klein Kohn Kondo
+Kosterlitz Kossakowski Kramers Kronig Kubo Lamb Landau Landauer Langevin Larmor Laue Lennard Lieb
+Lifshitz Lindblad Liouville London Lorentz Lorenz Mach Majorana Mandel Matsubara Maxwell Meissner
+Michelson Mie Mollow Mössbauer Mossbauer Mott Nakajima Navier Nernst Noether Nyquist Ohm Onsager
+Oppenheimer Ornstein Pancharatnam Pauli Peierls Peltier Perot Pérot Planck Pockels Poynting
+Primakoff Purcell Rabi Raman Rashba Rayleigh Redfield Ritz Rydberg Sagnac Schawlow Schottky
+Schrieffer Schrödinger Schrodinger Schwarzschild Schwinger Seebeck Shockley Snell Sommerfeld Stark
+Stefan Stokes Stoner Sudarshan Tamm Tavis Thomas Thouless Tomonaga Townes Twiss Uhlenbeck Unruh
+Urbach Verdet Vlasov Wannier Weisskopf Weyl Wheeler Wick Wiedemann Wigner Wollaston Yukawa Zeeman
+Zehnder Zener Zernike Zwanzig Rytov Sellmeier Cauchy Kubelka Munk Lambert Beer Einstein Purcell
+Hopfield Chern Pfaff Haldane Kane Mele Thouless Kohmoto Nijs Nightingale Zak Su Schrieffer Heeger
+Hofstadter Harper Aubry André Andre Kosterlitz Berezinskii Mermin Wagner Hohenberg Goldstone Higgs
+Nambu Jona Lasinio Gell Mann Wilczek Laughlin Jain Moore Read Kitaev Majorana Wen Zhang Haldane
+Rice Mele Jackiw Rebbi Volkov Pankratov Tamm Shockley Fröhlich Holstein Peierls Hartree Fock Slater
+Kohn Sham Hohenberg Thomas Fermi Dirac Lindhard Drude Sommerfeld Debye Einstein Grüneisen Gruneisen
+Umklapp Bloch Grüneisen Mott Hubbard Kondo Anderson Wolff Schrieffer Fano Feshbach Efimov Feynman
+Bogoliubov Gross Pitaevskii Beliaev Popov Landau Lifshitz Gilbert Néel Neel Kittel Dzyaloshinskii
+Moriya Heisenberg Ising Potts Kosterlitz Nelson Halperin Young Kibble Zurek Unruh Hawking Bekenstein
+Penrose Schwinger Casimir Lifshitz Polder Purcell Förster Forster Dexter Marcus Hush Kasha Stokes
+Raman Brillouin Rayleigh Mie Tyndall Kerker Babinet Huygens Fresnel Kirchhoff Sommerfeld Weyl
+Ewald Bragg Laue Debye Scherrer Rietveld Patterson Wilson Wyckoff Bravais Miller Voigt Lorentzian
+
+# ---------------------------------------------------------------- mathematics, statistics, computing
+Banach Sobolev Fréchet Frechet Gâteaux Gateaux Hölder Lipschitz Kolmogorov Markov Chebyshev
+Tchebyshev Chernoff Hoeffding Bernstein Jensen Minkowski Cauchy Schwarz Hadamard Kullback Leibler
+Shannon Rényi Renyi Tsallis Fisher Cramér Cramer Rao Kalman Nesterov Krylov Arnoldi Lanczos
+Householder Givens Cholesky Gram Runge Kutta Crank Nicolson Galerkin Petrov Courant Friedrichs Lewy
+Verlet Metropolis Hastings Dirichlet Voronoi Delaunay Kantorovich Wasserstein Sinkhorn Polyak
+Karush Kuhn Tucker Tikhonov Penrose Toeplitz Hankel Vandermonde Frobenius Hilbert Schmidt Riemann
+Lebesgue Stieltjes Borel Fubini Tonelli Fatou Radon Nikodym Riesz Plancherel Parseval Laplace
+Lagrange Legendre Laguerre Hermite Jacobi Gegenbauer Bessel Hankel Neumann Robin Poisson Fourier
+Euler Leibniz Taylor Maclaurin Padé Pade Newton Raphson Gauss Seidel Simpson Romberg Kronecker Levi
+Civita Christoffel Ricci Killing Lie Cartan Weierstrass Bolzano Cantor Dedekind Zermelo Fraenkel
+Gödel Godel Turing Church Kleene Post Hamming Huffman Lempel Ziv Viterbi Bellman Dijkstra Kruskal
+Prim Floyd Warshall Ford Fulkerson Edmonds Karp Tarjan Hopcroft Knuth Morris Pratt Boyer Rabin
+Diffie Hellman Rivest Shamir Adleman Merkle Nyquist Wiener Khinchin Itô Ito Stratonovich Fokker
+Planck Kramers Moyal Wiener Ornstein Uhlenbeck Lévy Levy Gumbel Weibull Pareto Zipf Dirichlet
+Bernoulli Binomial Rademacher Gaussian Wishart Hotelling Mahalanobis Spearman Pearson Kendall
+Wilcoxon Mann Whitney Kruskal Wallis Bonferroni Tukey Scheffé Scheffe Welch Student Akaike Schwarz
+Bayes Laplace Thompson Gibbs Markov Hamming Lyapunov Lyapunov Poincaré Poincare Bendixson Hopf
+Andronov Arnold Kolmogorov Moser Sinai Smale Feigenbaum Mandelbrot Julia Lorenz Rössler Rossler
+Duffing Mathieu Hill Floquet Lyapunov Melnikov Shilnikov Kuramoto Hebb Hebbian Hodgkin Huxley
+FitzHugh Nagumo Kalman Luenberger Bode Nyquist Nichols Routh Hurwitz Ziegler Nichols Laplace Smith
+
+# ---------------------------------------------------------------- other frequent proper nouns
+arXiv Fortran MATLAB Mathematica Python Julia LaTeX BibTeX biblatex Overleaf GitHub GitLab Zenodo
+COMSOL Lumerical NumPy SciPy PyTorch TensorFlow JAX Qiskit Cirq QuTiP Jupyter Matplotlib
+
+# ---------------------------------------------------------------- more eponyms
+Friedrich Wintgen Fabry Pérot Fano Hopf Kerker Mollow Purcell Rabi Bragg Tamm Dyakonov Zenneck
+Sommerfeld Goos Imbert Fedorov Wood Rayleigh Anderson Thouless Floquet Bloch Zener Landau Stückelberg
+Stuckelberg Majorana Bogoliubov Jaynes Cummings Tavis Dicke Hopfield Agranovich Frenkel Wannier Mott
+
+# ---------------------------------------------------------------- common surnames in the scientific literature
+Li Wang Zhang Liu Chen Yang Huang Zhao Wu Zhou Xu Sun Ma Zhu Hu Guo He Lin Gao Luo Zheng Liang Xie
+Song Tang Han Feng Deng Cao Peng Zeng Xiao Tian Dong Pan Yuan Cai Jiang Yu Du Ye Cheng Wei Su Lu Ding
+Ren Shen Yao Jin Fu Zhong Cui Tan Fan Liao Shi Qian Wen Qiu Hou Xiong Meng Qin Bai Yin Kong Xue Lei
+Hao Gong Shao Wan Dai Long Mao Gu Duan Lai Fang Ou Mo Kang Tao Zou Yan Xia Lyu Lv Chu Chan Cheung
+Leung Wong Ng Ho Lam Tsang Yip Kwok Kwan Chow Lau Chiu Tsai Hsu Hsieh Kuo Chang Chou Chuang Tseng
+Kim Lee Park Choi Jung Jeong Cho Yoon Jang Lim Oh Seo Shin Kwon Hwang Ahn Yoo Hong Jeon Ko Moon
+Sato Suzuki Takahashi Tanaka Watanabe Ito Yamamoto Nakamura Kobayashi Kato Yoshida Yamada Sasaki
+Yamaguchi Matsumoto Inoue Kimura Hayashi Shimizu Saito Mori Ikeda Hashimoto Ishikawa Ogawa Okada
+Nguyen Tran Le Pham Hoang Phan Vu Dang Bui Do Ngo Duong Ly Truong
+Singh Kumar Sharma Gupta Patel Shah Mehta Joshi Agarwal Agrawal Reddy Rao Iyer Nair Menon Pillai
+Chatterjee Banerjee Mukherjee Bose Das Dutta Ghosh Sen Roy Chakraborty Mishra Pandey Srivastava
+Verma Yadav Jain Kapoor Malhotra Khan Ahmed Ali Hussain Rahman Hassan Ibrahim Mohamed Mahmoud
+Müller Mueller Schmidt Schneider Fischer Weber Meyer Wagner Becker Schulz Hoffmann Hofmann Koch
+Richter Wolf Schröder Schroeder Neumann Schwarz Zimmermann Braun Krüger Kruger Hartmann Lange
+Werner Krause Lehmann Köhler Kohler Herrmann König Konig Walter Mayer Huber Kaiser Fuchs Peters
+García Garcia González Gonzalez Rodríguez Rodriguez Fernández Fernandez López Lopez Martínez
+Martinez Sánchez Sanchez Pérez Perez Gómez Gomez Martín Jiménez Jimenez Ruiz Hernández Hernandez
+Díaz Diaz Moreno Muñoz Munoz Álvarez Alvarez Romero Alonso Gutiérrez Gutierrez Navarro Torres
+Domínguez Dominguez Vázquez Vazquez Ramos Gil Ramírez Ramirez Serrano Blanco Molina Morales Suárez
+Suarez Ortega Delgado Castro Ortiz Rubio Marín Marin Sanz Iglesias Medina Garrido Cortés Cortes
+Castillo Santos Lozano Guerrero Cano Prieto Méndez Mendez Cruz Calvo Gallego Vidal León Leon
+Herrera Márquez Marquez Peña Pena Flores Cabrera Campos Vega Fuentes Carrasco Diez Reyes Aguilar
+Silva Oliveira Souza Pereira Costa Ferreira Almeida Carvalho Ribeiro Gomes Lima Araújo Araujo
+Rossi Russo Ferrari Esposito Bianchi Romano Colombo Ricci Marino Greco Bruno Gallo Conti Mancini
+Costa Giordano Rizzo Lombardi Moretti Barbieri Fontana Santoro Mariani Rinaldi Caruso Ferrara
+Galli Martini Leone Longo Gentile Martinelli Vitale Lombardo Serra Coppola Santini Pellegrini
+Dubois Durand Lefebvre Leroy Moreau Laurent Simon Michel Garnier Rousseau Bonnet Lambert Fontaine
+Chevalier Robin Gauthier Girard Mercier Blanc Guerin Boyer Faure Andre Roux Vincent Fournier
+Ivanov Smirnov Kuznetsov Popov Vasiliev Petrov Sokolov Mikhailov Novikov Fedorov Morozov Volkov
+Alekseev Lebedev Semenov Egorov Pavlov Kozlov Stepanov Nikolaev Orlov Andreev Makarov Zakharov
+Novak Nowak Kowalski Wiśniewski Wisniewski Wójcik Wojcik Kowalczyk Kamiński Kaminski Lewandowski
+Zieliński Zielinski Szymański Szymanski Woźniak Wozniak Dąbrowski Dabrowski Kozłowski Kozlowski
+Horváth Horvath Nagy Kovács Kovacs Szabó Szabo Tóth Toth Varga Kiss Molnár Molnar Németh Nemeth
+Jansen Janssen Visser Smit Mulder Bos Vos Peters Hendriks Bakker Dekker Brouwer Dijkstra Meijer
+Jensen Nielsen Hansen Pedersen Andersen Christensen Larsen Sørensen Sorensen Rasmussen Johansson
+Andersson Karlsson Nilsson Eriksson Larsson Olsson Persson Svensson Gustafsson Pettersson
+Virtanen Korhonen Nieminen Mäkinen Makinen Hämäläinen Hamalainen Laine Heikkinen Koskinen
+Papadopoulos Papadakis Georgiou Nikolaou Dimitriou Konstantinou Ioannou Christodoulou
+Yilmaz Kaya Demir Şahin Sahin Çelik Celik Yıldız Yildiz Öztürk Ozturk Aydın Aydin Arslan Doğan
+Dogan Cohen Levi Mizrahi Peretz Friedman Shapiro Katz Klein Goldberg Rosenberg Weiss
+Murphy Kelly Sullivan Walsh Byrne Ryan Connor Brennan Doyle McCarthy Gallagher Kennedy Lynch

@@ -30,6 +30,8 @@ pub struct AppState {
     pub watcher: Mutex<WatchState>,
     pub ai_cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub pkg_cache: Mutex<Option<Vec<crate::tex::packages::PackageInfo>>>,
+    /// Names and title words of each project's bibliography, accepted by the spell checker.
+    pub bib_words: crate::bibwords::BibWordsCache,
     pub resource_dir: RwLock<Option<PathBuf>>,
 }
 
@@ -51,6 +53,7 @@ impl AppState {
             watcher: Mutex::new(WatchState::default()),
             ai_cancels: Mutex::new(HashMap::new()),
             pkg_cache: Mutex::new(None),
+            bib_words: Default::default(),
             resource_dir: RwLock::new(None),
         }
     }

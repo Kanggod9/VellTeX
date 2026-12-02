@@ -5,10 +5,11 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckCircle2, AlertTriangle, Download, RefreshCw, ExternalLink, Copy, X as XIcon } from "lucide-react";
+import { CheckCircle2, AlertTriangle, Download, RefreshCw, ExternalLink, Copy, FolderOpen, X as XIcon } from "lucide-react";
 import { api, errMsg, setupApi, type SetupKind, type SetupProgress, type SetupStatus } from "../api";
 import { useStore } from "../store";
 import { withDefaults } from "../settings";
+import { pickFolder } from "../fileDialogs";
 import { Dialog, fmtBytes } from "./ui";
 
 const fmtSize = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : fmtBytes(n));
@@ -32,6 +33,8 @@ interface SetupStore {
   installTex: (scheme: "small" | "full") => void;
   installPandoc: () => void;
   cancel: (kind: SetupKind) => void;
+  /** Install future `kind` installs inside `folder` (null: the default folder). Throws if the folder can't be used. */
+  chooseDir: (kind: SetupKind, folder: string | null) => Promise<void>;
 }
 
 const idle: JobState = { running: false, progress: null, error: null, log: [], done: null };
@@ -135,6 +138,12 @@ export const useSetup = create<SetupStore>((set, get) => ({
 
   cancel: (kind) => {
     setupApi.cancel(kind).catch((e) => useStore.getState().toast(errMsg(e), "error"));
+  },
+
+  chooseDir: async (kind, folder) => {
+    const status = await setupApi.chooseDir(kind, folder);
+    set({ status });
+    await syncAppState(false); // the backend stored the folder in the settings
   },
 }));
 
@@ -262,6 +271,54 @@ function JobResult({ job }: { job: JobState }) {
   return null;
 }
 
+/** The parent folder of a path ("D:\a\b" → "D:\a", "D:\a" → "D:\", "/a" → "/"). */
+function parentDir(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  const parent = trimmed.replace(/[\\/][^\\/]*$/, "");
+  if (/^[A-Za-z]:$/.test(parent)) return `${parent}\\`;
+  return parent || (p.startsWith("/") ? "/" : p);
+}
+
+/** "Installs to <folder>", with Change… and (for a chosen folder) Use default. */
+function InstallDir({ kind, path, custom, extra }: { kind: SetupKind; path: string; custom: boolean; extra?: ReactNode }) {
+  const chooseDir = useSetup((s) => s.chooseDir);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const leaf = kind === "tex" ? "texlive" : "pandoc";
+  // `path` is the TeX Live folder itself, or the pandoc executable inside its folder.
+  const installFolder = kind === "tex" ? path : parentDir(path);
+  const apply = async (folder: string | null) => {
+    setBusy(true);
+    setError(null);
+    try { await chooseDir(kind, folder); } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
+  };
+  const change = async () => {
+    const folder = await pickFolder({
+      title: kind === "tex" ? "Choose where to install TeX Live" : "Choose where to install Pandoc",
+      defaultPath: parentDir(installFolder),
+    }).catch((e) => { setError(errMsg(e)); return null; });
+    if (folder) await apply(folder);
+  };
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <div className="row small faint" style={{ flexWrap: "wrap", gap: 6 }}>
+        <span style={{ minWidth: 0 }}>
+          Installs to <span className="mono" style={{ wordBreak: "break-all" }}>{path}</span>{extra}
+        </span>
+        <button className="btn ghost small" disabled={busy} title={`VellTeX installs into a "${leaf}" folder inside the folder you choose`} onClick={change}>
+          <FolderOpen size={13} /> Change…
+        </button>
+        {custom && <button className="btn ghost small" disabled={busy} onClick={() => apply(null)}>Use default</button>}
+      </div>
+      {error && (
+        <div className="small" style={{ color: "var(--danger)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          <AlertTriangle size={13} style={{ verticalAlign: "-2px" }} /> {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Card({ title, badge, highlight, children, cardRef }: { title: string; badge: string; highlight: boolean; children: ReactNode; cardRef?: Ref<HTMLDivElement> }) {
   return (
     <div ref={cardRef} className="env-card" style={{ marginTop: 0, borderColor: highlight ? "var(--accent)" : undefined }}>
@@ -357,7 +414,7 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
       <style>{`@keyframes vt-setup-indet { from { left: -30%; } to { left: 100%; } } .vt-setup-indet { animation: vt-setup-indet 1.2s ease-in-out infinite; }`}</style>
       <div className="col" style={{ gap: 14 }}>
         <div className="small muted">
-          VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder: no administrator rights, no changes to PATH.
+          VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder unless you choose another folder: no administrator rights, no changes to PATH.
         </div>
 
         <Card title="TeX Live" badge="Required to compile" highlight={focus === "tex"} cardRef={texRef}>
@@ -383,12 +440,20 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
               <div className="small faint">
                 The recommended install has the common packages. Missing packages are installed automatically later: when a document needs one, VellTeX offers to install it (also in the Packages panel). The full install has everything, like Overleaf, and works offline.
               </div>
-              <div className="small faint">
-                Installs to <span className="mono" style={{ wordBreak: "break-all" }}>{status.installDirs.texlive}</span>
-                {status.freeSpace != null && <> · {fmtSize(status.freeSpace)} free</>}
-              </div>
+              <InstallDir
+                kind="tex"
+                path={status.installDirs.texlive}
+                custom={status.installDirs.texliveCustom}
+                extra={status.freeSpace != null && <> · {fmtSize(status.freeSpace)} free</>}
+              />
+              {status.installDirs.texliveWarning && (
+                <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={13} style={{ verticalAlign: "-2px" }} /> {status.installDirs.texliveWarning}</div>
+              )}
               {status.texliveDirInUse && (
-                <div className="small" style={{ color: "var(--warn)" }}>That folder already contains files. If it holds a working TeX Live, click Detect again; to reinstall, delete the folder first.</div>
+                <div className="small" style={{ color: "var(--warn)" }}>
+                  That folder already contains files, so VellTeX won't install into it: choose another folder, or delete that one first.
+                  {!status.installDirs.texliveCustom && " If it holds a working TeX Live, click Detect again."}
+                </div>
               )}
               {perlMissing && <PerlHelp os={os} />}
             </div>
@@ -410,7 +475,8 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
               <div className="row">
                 <button className={`btn ${pd?.found || !t?.found ? "" : "primary"}`} onClick={installPandoc}><Download size={14} /> {pd?.found ? "Install the latest Pandoc (~40 MB)" : "Install Pandoc (~40 MB)"}</button>
               </div>
-              <div className="small faint">From the official GitHub release, checked against its published SHA-256 checksum. Installs to <span className="mono" style={{ wordBreak: "break-all" }}>{status.installDirs.pandoc}</span></div>
+              <div className="small faint">From the official GitHub release, checked against its published SHA-256 checksum.</div>
+              <InstallDir kind="pandoc" path={status.installDirs.pandoc} custom={status.installDirs.pandocCustom} />
             </div>
           )}
           <JobResult job={pandoc} />

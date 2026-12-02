@@ -85,6 +85,7 @@ fn main() {
             papers_search,
             paper_bibtex,
             velltex_core::setup::setup_status,
+            velltex_core::setup::setup_choose_dir,
             velltex_core::setup::setup_install_pandoc,
             velltex_core::setup::setup_install_texlive,
             velltex_core::setup::setup_cancel,

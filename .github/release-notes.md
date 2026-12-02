@@ -1,4 +1,29 @@
-First public release of **VellTeX**, a fast, local, Overleaf-compatible LaTeX editor.
+**VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
+
+### What's new in 0.1.1
+
+**Spelling and grammar checking for academic writing**
+
+* Built-in scientific vocabulary (physics, optics, quantum science, mathematics, computing, engineering,
+  chemistry, biology), scientists' names and the adjectives formed from them (*Markovian*, *Hermitian*),
+  and common abbreviations and units (*Eq.*, *Figs.*, *Ref.*, *nm*, *meV*).
+* Regular forms of known words are accepted: plurals, *-ly* adverbs, prefixes (*nonradiative*,
+  *multimode*) and compounds (*wavevector*), while common misspellings are still caught.
+* Names are recognized: a name before "et al." is never flagged, and the names and title words of a
+  project's bibliography (`.bib` files and `thebibliography`) are accepted automatically.
+* New default language **English (US + UK spellings)**. A project follows the app setting unless a
+  language is chosen for it in *File → Project settings*.
+* Far fewer false grammar alarms in technical prose (hyphenated compounds, figure labels such as *(a)*,
+  "transitions to excited states", countable technical nouns such as *excitations*); pure style opinions
+  such as the Oxford comma are off.
+* *Add to dictionary* and *Ignore rule* now update the underlines at once, and *Add to dictionary* is
+  also offered for "write as two words" suggestions.
+
+**Setup**
+
+* Choose where TeX Live and Pandoc are installed (*Set up TeX & Pandoc → Change…*); the default
+  location is unchanged. Folders that need administrator rights are refused, and a cloud-synced folder
+  (OneDrive, Dropbox, Google Drive, iCloud) gets a warning.
 
 ### Downloads
 

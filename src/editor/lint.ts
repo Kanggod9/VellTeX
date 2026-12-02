@@ -1,12 +1,22 @@
 // Instant spelling / grammar / LaTeX-structure diagnostics (Rust vt-lint) merged with compile errors.
-import { linter, lintGutter, type Diagnostic, forceLinting } from "@codemirror/lint";
+import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
+import { StateEffect } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { api, type LogEntry } from "../api";
 import { useStore } from "../store";
+import { effectiveDialect } from "../settings";
 
 let currentFile: string | null = null;
 export function setLintFile(f: string | null) {
   currentFile = f;
+}
+
+const relintEffect = StateEffect.define<null>();
+
+/** Re-runs the linter shortly, e.g. after a word was added to a dictionary or after a compile.
+ *  (CodeMirror's `forceLinting` only acts while a lint run is already pending.) */
+export function requestRelint(view: EditorView) {
+  view.dispatch({ effects: relintEffect.of(null) });
 }
 
 function compileDiagnostics(view: EditorView): Diagnostic[] {
@@ -36,13 +46,14 @@ export function latexLinter() {
     linter(
       async (view) => {
         const s = useStore.getState().settings.lint;
-        const meta = useStore.getState().project?.meta;
+        const project = useStore.getState().project;
+        const meta = project?.meta;
         const text = view.state.doc.toString();
         const opts = {
           structure: s.structure,
           spelling: s.spelling,
           grammar: s.grammar,
-          dialect: meta?.spellLanguage || s.dialect,
+          dialect: effectiveDialect(meta, s.dialect),
           userWords: [...s.userWords, ...(meta?.dictionary ?? [])],
           disabledRules: s.disabledRules,
         };
@@ -50,7 +61,7 @@ export function latexLinter() {
         const fileAtStart = currentFile;
         if (fileAtStart && /\.(tex|ltx)$/i.test(fileAtStart) && (s.structure || s.spelling || s.grammar)) {
           try {
-            const res = await api.lint(text, opts);
+            const res = await api.lint(text, opts, project?.path);
             // Guard against stale async results if the user switched files or kept typing.
             if (currentFile !== fileAtStart || view.state.doc.toString() !== text) {
               return compileDiagnostics(view);
@@ -65,7 +76,8 @@ export function latexLinter() {
                     v.dispatch({ changes: { from, to, insert: sug } });
                   },
                 }));
-                if (d.kind === "spelling") {
+                // Spelling, and "write as two words" findings on a single unknown word.
+                if (d.kind === "spelling" || d.rule === "harper:SplitWords") {
                   actions.push({
                     name: "Add to dictionary",
                     apply(v: EditorView, from: number, to: number) {
@@ -73,7 +85,7 @@ export function latexLinter() {
                       if (!word) return;
                       const st = useStore.getState();
                       const next = Array.from(new Set([...st.settings.lint.userWords, word]));
-                      st.setSettings({ lint: { userWords: next } }).then(() => forceLinting(v));
+                      st.setSettings({ lint: { userWords: next } }).then(() => requestRelint(v));
                     },
                   });
                   actions.push({
@@ -84,7 +96,7 @@ export function latexLinter() {
                       const st = useStore.getState();
                       if (!st.project) return;
                       const next = Array.from(new Set([...(st.project.meta.dictionary ?? []), word]));
-                      st.updateMeta({ dictionary: next }).then(() => forceLinting(v));
+                      st.updateMeta({ dictionary: next }).then(() => requestRelint(v));
                     },
                   });
                 } else if (d.kind !== "syntax") {
@@ -93,7 +105,7 @@ export function latexLinter() {
                     apply(v: EditorView) {
                       const st = useStore.getState();
                       const next = Array.from(new Set([...st.settings.lint.disabledRules, d.rule]));
-                      st.setSettings({ lint: { disabledRules: next } }).then(() => forceLinting(v));
+                      st.setSettings({ lint: { disabledRules: next } }).then(() => requestRelint(v));
                     },
                   });
                 }
@@ -113,7 +125,10 @@ export function latexLinter() {
         }
         return [...diags, ...compileDiagnostics(view)];
       },
-      { delay: 250 },
+      {
+        delay: 250,
+        needsRefresh: (update) => update.transactions.some((tr) => tr.effects.some((e) => e.is(relintEffect))),
+      },
     ),
     lintGutter({ hoverTime: 150 }),
   ];

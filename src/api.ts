@@ -29,7 +29,9 @@ export interface ProjectMeta {
   mainFile: string;
   engine: string;
   bibTool: string;
+  /** Used only when `spellLanguageChosen`; otherwise the project follows the app setting. */
   spellLanguage: string;
+  spellLanguageChosen: boolean;
   dictionary: string[];
   tags: string[];
   archived: boolean;
@@ -157,7 +159,8 @@ export const api = {
   synctexInverse: (path: string, synctex: string, texCwd: string, page: number, x: number, y: number) =>
     invoke<InverseResult | null>("synctex_inverse", { path, synctex, texCwd, page, x, y }),
 
-  lint: (text: string, options: LintOptions) => invoke<LintDiagnostic[]>("lint", { text, options }),
+  /** With `project` (its folder), words of the project's bibliography count as correctly spelled. */
+  lint: (text: string, options: LintOptions, project?: string | null) => invoke<LintDiagnostic[]>("lint", { text, options, project: project ?? null }),
   warmLinter: () => invoke<void>("warm_linter"),
   wordCount: (path: string, mainFile: string) => invoke<WordCount>("word_count", { path, mainFile }),
   searchProject: (path: string, query: string, regex: boolean, caseSensitive: boolean, wholeWord: boolean) =>
@@ -214,7 +217,8 @@ export interface SetupStatus {
   os: "windows" | "macos" | "linux"; arch: string;
   tex: SetupTexStatus; pandoc: SetupPandocStatus;
   perlNeeded: boolean; perlFound: boolean; perlPath: string | null;
-  installDirs: { texlive: string; pandoc: string };
+  /** Where new installs go: the TeX Live folder (TEXDIR) and the pandoc executable path. */
+  installDirs: { texlive: string; pandoc: string; texliveCustom: boolean; pandocCustom: boolean; texliveWarning: string | null };
   freeSpace: number | null;
   texliveDirInUse: boolean;
   running: { tex: boolean; pandoc: boolean };
@@ -229,6 +233,8 @@ export interface SetupProgress {
 
 export const setupApi = {
   status: () => invoke<SetupStatus>("setup_status"),
+  /** Install into a `texlive` / `pandoc` folder inside `folder`; null restores the default folder. */
+  chooseDir: (kind: SetupKind, folder: string | null) => invoke<SetupStatus>("setup_choose_dir", { kind, folder }),
   installPandoc: () => invoke<SetupPandocStatus>("setup_install_pandoc"),
   installTexlive: (scheme: "small" | "full") => invoke<SetupTexStatus>("setup_install_texlive", { scheme }),
   cancel: (kind: SetupKind) => invoke<boolean>("setup_cancel", { kind }),

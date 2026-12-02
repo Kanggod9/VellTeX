@@ -1,9 +1,10 @@
 //! Guided setup: one-click installs of TeX Live (official network installer from CTAN) and Pandoc
 //! (official GitHub release), on Windows, macOS and Linux, without admin rights.
 //!
-//! * TeX Live goes to `local_dir()/texlive` (TEXDIR, portable mode), Pandoc to
-//!   `local_dir()/tools/pandoc/pandoc[.exe]`. After a successful install the settings `tex.binDir` /
-//!   `docx.pandocPath` point at them.
+//! * By default TeX Live goes to `local_dir()/texlive` (TEXDIR, portable mode) and Pandoc to
+//!   `local_dir()/tools/pandoc/pandoc[.exe]`. The user may choose other folders (settings
+//!   `setup.texliveDir` / `setup.pandocDir`, see [`setup_choose_dir`]). After a successful install the
+//!   settings `tex.binDir` / `docx.pandocPath` point at the result, wherever it is.
 //! * Progress is reported with `setup-progress` events (see [`SetupProgress`]).
 //! * Security: HTTPS only, fixed hosts (redirects are checked too), size caps on downloads and
 //!   extraction, SHA-256 verification of the Pandoc asset against GitHub's `digest`, SHA-512
@@ -70,8 +71,15 @@ pub struct PandocStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallDirs {
+    /// TEXDIR of a new TeX Live install.
     pub texlive: String,
+    /// Path of the `pandoc[.exe]` a new Pandoc install creates.
     pub pandoc: String,
+    /// The user chose these folders (they are not the defaults).
+    pub texlive_custom: bool,
+    pub pandoc_custom: bool,
+    /// A caution about the TeX Live folder, e.g. that a cloud client syncs it.
+    pub texlive_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,12 +136,132 @@ pub fn pandoc_exe_name() -> &'static str {
     }
 }
 
-pub fn pandoc_dest(root: &Path) -> PathBuf {
-    root.join("tools").join("pandoc").join(pandoc_exe_name())
+fn default_pandoc_dir_in(root: &Path) -> PathBuf {
+    root.join("tools").join("pandoc")
 }
 
-fn incomplete_marker(root: &Path) -> PathBuf {
-    root.join(".texlive-install-incomplete")
+/// Default TeX Live folder (TEXDIR) and Pandoc folder, used unless the user chose others.
+pub fn default_texlive_dir() -> PathBuf {
+    texlive_dir(&install_root())
+}
+
+pub fn default_pandoc_dir() -> PathBuf {
+    default_pandoc_dir_in(&install_root())
+}
+
+const TEXLIVE_DIR_SETTING: &str = "/setup/texliveDir";
+const PANDOC_DIR_SETTING: &str = "/setup/pandocDir";
+
+fn chosen_dir(state: &AppState, pointer: &str) -> Option<PathBuf> {
+    let s = state.settings.str_at(pointer)?;
+    let p = PathBuf::from(s.trim());
+    (p.is_absolute()).then_some(p)
+}
+
+/// Where a new TeX Live install goes (TEXDIR): the chosen folder, else the default.
+pub fn texlive_install_dir(state: &AppState) -> PathBuf {
+    chosen_dir(state, TEXLIVE_DIR_SETTING).unwrap_or_else(default_texlive_dir)
+}
+
+/// The folder a new Pandoc install puts `pandoc[.exe]` into: the chosen folder, else the default.
+pub fn pandoc_install_dir(state: &AppState) -> PathBuf {
+    chosen_dir(state, PANDOC_DIR_SETTING).unwrap_or_else(default_pandoc_dir)
+}
+
+/// The install folder for a folder the user picked: a `texlive` (or `pandoc`) folder inside it,
+/// unless the picked folder already has that name. VellTeX never installs loose into a folder that
+/// may hold other files (a failed TeX Live install removes its whole folder again).
+pub fn install_dir_for_choice(picked: &Path, leaf: &str) -> PathBuf {
+    let named = picked.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(leaf));
+    if named {
+        picked.to_path_buf()
+    } else {
+        picked.join(leaf)
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    crate::util::normalize_for_compare(a) == crate::util::normalize_for_compare(b)
+}
+
+/// Checks a folder chosen for an install (`kind`: "tex" | "pandoc"): a full path that the installer
+/// accepts and that can be written without administrator rights. Returns a caution to show (e.g. a
+/// cloud-synced folder) when the folder is usable.
+pub fn check_install_dir(dir: &Path, kind: &str) -> anyhow::Result<Option<String>> {
+    if !dir.is_absolute() {
+        bail!("Choose a full folder path.");
+    }
+    if kind == "tex" {
+        if let Some(p) = texdir_problem(&dir.to_string_lossy().replace('\\', "/")) {
+            bail!(p);
+        }
+    }
+    if dir.exists() && !dir.is_dir() {
+        bail!("{} is a file, not a folder.", dir.display());
+    }
+    // The install creates `dir` (if needed) inside its nearest existing parent: try exactly that.
+    let existing = dir.ancestors().find(|a| a.is_dir()).ok_or_else(|| anyhow!("{} is on a drive that is not available.", dir.display()))?;
+    if let Err(e) = probe_writable(existing) {
+        bail!("VellTeX cannot write to {} ({e}). It may need administrator rights: choose a folder in your user folder or on another drive.", existing.display());
+    }
+    Ok(if kind == "tex" { sync_warning(dir) } else { None })
+}
+
+fn probe_writable(dir: &Path) -> std::io::Result<()> {
+    let probe = dir.join(format!(".velltex-write-test-{}", std::process::id()));
+    std::fs::create_dir(&probe)?;
+    let r = std::fs::write(probe.join("test"), b"ok");
+    let _ = std::fs::remove_file(probe.join("test"));
+    let _ = std::fs::remove_dir(&probe);
+    r
+}
+
+/// A caution when `dir` lies in a folder that a cloud client syncs: TeX Live has about 100,000
+/// files, which such clients handle slowly and may lock while the installer writes them.
+pub fn sync_warning(dir: &Path) -> Option<String> {
+    let mut service: Option<&str> = None;
+    if cfg!(windows) {
+        for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
+            if let Some(root) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                if crate::util::is_within_dir(Path::new(&root), dir, true) {
+                    service = Some("OneDrive");
+                }
+            }
+        }
+    }
+    if service.is_none() {
+        service = dir.components().filter_map(|c| c.as_os_str().to_str()).find_map(|c| {
+            let l = c.to_lowercase();
+            if l.starts_with("onedrive") {
+                Some("OneDrive")
+            } else if l == "dropbox" || l.starts_with("dropbox (") {
+                Some("Dropbox")
+            } else if l == "google drive" || l == "googledrive" || l == "my drive" {
+                Some("Google Drive")
+            } else if l == "icloud drive" || l == "mobile documents" || l == "icloud~com~apple~clouddocs" {
+                Some("iCloud Drive")
+            } else {
+                None
+            }
+        });
+    }
+    service.map(|s| format!("{s} syncs this folder. TeX Live has about 100,000 files: syncing them is slow and can disturb the installation, so a folder outside {s} is better."))
+}
+
+/// Marker for an unfinished TeX Live install, in VellTeX's own folder `state_dir`. It names the
+/// TEXDIR being installed (`TEXDIR=` line), which is removed again if the install does not finish.
+fn incomplete_marker(state_dir: &Path) -> PathBuf {
+    state_dir.join(".texlive-install-incomplete")
+}
+
+const MARKER_TEXDIR: &str = "TEXDIR=";
+
+/// Whether the unfinished-install marker names `texdir`. A marker without a `TEXDIR=` line (written
+/// before folders could be chosen) means the default folder next to it.
+fn marker_names(state_dir: &Path, texdir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(incomplete_marker(state_dir)) else { return false };
+    let named = text.lines().find_map(|l| l.strip_prefix(MARKER_TEXDIR)).map(PathBuf::from).unwrap_or_else(|| texlive_dir(state_dir));
+    same_path(&named, texdir)
 }
 
 pub fn os_name() -> &'static str {
@@ -186,7 +314,9 @@ fn is_inside(base: &Path, p: &Path) -> bool {
 
 pub fn compute_status(state: &AppState) -> SetupStatus {
     let root = install_root();
-    let tl_dir = texlive_dir(&root);
+    let tl_dir = texlive_install_dir(state);
+    let pd_dir = pandoc_install_dir(state);
+    let (tl_default, pd_default) = (default_texlive_dir(), default_pandoc_dir());
     let tex = match state.distro() {
         Some(d) => TexStatus {
             found: true,
@@ -194,7 +324,7 @@ pub fn compute_status(state: &AppState) -> SetupStatus {
             name: Some(d.name.clone()),
             version: Some(d.version_line.clone()),
             bin_dir: Some(d.bin_dir.to_string_lossy().to_string()),
-            managed: is_inside(&tl_dir, &d.bin_dir),
+            managed: is_inside(&tl_dir, &d.bin_dir) || is_inside(&tl_default, &d.bin_dir),
         },
         None => TexStatus::default(),
     };
@@ -204,7 +334,7 @@ pub fn compute_status(state: &AppState) -> SetupStatus {
             let version = crate::docx::pandoc_version(&p);
             PandocStatus {
                 found: version.is_some(),
-                managed: is_inside(&root.join("tools").join("pandoc"), &p),
+                managed: is_inside(&pd_dir, &p) || is_inside(&pd_default, &p),
                 path: Some(p.to_string_lossy().to_string()),
                 version,
             }
@@ -226,10 +356,13 @@ pub fn compute_status(state: &AppState) -> SetupStatus {
         perl_path: perl.map(|p| p.to_string_lossy().to_string()),
         install_dirs: InstallDirs {
             texlive: tl_dir.to_string_lossy().to_string(),
-            pandoc: pandoc_dest(&root).to_string_lossy().to_string(),
+            pandoc: pd_dir.join(pandoc_exe_name()).to_string_lossy().to_string(),
+            texlive_custom: !same_path(&tl_dir, &tl_default),
+            pandoc_custom: !same_path(&pd_dir, &pd_default),
+            texlive_warning: sync_warning(&tl_dir),
         },
-        free_space: free_space(&root),
-        texlive_dir_in_use: dir_non_empty(&tl_dir) && !incomplete_marker(&root).exists() && !running.tex,
+        free_space: free_space(&tl_dir),
+        texlive_dir_in_use: dir_non_empty(&tl_dir) && !marker_names(&root, &tl_dir) && !running.tex,
         running,
     }
 }
@@ -885,9 +1018,9 @@ fn remove_quarantine(p: &Path) {
 #[cfg(not(target_os = "macos"))]
 fn remove_quarantine(_p: &Path) {}
 
-/// Download, verify and install Pandoc into `root/tools/pandoc`. Returns (path, version line).
-/// Does not touch settings.
-pub async fn install_pandoc_at(root: &Path, job: &Job) -> anyhow::Result<(PathBuf, String)> {
+/// Download, verify and install Pandoc as `dir/pandoc[.exe]` (replacing an older copy there).
+/// Returns (path, version line). Does not touch settings.
+pub async fn install_pandoc_into(dir: &Path, job: &Job) -> anyhow::Result<(PathBuf, String)> {
     job.phase("download", None, "Looking up the latest Pandoc release…");
     let (_, body) = fetch_small(job, PANDOC_RELEASE_API, MAX_API_BYTES, "application/vnd.github+json").await?;
     let release: Value = serde_json::from_slice(&body).context("unexpected response from GitHub")?;
@@ -912,8 +1045,8 @@ pub async fn install_pandoc_at(root: &Path, job: &Job) -> anyhow::Result<(PathBu
     job.check()?;
 
     job.phase("extract", None, "Unpacking Pandoc…");
-    let dest = pandoc_dest(root);
-    let dest_dir = dest.parent().map(Path::to_path_buf).ok_or_else(|| anyhow!("bad install path"))?;
+    let dest = dir.join(pandoc_exe_name());
+    let dest_dir = dir.to_path_buf();
     std::fs::create_dir_all(&dest_dir).with_context(|| format!("cannot create {}", dest_dir.display()))?;
     let staged = dest_dir.join(if cfg!(windows) { "pandoc-new.exe" } else { "pandoc-new" });
     let _ = std::fs::remove_file(&staged);
@@ -1355,14 +1488,18 @@ pub async fn run_installer_query(installer_dir: &Path, arg: &str) -> anyhow::Res
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Full TeX Live install into `root/texlive`. Returns the bin folder. Does not touch settings.
-pub async fn install_texlive_at(root: &Path, scheme: &str, job: &Job) -> anyhow::Result<PathBuf> {
+/// Full TeX Live install into `texdir` (TEXDIR). `state_dir` is VellTeX's own folder for the
+/// unfinished-install marker and the installer log. Returns the bin folder. Does not touch settings.
+pub async fn install_texlive_into(texdir: &Path, state_dir: &Path, scheme: &str, job: &Job) -> anyhow::Result<PathBuf> {
     let scheme_full = scheme_name(scheme)?;
-    let texdir = texlive_dir(root);
-    let marker = incomplete_marker(root);
-    std::fs::create_dir_all(root).with_context(|| format!("cannot create {}", root.display()))?;
+    let texdir = texdir.to_path_buf();
+    let marker = incomplete_marker(state_dir);
+    std::fs::create_dir_all(state_dir).with_context(|| format!("cannot create {}", state_dir.display()))?;
+    if let Some(parent) = texdir.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    }
     if texdir.exists() {
-        if marker.exists() {
+        if marker_names(state_dir, &texdir) {
             job.phase("download", None, "Removing an unfinished earlier installation…");
             let t = texdir.clone();
             if !tokio::task::spawn_blocking(move || remove_dir_all_retry(&t)).await? {
@@ -1370,14 +1507,14 @@ pub async fn install_texlive_at(root: &Path, scheme: &str, job: &Job) -> anyhow:
             }
         } else if dir_non_empty(&texdir) {
             bail!(
-                "{} already contains files. If it is a working TeX Live, VellTeX uses it automatically (Detect again). To reinstall, delete that folder first.",
+                "{} already contains files, so VellTeX does not install into it. Choose another folder, or delete that one first. (If it is a working TeX Live, select its bin folder in Settings → TeX distribution.)",
                 texdir.display()
             );
         }
     }
     let profile_text = texlive_profile(scheme_full, &texdir)?;
     let need: u64 = if scheme_full == "scheme-full" { 7 * 1024 * MIB } else { 1536 * MIB };
-    if let Some(free) = free_space(root) {
+    if let Some(free) = free_space(&texdir) {
         if free < need {
             bail!("Not enough free disk space: {:.1} GB free, about {:.1} GB needed.", free as f64 / (1024.0 * MIB as f64), need as f64 / (1024.0 * MIB as f64));
         }
@@ -1394,8 +1531,11 @@ pub async fn install_texlive_at(root: &Path, scheme: &str, job: &Job) -> anyhow:
     job.check()?;
 
     // From here on the TEXDIR is ours: remove it again on failure or cancel.
-    std::fs::write(&marker, b"VellTeX is installing TeX Live here; this folder is removed if the installation does not finish.\n")?;
-    let res = run_texlive_installer(&installer_dir, &profile, &texdir, root, job).await;
+    std::fs::write(
+        &marker,
+        format!("VellTeX is installing TeX Live into the folder below; it is removed again if the installation does not finish.\n{MARKER_TEXDIR}{}\n", texdir.display()),
+    )?;
+    let res = run_texlive_installer(&installer_dir, &profile, &texdir, state_dir, job).await;
     match res {
         Ok(bin) => {
             let _ = std::fs::remove_file(&marker);
@@ -1423,7 +1563,7 @@ pub async fn install_texlive_at(root: &Path, scheme: &str, job: &Job) -> anyhow:
     }
 }
 
-async fn run_texlive_installer(installer_dir: &Path, profile: &Path, texdir: &Path, root: &Path, job: &Job) -> anyhow::Result<PathBuf> {
+async fn run_texlive_installer(installer_dir: &Path, profile: &Path, texdir: &Path, state_dir: &Path, job: &Job) -> anyhow::Result<PathBuf> {
     job.phase("install", Some(0.0), "Starting the TeX Live installer…");
     let mut cmd = installer_command(installer_dir, &[], Some(profile))?;
     prepare_installer_env(&mut cmd);
@@ -1436,7 +1576,7 @@ async fn run_texlive_installer(installer_dir: &Path, profile: &Path, texdir: &Pa
         pump_lines(e, tx.clone());
     }
     drop(tx);
-    let mut logfile = std::fs::File::create(root.join("texlive-install.log")).ok();
+    let mut logfile = std::fs::File::create(state_dir.join("texlive-install.log")).ok();
     let mut cancel = job.cancel.clone();
     let mut tracker = InstallTracker::default();
 
@@ -1512,13 +1652,49 @@ pub async fn setup_status(state: St<'_>) -> CmdResult<SetupStatus> {
     Ok(tokio::task::spawn_blocking(move || compute_status(&s)).await?)
 }
 
-/// Install Pandoc from its GitHub release into VellTeX's tools folder and select it.
+/// Choose the folder for future installs of `kind` ("tex" | "pandoc"): VellTeX installs into a
+/// `texlive` / `pandoc` folder inside `folder` (see [`install_dir_for_choice`]). `folder` None or
+/// empty restores the default. Returns the updated status.
+#[tauri::command]
+pub async fn setup_choose_dir(state: St<'_>, kind: String, folder: Option<String>) -> CmdResult<SetupStatus> {
+    let k = job_kind(&kind)?;
+    if JOBS.lock().contains_key(k) {
+        return Err(anyhow!("An installation is running. Wait for it to finish (or cancel it) before choosing another folder.").into());
+    }
+    let (key, leaf, default) = if k == "tex" { ("texliveDir", "texlive", default_texlive_dir()) } else { ("pandocDir", "pandoc", default_pandoc_dir()) };
+    let value = match folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()) {
+        None => String::new(),
+        Some(f) => {
+            let dir = install_dir_for_choice(Path::new(&f), leaf);
+            let d2 = dir.clone();
+            tokio::task::spawn_blocking(move || check_install_dir(&d2, k)).await??;
+            if same_path(&dir, &default) {
+                String::new()
+            } else {
+                dir.to_string_lossy().to_string()
+            }
+        }
+    };
+    state.settings.patch(json!({ "setup": { key: value } }))?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || compute_status(&s)).await?)
+}
+
+/// Install Pandoc from its GitHub release into the chosen (or default) folder and select it.
 #[tauri::command]
 pub async fn setup_install_pandoc(app: tauri::AppHandle, state: St<'_>) -> CmdResult<PandocStatus> {
     let (_slot, rx) = claim_job("pandoc")?;
     let job = Job::new("pandoc", reporter(&app), rx);
-    let root = install_root();
-    match install_pandoc_at(&root, &job).await {
+    let dir = pandoc_install_dir(&state);
+    let checked = {
+        let d = dir.clone();
+        tokio::task::spawn_blocking(move || check_install_dir(&d, "pandoc")).await?
+    };
+    if let Err(e) = checked {
+        finish_error(&job, &e);
+        return Err(e.into());
+    }
+    match install_pandoc_into(&dir, &job).await {
         Ok((path, version)) => {
             state.settings.patch(json!({ "docx": { "pandocPath": path.to_string_lossy() } }))?;
             job.emit(SetupProgress { phase: "done".into(), percent: Some(100.0), message: format!("{version} is installed."), ..Default::default() });
@@ -1537,8 +1713,16 @@ pub async fn setup_install_texlive(app: tauri::AppHandle, state: St<'_>, scheme:
     scheme_name(&scheme)?;
     let (_slot, rx) = claim_job("tex")?;
     let job = Job::new("tex", reporter(&app), rx);
-    let root = install_root();
-    match install_texlive_at(&root, &scheme, &job).await {
+    let texdir = texlive_install_dir(&state);
+    let checked = {
+        let d = texdir.clone();
+        tokio::task::spawn_blocking(move || check_install_dir(&d, "tex")).await?
+    };
+    if let Err(e) = checked {
+        finish_error(&job, &e);
+        return Err(e.into());
+    }
+    match install_texlive_into(&texdir, &install_root(), &scheme, &job).await {
         Ok(bin) => {
             state.settings.patch(json!({ "tex": { "binDir": bin.to_string_lossy() } }))?;
             let s = state.inner().clone();
@@ -1863,6 +2047,70 @@ mod tests {
         assert!(job_kind("rm -rf").is_err());
     }
 
+    #[test]
+    fn setup_install_dir_for_a_picked_folder() {
+        let base = if cfg!(windows) { PathBuf::from(r"D:\Tools") } else { PathBuf::from("/opt/tools") };
+        assert_eq!(install_dir_for_choice(&base, "texlive"), base.join("texlive"));
+        assert_eq!(install_dir_for_choice(&base.join("TeXLive"), "texlive"), base.join("TeXLive"));
+        assert_eq!(install_dir_for_choice(&base.join("pandoc"), "pandoc"), base.join("pandoc"));
+        assert_eq!(install_dir_for_choice(&base.join("texlive2026"), "texlive"), base.join("texlive2026").join("texlive"));
+        let drive = if cfg!(windows) { PathBuf::from(r"D:\") } else { PathBuf::from("/") };
+        assert_eq!(install_dir_for_choice(&drive, "texlive"), drive.join("texlive"));
+    }
+
+    #[test]
+    fn setup_checks_a_chosen_folder() {
+        let root = tmpdir("choose");
+        // A new folder inside a writable one is fine, and the write test leaves nothing behind.
+        assert!(check_install_dir(&root.join("new").join("texlive"), "tex").unwrap().is_none());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        // Relative paths, files, and characters that install-tl rejects are refused.
+        assert!(check_install_dir(Path::new("relative/texlive"), "tex").is_err());
+        std::fs::write(root.join("file"), b"x").unwrap();
+        assert!(check_install_dir(&root.join("file"), "pandoc").is_err());
+        assert!(check_install_dir(&root.join("a;b").join("texlive"), "tex").is_err());
+        assert!(check_install_dir(&root.join("a;b").join("pandoc"), "pandoc").is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn setup_warns_about_synced_folders() {
+        let home = if cfg!(windows) { PathBuf::from(r"C:\Users\someone") } else { PathBuf::from("/home/someone") };
+        assert!(sync_warning(&home.join("OneDrive - Contoso").join("texlive")).unwrap().contains("OneDrive"));
+        assert!(sync_warning(&home.join("Dropbox").join("tools").join("texlive")).unwrap().contains("Dropbox"));
+        let icloud = home.join("Library").join("Mobile Documents").join("com~apple~CloudDocs").join("texlive");
+        assert!(sync_warning(&icloud).unwrap().contains("iCloud"));
+        assert!(sync_warning(&home.join("AppData").join("Local").join("VellTeX").join("texlive")).is_none());
+    }
+
+    #[test]
+    fn setup_marker_names_its_folder() {
+        let root = tmpdir("marker");
+        let other = root.join("elsewhere").join("texlive");
+        assert!(!marker_names(&root, &texlive_dir(&root)));
+        // A marker from before folders could be chosen means the default folder next to it.
+        std::fs::write(incomplete_marker(&root), "VellTeX is installing TeX Live here\n").unwrap();
+        assert!(marker_names(&root, &texlive_dir(&root)));
+        assert!(!marker_names(&root, &other));
+        std::fs::write(incomplete_marker(&root), format!("note\n{MARKER_TEXDIR}{}\n", other.display())).unwrap();
+        assert!(marker_names(&root, &other));
+        assert!(!marker_names(&root, &texlive_dir(&root)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn setup_never_installs_into_a_folder_with_other_files() {
+        let root = tmpdir("in_use");
+        let texdir = root.join("mine").join("texlive");
+        std::fs::create_dir_all(&texdir).unwrap();
+        std::fs::write(texdir.join("thesis.tex"), b"keep me").unwrap();
+        let (job, _tx) = print_job("tex");
+        let err = install_texlive_into(&texdir, &root.join("state"), "small", &job).await.unwrap_err();
+        assert!(format!("{err:#}").contains("already contains files"), "{err:#}");
+        assert!(texdir.join("thesis.tex").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn print_job(kind: &'static str) -> (Job, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let report: Reporter = Arc::new(|p: SetupProgress| {
@@ -1880,9 +2128,10 @@ mod tests {
     async fn setup_e2e_pandoc() {
         let root = tmpdir("e2e_pandoc");
         let (job, _tx) = print_job("pandoc");
-        let (path, version) = install_pandoc_at(&root, &job).await.unwrap();
+        let dir = install_dir_for_choice(&root, "pandoc");
+        let (path, version) = install_pandoc_into(&dir, &job).await.unwrap();
         eprintln!("installed {} -> {version}", path.display());
-        assert_eq!(path, pandoc_dest(&root));
+        assert_eq!(path, root.join("pandoc").join(pandoc_exe_name()));
         assert!(version.starts_with("Pandoc "));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1937,7 +2186,7 @@ mod tests {
         });
         let job = Job::new("tex", report, rx);
         let t0 = Instant::now();
-        let err = tokio::time::timeout(Duration::from_secs(900), install_texlive_at(&root, "small", &job)).await.expect("timed out").unwrap_err();
+        let err = tokio::time::timeout(Duration::from_secs(900), install_texlive_into(&texlive_dir(&root), &root, "small", &job)).await.expect("timed out").unwrap_err();
         eprintln!("result after {:?}: {err:#}", t0.elapsed());
         eprintln!("log tail:\n{}", job.tail(15).join("\n"));
         assert!(is_cancelled(&err), "expected a cancel, got {err:#}");

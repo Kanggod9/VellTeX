@@ -12,7 +12,10 @@ pub struct ProjectMeta {
     pub main_file: String,
     pub engine: String,
     pub bib_tool: String,
+    /// Spelling language of this project, used only when `spell_language_chosen` (projects follow
+    /// the app setting otherwise; older projects stored "en-US" without choosing it).
     pub spell_language: String,
+    pub spell_language_chosen: bool,
     pub dictionary: Vec<String>,
     pub tags: Vec<String>,
     pub archived: bool,
@@ -29,7 +32,8 @@ impl Default for ProjectMeta {
             main_file: "main.tex".into(),
             engine: "pdflatex".into(),
             bib_tool: "auto".into(),
-            spell_language: "en-US".into(),
+            spell_language: String::new(),
+            spell_language_chosen: false,
             dictionary: vec![],
             tags: vec![],
             archived: false,

@@ -671,10 +671,22 @@ pub async fn synctex_inverse(state: St<'_>, path: String, synctex: String, tex_c
 
 // ------------------------------------------------------------------ lint, word count, search
 
+/// Lints a LaTeX file. With `project` (the project folder), the names and title words of the
+/// project's bibliography count as correctly spelled.
 #[tauri::command]
-pub async fn lint(state: St<'_>, text: String, options: vt_lint::LintOptions) -> CmdResult<Vec<vt_lint::LintDiagnostic>> {
+pub async fn lint(state: St<'_>, text: String, options: vt_lint::LintOptions, project: Option<String>) -> CmdResult<Vec<vt_lint::LintDiagnostic>> {
     let s = state.inner().clone();
-    Ok(tokio::task::spawn_blocking(move || s.linter().lint(&text, &options)).await?)
+    Ok(tokio::task::spawn_blocking(move || {
+        let root = project.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).filter(|p| p.is_dir());
+        match root {
+            Some(root) => {
+                let words = s.bib_words.words(&root);
+                s.linter().lint_with_words(&text, &options, &words)
+            }
+            None => s.linter().lint(&text, &options),
+        }
+    })
+    .await?)
 }
 
 #[tauri::command]

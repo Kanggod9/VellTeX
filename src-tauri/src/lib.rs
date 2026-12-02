@@ -1,6 +1,7 @@
 //! VellTeX core library: everything the desktop app and the `velltex-cli` benchmark tool share.
 
 pub mod ai;
+pub mod bibwords;
 pub mod cloud;
 pub mod commands;
 pub mod docx;

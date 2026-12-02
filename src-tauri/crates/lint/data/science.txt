@@ -1,0 +1,328 @@
+# Technical and academic vocabulary for vt-lint (see README.md for the format).
+
+# ---------------------------------------------------------------- photonics, optics, light-matter
+photonic photonics nanophotonic nanophotonics optomechanical optomechanics optofluidic optofluidics
+plasmon/s plasmonic plasmonics polariton/s polaritonic exciton/s excitonic biexciton/s trion/s
+magnon/s magnonic magnonics phonon/s phononic phononics fluxon/s fluxonium transmon/s
+qubit/s qutrit/s qudit/s ququart/s
+metamaterial/s metasurface/s metalens metalenses metagrating/s metacrystal/s metaatom/s
+nanoantenna/s nanoantennae nanocavity nanocavities microcavity microcavities micropillar/s
+micropost/s microring/s microdisk/s microdisc/s microsphere/s microtoroid/s microresonator/s
+nanoresonator/s nanowire/s nanotube/s nanorod/s nanodisk/s nanodisc/s nanoparticle/s nanocrystal/s
+nanostructure/s nanostructured nanopillar/s nanohole/s nanoslit/s nanobeam/s nanomembrane/s
+nanoscale microscale mesoscale mesoscopic nanomaterial/s
+waveguide/s waveguiding waveguided wavevector/s wavenumber/s wavefront/s wavefunction/s wavepacket/s
+wavelet/s wavetrain/s linewidth/s lineshape/s lineout/s bandgap/s bandstructure/s bandedge/s
+sideband/s passband/s stopband/s subband/s miniband/s flatband/s bandpass bandstop
+eigenmode/s eigenstate/s eigenvalue/s eigenvector/s eigenfrequency eigenfrequencies eigenenergy
+eigenenergies eigenfunction/s eigenbasis eigenbases eigenspace/s eigensolver/s eigendecomposition
+eigenproblem/s eigenspectrum eigenspectra eigenpair/s eigenphase/s
+Hamiltonians Lagrangians Liouvillian/s Lindbladian/s dissipator/s superoperator/s propagator/s
+resolvent/s
+dephasing dephase dephased detuning/s detune detunes detuned outcoupling incoupling outcoupled
+incoupled photoluminescence electroluminescence cathodoluminescence chemiluminescence
+bioluminescence luminescent phosphorescence phosphorescent fluorescent
+reflectance reflectances transmittance transmittances absorptance absorbance absorbances emissivity
+emittance permittivity permittivities permeabilities susceptibilities birefringence birefringent
+dichroism dichroic chirality chiralities chiral achiral nonreciprocal nonreciprocity
+nonlinearity nonlinearities nonlinear nonlinearly downconversion upconversion downconverted
+upconverted heterodyne homodyne heterodyning interferometric interferometrically interferometry
+spectrometer/s spectrally spectrograph/s spectrogram/s spectroscopically spectrophotometer/s
+spectrophotometry photodetector/s photodiode/s photocurrent/s photoexcitation photoexcited
+photoionization photoionisation photoemission photobleaching photostability photostable
+photocount/s photocounting photodetection photoexcite photon/s photonically
+superradiance superradiant subradiance subradiant superradiantly
+superconductor/s superconductivity superfluid/s superfluidity supercurrent/s supercritical
+quasiparticle/s quasimode/s quasinormal quasiperiodic quasiperiodicity quasicrystal/s quasistatic
+quasienergy quasienergies quasimomentum quasimomenta quasiclassical quasibound
+metastable metastability decohere decoheres decohered decoherent
+entangler/s disentangle disentangled teleportation teleport teleported multiqubit multimode
+multiphoton multipartite bipartite tripartite multilevel multilayer/s monolayer/s bilayer/s
+trilayer/s heterostructure/s heterojunction/s heterointerface/s superlattice/s sublattice/s
+supercell/s
+ferroelectric/s ferroelectricity ferromagnetic ferromagnet/s ferromagnetism antiferromagnetic
+antiferromagnet/s antiferromagnetism paramagnetic paramagnet/s paramagnetism diamagnetic
+diamagnetism ferrimagnetic magnetization magnetisation magnetizations magnetisations
+magnetoresistance magnetooptical magnetooptic magnetometry magnetometer/s optoelectronic
+optoelectronics electrooptic electrooptical acoustooptic acoustooptical piezoelectric
+piezoelectricity thermoelectric thermoelectricity pyroelectric flexoelectric
+thermalization thermalisation thermalize thermalise thermalized thermalised thermalizes
+thermalises renormalization renormalisation renormalize renormalise renormalized renormalised
+renormalizes renormalises normalizable normalisable unnormalized unnormalised
+perturbative perturbatively nonperturbative nonperturbatively adiabatic adiabatically
+nonadiabatic diabatic diabatically isotropic anisotropic anisotropy anisotropies isotropy
+inhomogeneous inhomogeneity inhomogeneities inhomogeneously homogeneously
+broadband narrowband ultrafast ultrashort ultracold ultrastrong ultrahigh ultralow ultrathin
+ultrabroadband ultrasensitive subwavelength superluminal subluminal Poissonian
+unitarity nonunitary nonabelian nontrivial nontrivially topologically
+helicity helicities vorticity vectorial tensorial spinor/s spinorial pseudospin/s pseudovector/s
+pseudoscalar/s isospin spinful spinless hyperfine dipolar quadrupole/s quadrupolar octupole/s
+multipole/s multipolar polarizability polarisability polarizabilities polarisabilities
+hyperpolarizability nonretarded electrodynamic electrodynamics electrodynamical magnetostatic
+magnetostatics optomechanically
+counterpropagating copropagating bidirectional unidirectional omnidirectional directionality
+spatiotemporal spatiotemporally nonequilibrium equilibration equilibrate equilibrated
+dissipative nondissipative dissipationless lossy passivity
+nonradiative nonradiatively nonradiating radiative radiatively reabsorption reabsorb reabsorbed
+overdamped underdamped overdamping underdamping
+collimated collimation collimator/s collimate uncollimated pinhole/s autofocus deconvolution
+deconvolve deconvolved superresolution nanopositioner/s piezo/s cryostat/s cryogenically
+photomultiplier/s scintillator/s scintillation bolometer/s bolometric calorimeter/s calorimetric
+calorimetry dosimetry dosimeter/s ellipsometry ellipsometer/s profilometer/s profilometry
+beamsplitter/s beamforming beamformer/s demodulation demodulate demodulated multiplexing
+multiplexer/s demultiplexer/s demultiplexing transceiver/s
+interferogram/s hologram/s holographic holographically holography
+monochromator/s monochromatic polychromatic achromatic apochromatic
+nanophotonic photonically
+retroreflector/s retroreflection
+dielectrics nondispersive dispersionless dispersive
+uniaxial biaxial orthorhombic tetragonal monoclinic triclinic rhombohedral hexagonal
+centrosymmetric noncentrosymmetric
+
+# ---------------------------------------------------------------- quantum science, condensed matter
+qubits multiqubit
+bosonic fermionic anyonic anyon/s boson/s fermion/s soliton/s solitonic skyrmion/s polaron/s
+polaronic roton/s spintronic spintronics valleytronic valleytronics twistronics
+semimetal/s semimetallic semiconducting insulating nonmagnetic nonmagnetically
+graphene borophene phosphorene silicene germanene stanene fullerene/s
+moire moiré heterobilayer/s homobilayer/s
+quantization quantisation quantize quantise quantized quantised quantizes quantises
+dequantization nonlocality nonlocal nonlocally
+contextuality contextual
+superselection
+postselection postselected postselect
+preselection preselected
+nonclassical nonclassicality
+squeezing squeezed antisqueezing antisqueezed
+purification purifications
+tomographic tomographically tomography
+fidelities
+teleportation
+stabilizer/s stabiliser/s
+syndrome/s
+holonomic holonomy holonomies
+nanomechanical nanomechanics micromechanical micromechanics
+optomechanical
+electromechanical
+gapless gapped
+
+# ---------------------------------------------------------------- mathematics and statistics
+orthonormal orthonormality orthogonality orthogonally biorthogonal biorthonormal biorthogonality
+invertible invertibility noninvertible diagonalize diagonalise diagonalized diagonalised
+diagonalizes diagonalises diagonalizable diagonalisable diagonalization diagonalisation
+tridiagonal bidiagonal pentadiagonal codiagonal offdiagonal
+isometry isometries isometric isomorphism/s isomorphic homomorphism/s homomorphic
+homeomorphism/s homeomorphic diffeomorphism/s diffeomorphic automorphism/s endomorphism/s
+epimorphism/s monomorphism/s bijection/s bijective injective surjective injectivity surjectivity
+codomain/s preimage/s subspace/s subgroup/s subalgebra/s submanifold/s superset/s subsequence/s
+sublinear superlinear nonnegative nonpositive nonzero nonsingular nonsymmetric antisymmetric
+antisymmetrization antisymmetrisation antisymmetrized antisymmetrised symmetrization
+symmetrisation symmetrized symmetrised semidefinite indefiniteness convexity concavity
+nonconvex quasiconvex affine affinely homotopy homotopies homotopic homology homologies
+cohomology cohomologies cohomological manifold/s integrand/s integrable integrability
+nonintegrable summand/s multiplicand/s minimizer/s minimiser/s maximizer/s maximiser/s minimization
+minimisation maximization maximisation optimizer/s optimiser/s regularization regularisation
+regularizer/s regulariser/s regularize regularise regularized regularised discretization
+discretisation discretize discretise discretized discretised discretizes discretises
+parametrization parametrisation parameterization parameterisation parametrizations
+parametrisations parametrize parametrise parametrized parametrised parameterize parameterise
+parameterized parameterised reparametrization reparametrisation reparameterization
+linearization linearisation linearizations linearisations linearize linearise linearized
+linearised linearizes linearises asymptotics quadrature/s cubature interpolant/s
+polynomially logarithmically sinusoidally sinusoid/s monotonic monotonically monotonicity
+nonmonotonic piecewise pointwise elementwise componentwise entrywise rowwise columnwise
+prefactor/s cutoff/s ansatz ansatze ansätze ansatzes posteriori priori modulo
+hypergeometric polylogarithm/s dilogarithm/s digamma trigamma
+erf erfc sinc sech csch coth arctan arcsin arccos arctanh arcsinh arccosh cosh sinh tanh
+stochastically ergodic ergodicity nonergodic stationarity nonstationary nonstationarity
+autocorrelation/s autocovariance/s covariance/s covariant/s contravariant invariance invariances
+noninvariant equivariant equivariance translational centrosymmetry periodicity periodicities
+aperiodic nonperiodic biperiodic
+heteroscedastic heteroscedasticity homoscedastic homoscedasticity multicollinearity
+estimator/s unbiasedness
+likelihoods loglikelihood
+posterior/s
+marginalize marginalise marginalized marginalised marginalization marginalisation
+nonparametric semiparametric
+bootstrapped bootstrapping
+quantile/s percentile/s
+kurtosis leptokurtic platykurtic skewness
+multivariate univariate bivariate multinomial
+iid
+softplus
+argmax argmin
+supremum suprema infimum infima
+lemma/s lemmata corollary corollaries
+nondegenerate degeneracies
+nonvanishing
+nullspace/s rowspace
+multilinear bilinear sesquilinear trilinear
+tensorization
+kernelized
+nonsmooth
+subgradient/s subdifferential/s
+proximal
+Hessians Jacobians Laplacians
+
+# ---------------------------------------------------------------- computing and engineering
+dataset/s datapoint/s workflow/s preprocessing postprocessing preprocess postprocess preprocessed
+postprocessed backend/s frontend/s runtime/s timestep/s timescale/s lengthscale/s timestamp/s
+codebase/s toolchain/s plugin/s checkpoint/s checkpointing benchmarking
+parallelization parallelisation parallelize parallelise parallelized parallelised parallelizes
+parallelises parallelizable parallelisable vectorization vectorisation vectorize vectorise
+vectorized vectorised multithreaded multithreading multicore manycore
+hyperparameter/s overfitting underfitting overfit underfit minibatch/s dropout softmax logit/s
+sigmoid/s sigmoidal autoencoder/s autoencoding backpropagation backpropagate backpropagated
+feedforward convolutional deconvolutional tokenizer/s tokeniser/s tokenization tokenisation
+tokenize tokenise tokenized tokenised denoising denoise denoised denoiser/s upsampling
+downsampling upsample downsample upsampled downsampled resampling resample resampled oversampling
+undersampling oversampled undersampled
+solver/s preconditioner/s preconditioning preconditioned eigensolvers multigrid meshing remeshing
+simulator/s testbed/s
+scalable scalability tunable tunability reconfigurable reconfigurability configurable
+interoperability interoperable modularity modularize modularise modularized modularised
+bitrate/s transceiver microcontroller/s microprocessor/s oscilloscope/s periodogram/s
+scalogram/s chirped chirping
+lithographic photolithography photolithographic nanolithography nanoimprint sputtering
+sputtered annealed epitaxy epitaxial epitaxially heteroepitaxy heteroepitaxial photoresist/s
+micromachining micromachined microfabrication microfabricated nanofabrication nanofabricated
+microfluidic microfluidics nanofluidic nanofluidics
+lossless
+runtime
+pipelining
+cryptographic cryptographically
+blockchain/s
+middleware
+firmware
+microservice/s
+containerized containerised containerization
+serverless
+autoscaling
+subsampling subsample subsampled
+upscaling downscaling rescaling rescale rescaled upscaled downscaled
+reweighting reweighted
+reformulation/s reformulate reformulated
+reinterpretation reinterpret reinterpreted
+overestimation underestimation
+misalignment/s misaligned miscalibration miscalibrated recalibration recalibrate recalibrated
+nonuniform nonuniformity nonuniformly
+unphysical nonphysical
+counterintuitive counterintuitively
+tradeoff/s
+subpopulation/s subsystem/s subdomain/s subregion/s subinterval/s substructure/s subfield/s
+subclass/s subproblem/s subcategory subcategories subnetwork/s subgraph/s subtree/s subcomponent/s
+supermode/s superstructure/s
+controllability observability replicability generalizability generalisability
+interpretability explainability identifiability measurability
+nonlocal
+crossover/s
+hyperspectral multispectral
+lidar
+radiometric radiometry radiometer/s
+geospatial
+georeferenced
+
+# ---------------------------------------------------------------- chemistry and materials
+nitride/s carbide/s dioxide/s trioxide/s sulfide/s sulphide/s selenide/s telluride/s arsenide/s
+phosphide/s antimonide/s halide/s perovskite/s chalcogenide/s dichalcogenide/s oxynitride/s
+crystalline polycrystalline monocrystalline nanocrystalline stoichiometry stoichiometric
+nonstoichiometric dopant/s codoped undoped codoping passivation passivated functionalization
+functionalisation functionalized functionalised hydrophobic hydrophilic hydrophobicity
+hydrophilicity amphiphilic oligomer/s monomer/s copolymer/s polymerization polymerisation
+crosslinking crosslinked crosslinker/s ligand/s chelate/s chelating electrocatalysis
+electrocatalyst/s electrocatalytic photocatalysis photocatalyst/s photocatalytic electrochemistry
+electrochemically electrolyte/s voltammetry voltammogram/s potentiostat/s chromophore/s
+fluorophore/s luminophore/s quencher/s solvatochromism solvatochromic isomer/s isomerization
+isomerisation enantiomer/s enantiomeric diastereomer/s racemic aromaticity conjugated delocalized
+delocalised delocalization delocalisation hybridization hybridisation hybridized hybridised
+pseudopotential/s semiconducting
+nanocomposite/s composites
+thermogravimetric
+diffractometer/s diffractogram/s crystallographic crystallography crystallite/s
+microstructure/s microstructural
+annealing
+sintering sintered
+exfoliation exfoliated
+intercalation intercalated
+heterogeneously
+electrospinning electrospun
+nanoporous mesoporous microporous macroporous
+adsorbate/s adsorbent/s desorption
+physisorption chemisorption
+zeolite/s
+electronegativity
+covalency
+interatomic intermolecular intramolecular
+electronvolt/s
+picosecond/s femtosecond/s attosecond/s nanosecond/s microsecond/s millisecond/s
+nanometer/s nanometre/s micrometer/s micrometre/s picometer/s picometre/s femtometer/s
+femtometre/s angstrom/s ångström/s
+terahertz gigahertz megahertz kilohertz
+milliwatt/s microwatt/s nanowatt/s picowatt/s
+millikelvin microkelvin nanokelvin
+millitesla microtesla nanotesla
+
+# ---------------------------------------------------------------- biology and medicine
+genome/s genomic genomics proteome/s proteomic proteomics transcriptome/s transcriptomic
+transcriptomics metabolome/s metabolomic metabolomics epigenetic epigenetics epigenome/s
+phenotype/s phenotypic genotype/s genotypic allele/s allelic haplotype/s ribosome/s ribosomal
+organelle/s mitochondrial cytoplasmic cytosol cytosolic cytoskeleton cytoskeletal extracellular
+intracellular transmembrane endocytosis exocytosis apoptosis apoptotic autophagy angiogenesis
+neurogenesis neuronal synaptic dendritic axonal glial astrocyte/s microglia microglial
+cortical subcortical hippocampal electrophysiology electrophysiological biomarker/s
+biomolecule/s biomolecular biophysics biophysical bioinformatics bioinformatic biosensor/s
+biosensing bioimaging biocompatible biocompatibility biodegradable knockdown immunofluorescence
+immunohistochemistry immunohistochemical immunoassay/s antigen/s epitope/s cytokine/s
+chemokine/s kinase/s phosphatase/s phosphorylation phosphorylated ubiquitination enzymatic
+pathogenic microbiome/s microbial virion/s plasmid/s transfection transfected homeostasis
+metabolite/s glycolysis glycolytic mitotic meiotic morphogenesis embryogenesis pluripotent
+organoid/s comorbidity comorbidities randomized randomised epidemiological aetiology
+etiology prognostic pharmacokinetic pharmacokinetics pharmacodynamic pharmacodynamics
+bioavailability biodistribution biofilm/s nucleotide/s oligonucleotide/s polypeptide/s
+peptide/s amino
+neuroimaging neuroscience neuroscientific
+optogenetic optogenetics
+microscopy microscopic microscopically
+confocal widefield
+spatiotemporally
+cohort/s
+placebo/s
+preclinical postoperative perioperative intraoperative
+multicenter multicentre
+noninvasive noninvasively
+biophotonics
+
+# ---------------------------------------------------------------- general academic writing
+nonuniform nonzero nonnegligible negligibly
+straightforwardly
+analytic analytically semianalytic semianalytical semianalytically
+numerics
+heuristically
+phenomenologically
+counterexample/s
+preprint/s
+reproducibly
+nonnegligible
+underexplored underexploited understudied
+outperform/s outperformed outperforming
+benchmark/s benchmarked
+tradeoffs
+nonintuitive
+subfigure/s subcaption/s
+nonexhaustive
+interdisciplinary multidisciplinary transdisciplinary
+nonspecialist/s
+summarized summarised
+categorization categorisation
+conceptualization conceptualisation conceptualize conceptualise conceptualized conceptualised
+operationalize operationalise operationalized operationalised
+contextualize contextualise contextualized contextualised
+problematize
+foregrounded
+unrealistically
+resolvability resolvable
+coauthor/s coauthored
+
+# ---------------------------------------------------------------- additions
+adjoint/s selfadjoint toroidal poloidal integro convolve convolves convolved convolving
+cofactor/s codimension/s bijectively surjectively injectively

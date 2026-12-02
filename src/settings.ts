@@ -42,7 +42,8 @@ export interface Settings {
   layout: { sidebarWidth: number; editorRatio: number; mode: "split" | "editor" | "pdf"; outlineHeight: number };
   tex: { binDir: string };
   docx: { converter: "auto" | "pandoc" | "builtin"; pandocPath: string };
-  setup: { prompted: boolean };
+  /** `texliveDir` / `pandocDir`: install folders chosen in the setup dialog ("" = the default). */
+  setup: { prompted: boolean; texliveDir: string; pandocDir: string };
 }
 
 export const defaultSettings: Settings = {
@@ -77,7 +78,7 @@ export const defaultSettings: Settings = {
     spelling: true,
     grammar: true,
     structure: true,
-    dialect: "en-US",
+    dialect: "en",
     disabledRules: [],
     userWords: [],
   },
@@ -86,8 +87,24 @@ export const defaultSettings: Settings = {
   layout: { sidebarWidth: 260, editorRatio: 0.5, mode: "split", outlineHeight: 0.4 },
   tex: { binDir: "" },
   docx: { converter: "auto", pandocPath: "" },
-  setup: { prompted: false },
+  setup: { prompted: false, texliveDir: "", pandocDir: "" },
 };
+
+/** Spell-check languages: `en` accepts US and UK spellings alike. */
+export const SPELL_DIALECTS: [string, string][] = [
+  ["en", "English (US + UK spellings)"],
+  ["en-US", "English (US)"],
+  ["en-GB", "English (UK)"],
+  ["en-CA", "English (Canada)"],
+  ["en-AU", "English (Australia)"],
+];
+
+export const dialectLabel = (d: string) => SPELL_DIALECTS.find(([k]) => k === d)?.[1] ?? d;
+
+/** The language a project is checked in: its own choice, else the app setting. */
+export function effectiveDialect(meta: { spellLanguage?: string; spellLanguageChosen?: boolean } | null | undefined, appDialect: string): string {
+  return meta?.spellLanguageChosen && meta.spellLanguage ? meta.spellLanguage : appDialect || "en";
+}
 
 /** Deep-merge stored settings over defaults (arrays replaced). */
 export function withDefaults(stored: any): Settings {

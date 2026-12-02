@@ -9,7 +9,11 @@
 //!   commands, quoting/ellipsis style, `\label` placement, duplicate labels, ...
 //! * **Spelling** and **grammar** via [`harper_core`], run on prose extracted from the LaTeX
 //!   source (math, commands, comments, the preamble, verbatim environments etc. are removed and
-//!   every prose character is mapped back to its exact source range).
+//!   every prose character is mapped back to its exact source range). harper's curated dictionary
+//!   is extended with scientific vocabulary, names and units (`data/`), regular forms of known
+//!   words are accepted, and grammar rules that misread technical prose are tuned (see `vocab`
+//!   and `spell`). A project's bibliography can be added as known words ([`bibliography_words`],
+//!   [`Linter::lint_with_words`]).
 //!
 //! All results are returned as [`LintDiagnostic`]s whose `from`/`to` are UTF-16 code-unit
 //! offsets (CodeMirror positions).
@@ -27,6 +31,9 @@ mod prose;
 pub mod rules;
 mod spell;
 mod structure;
+mod vocab;
+
+pub use vocab::{bibliography_words, BibSource, WordSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +47,8 @@ pub struct LintOptions {
     pub spelling: bool,
     /// Grammar checking of the prose.
     pub grammar: bool,
-    /// English dialect: `"en-US"` | `"en-GB"` | `"en-CA"` | `"en-AU"` (anything else → en-US).
+    /// English dialect: `"en"` (US and UK spellings alike) | `"en-US"` | `"en-GB"` | `"en-CA"` |
+    /// `"en-AU"` (an empty string means `"en"`, anything else en-US).
     pub dialect: String,
     /// User + project dictionary. A word is accepted when it equals an entry exactly or when
     /// their lowercase forms are equal.
@@ -56,7 +64,7 @@ impl Default for LintOptions {
             structure: true,
             spelling: true,
             grammar: true,
-            dialect: "en-US".to_string(),
+            dialect: "en".to_string(),
             user_words: Vec::new(),
             disabled_rules: Vec::new(),
         }
@@ -170,6 +178,13 @@ impl Linter {
     /// Lints `text` (a complete LaTeX file) and returns the diagnostics sorted by position.
     /// Offsets are UTF-16 code units. Never panics on arbitrary input.
     pub fn lint(&self, text: &str, opts: &LintOptions) -> Vec<LintDiagnostic> {
+        static NONE: std::sync::OnceLock<WordSet> = std::sync::OnceLock::new();
+        self.lint_with_words(text, opts, NONE.get_or_init(WordSet::default))
+    }
+
+    /// Like [`Linter::lint`], also accepting `project_words` (e.g. the names and title words of
+    /// the project's bibliography, see [`bibliography_words`]) as correctly spelled.
+    pub fn lint_with_words(&self, text: &str, opts: &LintOptions, project_words: &WordSet) -> Vec<LintDiagnostic> {
         let want_prose = opts.spelling || opts.grammar;
         if !opts.structure && !want_prose {
             return Vec::new();
@@ -186,7 +201,7 @@ impl Linter {
         if want_prose && !extraction.chunks.is_empty() {
             let dialect = spell::dialect_from_str(&opts.dialect);
             self.harper
-                .lint_chunks(&extraction.chunks, dialect, opts, text, &mut raw);
+                .lint_chunks(&extraction.chunks, dialect, opts, project_words, text, &mut raw);
         }
 
         let disabled = &opts.disabled_rules;
