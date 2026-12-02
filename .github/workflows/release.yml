@@ -22,7 +22,7 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
 
@@ -32,14 +32,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git ls-remote --exit-code --tags origin "$TAG" >/dev/null
+          # Reuse an existing (draft) release for this tag, e.g. when re-running a build.
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
           if [ -z "$id" ]; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "VellTeX ${TAG#v}" --notes-file .github/release-notes.md
-            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+            # Take the id from the create call itself: the release list can lag behind for a moment.
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+              -f tag_name="$TAG" -f name="VellTeX ${TAG#v}" -F draft=true -F body=@.github/release-notes.md --jq .id)
+          fi
+          if [ -z "$id" ]; then
+            echo "::error::Could not create or find the release for $TAG"
+            exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
+          echo "Using release $id for $TAG"
 
   build:
     needs: create-release
@@ -66,7 +74,7 @@ jobs:
             args: ""
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.create-release.outputs.tag }}
 
@@ -77,7 +85,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -122,7 +130,22 @@ jobs:
     needs: [create-release, build]
     runs-on: ubuntu-latest
     steps:
+      - name: Check that every installer is attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          names=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --jq '.[].name')
+          echo "$names"
+          missing=0
+          for pattern in '_aarch64\.dmg$' '_x64\.dmg$' '_x64-setup\.exe$' '_x64_.*\.msi$' '_amd64\.deb$' '\.x86_64\.rpm$' '_amd64\.AppImage$' '-windows-x64-portable\.zip$'; do
+            if ! grep -Eq -- "$pattern" <<< "$names"; then echo "::error::No release asset matches $pattern"; missing=1; fi
+          done
+          exit $missing
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ needs.create-release.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -X PATCH -F draft=false -f make_latest=true --jq '.html_url'
