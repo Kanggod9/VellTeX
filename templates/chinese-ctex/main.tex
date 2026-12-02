@@ -1,0 +1,110 @@
+% !TEX program = xelatex
+% 使用 XeLaTeX 编译；fontset=fandol 使用 TeX Live 自带的 Fandol 字体，
+% 可在任何平台（包括 Overleaf）上编译。若需更美观的字体，可改为 fontset=windows / mac。
+\documentclass[UTF8,zihao=-4,fontset=fandol]{ctexart}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[sort&compress]{gbt7714}
+\usepackage[colorlinks=true,allcolors=blue!60!black]{hyperref}
+
+\ctexset{
+  section/format = \Large\bfseries\raggedright,
+}
+
+\newtheorem{theorem}{定理}[section]
+\newtheorem{definition}{定义}[section]
+\renewcommand{\proofname}{证明}
+
+\title{论文标题：一种简洁的中文学术文章模板}
+\author{作者姓名\thanks{某某大学某某学院，电子邮箱：author@example.edu.cn}}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  本模板演示了如何使用 \texttt{ctexart} 文档类撰写中文学术文章，包括章节结构、
+  数学公式、插图、三线表、交叉引用以及符合 GB/T 7714 标准的参考文献。
+  摘要应简要说明研究问题、方法、主要结果和结论，一般为 200--300 字。
+
+  \textbf{关键词：}中文排版；\LaTeX{}；学术写作
+\end{abstract}
+
+\section{引言}
+\label{sec:intro}
+
+\TeX{} 排版系统由 Knuth 设计\cite{knuth1984texbook}，\LaTeX{} 则在其基础上
+提供了更方便的结构化写作方式\cite{lamport1994latex}。CTeX 宏集为中文排版提供了
+完整的支持\cite{ctex2024}。本文第~\ref{sec:method}~节介绍方法，
+第~\ref{sec:results}~节给出实验结果。
+
+\section{方法}
+\label{sec:method}
+
+\begin{definition}
+  \label{def:entropy}
+  离散随机变量 $X$ 的信息熵定义为
+  \begin{equation}
+    H(X) = -\sum_{x} p(x) \log_2 p(x).
+    \label{eq:entropy}
+  \end{equation}
+\end{definition}
+
+\begin{theorem}
+  \label{thm:bound}
+  若 $X$ 取 $n$ 个不同的值，则 $0 \le H(X) \le \log_2 n$。
+\end{theorem}
+
+\begin{proof}
+  由 Jensen 不等式即可得到上界；下界由 $0 \le p(x) \le 1$ 直接得到。
+\end{proof}
+
+式~\eqref{eq:entropy} 是信息论的基础\cite{shannon1948mathematical}。
+
+\section{实验结果}
+\label{sec:results}
+
+图~\ref{fig:curve} 给出了二元熵函数的曲线，表~\ref{tab:results} 比较了不同方法的结果。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=0.6\linewidth, height=5cm, xlabel={$p$}, ylabel={$H(p)$/比特},
+        domain=0.001:0.999, samples=100, grid=major]
+      \addplot[blue!70!black, thick] {-x*ln(x)/ln(2) - (1-x)*ln(1-x)/ln(2)};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{二元熵函数 $H(p)$}
+  \label{fig:curve}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{不同方法的性能比较}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    方法     & 准确率（\%） & 召回率（\%） & 运行时间（秒） \\
+    \midrule
+    基线方法 & 81.2 & 78.5 & 1.2 \\
+    对比方法 & 84.6 & 80.1 & 2.8 \\
+    本文方法 & \textbf{87.3} & \textbf{83.9} & 1.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{结论}
+总结本文的主要贡献，并展望未来的研究方向。定理~\ref{thm:bound} 表明熵存在上界。
+
+\bibliographystyle{gbt7714-numeric}
+\bibliography{refs}
+
+\end{document}

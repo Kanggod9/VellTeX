@@ -1,0 +1,135 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{csquotes}
+\usepackage[style=authoryear,backend=biber,maxcitenames=2,uniquelist=false]{biblatex}
+\addbibresource{refs.bib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=green!40!black,urlcolor=blue!70!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\newtheorem{proposition}{Proposition}
+
+% ---------------------------------------------------------------- metadata
+\title{A Descriptive Title for Your Research Article}
+\author{%
+  First Author\thanks{Department of Example Studies, University of Somewhere. \texttt{first.author@example.edu}}
+  \and
+  Second Author\thanks{Institute of Placeholder Science, Another University.}
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  Summarise the problem, the approach, the main results and why they matter in
+  roughly 150--250 words. This template demonstrates sections, figures,
+  tables with \texttt{booktabs}, numbered equations, cross-references with
+  \texttt{cleveref} and an author--year bibliography produced by
+  \texttt{biblatex} and \texttt{biber}.
+\end{abstract}
+
+\noindent\textbf{Keywords:} keyword one; keyword two; keyword three
+
+\section{Introduction}
+\label{sec:intro}
+
+Typesetting with \TeX{} dates back to \textcite{knuth1984texbook}, and \LaTeX{}
+made it accessible to a much wider audience \parencite{lamport1994latex}. The
+information-theoretic view of communication \parencite{shannon1948mathematical}
+and modern deep networks \parencite{he2016deep} are cited here only to show
+how references work. Packages are available from CTAN \parencite{ctan}.
+
+The rest of the paper is organised as follows: \cref{sec:method} describes the
+method, \cref{sec:results} reports results and \cref{sec:conclusion} concludes.
+
+\section{Method}
+\label{sec:method}
+
+We model the observed signal $y$ as a noisy linear function of the input $x$,
+\begin{equation}
+  y = \mathbf{w}^{\top} x + b + \varepsilon,
+  \qquad \varepsilon \sim \mathcal{N}(0, \sigma^{2}),
+  \label{eq:model}
+\end{equation}
+and estimate the parameters by minimising the regularised squared loss
+\begin{equation}
+  \mathcal{L}(\mathbf{w}, b) = \frac{1}{n} \sum_{i=1}^{n}
+  \bigl( y_i - \mathbf{w}^{\top} x_i - b \bigr)^{2}
+  + \lambda \lVert \mathbf{w} \rVert_2^{2}.
+  \label{eq:loss}
+\end{equation}
+
+\begin{proposition}
+  \label{prop:convex}
+  For every $\lambda > 0$ the loss in \cref{eq:loss} is strictly convex in
+  $\mathbf{w}$, so its minimiser is unique.
+\end{proposition}
+
+\begin{proof}
+  The Hessian with respect to $\mathbf{w}$ is
+  $\frac{2}{n} X^{\top} X + 2\lambda I$, which is positive definite.
+\end{proof}
+
+\section{Results}
+\label{sec:results}
+
+\Cref{fig:results} shows two example panels and \cref{tab:results} summarises
+the quantitative comparison. The model of \cref{eq:model} with the guarantee of
+\cref{prop:convex} achieves the lowest error.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.45\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{example-image-a}
+    \caption{First condition.}
+    \label{fig:results-a}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.45\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{example-image-b}
+    \caption{Second condition.}
+    \label{fig:results-b}
+  \end{subfigure}
+  \caption{Replace these placeholder images with your own figures.}
+  \label{fig:results}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Comparison of methods on a synthetic benchmark (lower is better).}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    Method            & MAE   & RMSE  & Time (s) \\
+    \midrule
+    Baseline          & 0.412 & 0.538 & 1.2 \\
+    Ridge regression  & 0.297 & 0.381 & 1.5 \\
+    \textbf{Ours}     & \textbf{0.254} & \textbf{0.330} & 2.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+State the main contribution, its limitations and directions for future work.
+
+\section*{Acknowledgements}
+Acknowledge funding sources and colleagues here.
+
+\printbibliography[heading=bibintoc]
+
+\end{document}

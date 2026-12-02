@@ -1,0 +1,10 @@
+{
+  "id": "beamer",
+  "name": "Beamer Presentation",
+  "category": "Presentation",
+  "description": "A clean 16:9 Beamer slide deck with title page, outline, blocks, columns, overlays, figures, tables, equations and references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["beamer", "slides", "presentation", "talk", "16:9"]
+}

@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState } from "react";
+import { EditorView } from "@codemirror/view";
+import { EditorState } from "@codemirror/state";
+import { forceLinting, diagnosticCount, nextDiagnostic } from "@codemirror/lint";
+import { undo, redo } from "@codemirror/commands";
+import { openSearchPanel } from "@codemirror/search";
+import {
+  X, Undo2, Redo2, Bold, Italic, Sigma, Omega, Link, Quote, Image as ImageIcon, Table, List, ListOrdered,
+  Search as SearchIcon, ArrowRight, Heading, MessageSquarePlus, Hash,
+} from "lucide-react";
+import { useStore } from "../store";
+import { api, errMsg } from "../api";
+import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced } from "../docs";
+import { buildExtensions, reconfigureAll } from "../editor/setup";
+import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
+import { setLintFile } from "../editor/lint";
+import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
+import { MenuButton } from "./ui";
+import SymbolPalette from "./SymbolPalette";
+import HistoryView from "./HistoryView";
+import { kbd } from "../platform";
+
+const BINARY_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|pdf|eps|tiff?|zip|gz|ttf|otf|woff2?)$/i;
+
+export default function EditorPane({ dark }: { dark: boolean }) {
+  const s = useStore();
+  const { project, openFiles, activeFile, settings, showHistory, showSymbols } = s;
+  const host = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const fileRef = useRef<string | null>(null);
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
+  const [loading, setLoading] = useState(false);
+  const [cursor, setCursor] = useState({ line: 1, col: 1, sel: 0 });
+  const [lintCount, setLintCount] = useState(0);
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+
+  const hooks = {
+    onChange: () => {
+      const f = fileRef.current;
+      const p = useStore.getState().project;
+      if (!f || !p) return;
+      const d = docs.get(f);
+      if (d && viewRef.current) d.state = viewRef.current.state;
+      useStore.getState().markDirty();
+      // Labels/citations/macros for completions: re-index this file shortly after typing stops
+      // (independent of autosave, which Ctrl+S or a tab close can pre-empt).
+      scheduleFileIndex(f, () => docs.get(f)?.state?.doc.toString(), 800);
+      scheduleSave(p.path, f, useStore.getState().settings.editor.autoSaveMs, () => {
+        useStore.getState().markDirty();
+        useStore.getState().scheduleAutoCompile();
+      });
+    },
+    onCompile: () => useStore.getState().runCompile(),
+    onSave: () => useStore.getState().saveAll().then(() => useStore.getState().runCompile()),
+    onSyncForward: () => syncForward(),
+    onCursor: () => {
+      const v = viewRef.current;
+      if (!v) return;
+      const head = v.state.selection.main.head;
+      const line = v.state.doc.lineAt(head);
+      setCursor({ line: line.number, col: head - line.from + 1, sel: Math.abs(v.state.selection.main.to - v.state.selection.main.from) });
+      window.dispatchEvent(new CustomEvent("vt-cursor-line", { detail: line.number }));
+      setLintCount(diagnosticCount(v.state));
+    },
+  };
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
+  const stableHooks = {
+    onChange: () => hooksRef.current.onChange(),
+    onCompile: () => hooksRef.current.onCompile(),
+    onSave: () => hooksRef.current.onSave(),
+    onSyncForward: () => hooksRef.current.onSyncForward(),
+    onCursor: () => hooksRef.current.onCursor(),
+  };
+
+  const makeState = (text: string) => EditorState.create({ doc: text, extensions: buildExtensions(useStore.getState().settings, darkRef.current, stableHooks) });
+
+  // Create the single EditorView.
+  useEffect(() => {
+    if (!host.current) return;
+    const view = new EditorView({ state: makeState(""), parent: host.current });
+    viewRef.current = view;
+    // A fresh view shows no document yet: never let its empty state be saved into a doc.
+    fileRef.current = null;
+    setActiveView(view);
+    return () => {
+      const f = fileRef.current;
+      if (f && docs.get(f)) docs.get(f)!.state = view.state;
+      fileRef.current = null;
+      view.destroy();
+      viewRef.current = null;
+      setActiveView(null);
+    };
+  }, []);
+
+  // Switch documents.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !project) return;
+    const prev = fileRef.current;
+    if (prev && docs.get(prev)) docs.get(prev)!.state = view.state;
+    fileRef.current = null; // until the next document is actually in the view
+    setActiveViewFile(null);
+    if (!activeFile) {
+      setLintFile(null);
+      setLoading(false);
+      view.setState(makeState(""));
+      return;
+    }
+    if (BINARY_EXT.test(activeFile)) {
+      setLintFile(null);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    loadDoc(project.path, activeFile)
+      .then((d) => {
+        if (cancelled) return;
+        if (!d.state) d.state = makeState(d.text);
+        fileRef.current = activeFile;
+        setLintFile(activeFile);
+        view.setState(d.state);
+        setActiveViewFile(activeFile);
+        reconfigureAll(view, useStore.getState().settings, dark);
+        const g = useStore.getState().gotoTarget;
+        if (g && g.file === activeFile && Date.now() - g.tick < 3000) gotoLine(view, g.line, g.col);
+        view.focus();
+        hooksRef.current.onCursor();
+      })
+      .catch((e) => s.toast(`Cannot open ${activeFile}: ${errMsg(e)}`, "error"))
+      .finally(() => !cancelled && setLoading(false));
+    return () => { cancelled = true; };
+  }, [activeFile, project?.path]);
+
+  // Jump requests for the already-open file (log entries, search hits, SyncTeX).
+  const gotoTarget = s.gotoTarget;
+  useEffect(() => {
+    const v = viewRef.current;
+    if (v && gotoTarget && gotoTarget.file === fileRef.current) gotoLine(v, gotoTarget.line, gotoTarget.col);
+  }, [gotoTarget?.tick]);
+
+  // Live settings / theme changes.
+  useEffect(() => {
+    const v = viewRef.current;
+    if (v) reconfigureAll(v, settings, dark);
+  }, [settings.editor, settings.lint, dark]);
+
+  // Re-lint after a compile (to show compile errors inline).
+  const result = s.compile.result;
+  useEffect(() => {
+    const v = viewRef.current;
+    if (v) forceLinting(v);
+  }, [result]);
+
+  // External reload of a clean document.
+  useEffect(() => { const un = onDocReplaced((f) => {
+    const v = viewRef.current;
+    const d = docs.get(f);
+    if (!v || !d) return;
+    d.state = makeState(d.text);
+    if (fileRef.current === f) {
+      const head = Math.min(v.state.selection.main.head, d.text.length);
+      v.setState(d.state);
+      v.dispatch({ selection: { anchor: head } });
+    }
+  }); return () => { un(); }; }, []);
+
+  // Project index for completions.
+  useEffect(() => {
+    if (project && s.tree) rebuildIndex(project.path, s.tree);
+  }, [project?.path, s.tree]);
+
+  // Forward SyncTeX requests from elsewhere (menu, after-compile option).
+  useEffect(() => {
+    const fn = () => syncForward();
+    window.addEventListener("vt-sync-forward", fn);
+    return () => window.removeEventListener("vt-sync-forward", fn);
+  }, []);
+
+  // Image / binary preview.
+  useEffect(() => {
+    let url: string | null = null;
+    if (project && activeFile && BINARY_EXT.test(activeFile) && /\.(png|jpe?g|gif|bmp|svg|webp)$/i.test(activeFile)) {
+      api.readBinary(project.path, activeFile).then((buf) => {
+        const type = activeFile.endsWith(".svg") ? "image/svg+xml" : "image/" + activeFile.split(".").pop();
+        url = URL.createObjectURL(new Blob([buf], { type }));
+        setImgUrl(url);
+      }).catch(() => setImgUrl(null));
+    } else setImgUrl(null);
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [activeFile, project?.path]);
+
+  function syncForward() {
+    const v = viewRef.current;
+    const f = fileRef.current;
+    if (!v || !f) return;
+    useStore.getState().syncToPdf(f, currentLine(v.state));
+  }
+
+  const v = () => viewRef.current!;
+  const isBinary = activeFile ? BINARY_EXT.test(activeFile) : false;
+  const visual = settings.editor.visual;
+
+  return (
+    <div className="editor-pane">
+      <div className="tabs">
+        {openFiles.map((f) => (
+          <div key={f} className={`tab ${f === activeFile ? "active" : ""}`} onClick={() => s.openFile(f)} title={f} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); s.closeFile(f); } }}>
+            <span className="tname">{f.split("/").pop()}</span>
+            {isDirty(f) ? <span className="dirty" title="Unsaved (autosaves in a moment)" /> : null}
+            <span className="x" onClick={(e) => { e.stopPropagation(); s.closeFile(f); }}><X size={13} /></span>
+          </div>
+        ))}
+      </div>
+      {!showHistory && !isBinary && (
+        <div className="toolbar">
+          <button className="btn ghost icon" title={kbd("Undo (Ctrl+Z)")} onClick={() => undo(v())}><Undo2 size={16} /></button>
+          <button className="btn ghost icon" title={kbd("Redo (Ctrl+Y)")} onClick={() => redo(v())}><Redo2 size={16} /></button>
+          <div className="sep" />
+          <MenuButton className="btn ghost small" title="Section level" label={<><Heading size={15} /></>} items={[
+            ["part", "Part"], ["chapter", "Chapter"], ["section", "Section"], ["subsection", "Subsection"], ["subsubsection", "Subsubsection"], ["paragraph", "Paragraph"],
+          ].map(([c, l]) => ({ label: l, onClick: () => wrapCommand(v(), c) }))} />
+          <button className="btn ghost icon" title={kbd("Bold (Ctrl+B)")} onClick={() => wrapCommand(v(), "textbf")}><Bold size={16} /></button>
+          <button className="btn ghost icon" title={kbd("Italic (Ctrl+I)")} onClick={() => wrapCommand(v(), "textit")}><Italic size={16} /></button>
+          <div className="sep" />
+          <button className="btn ghost icon" title="Inline math" onClick={() => insertSnippet(v(), "$${1:${SELECTION}}$")}><Sigma size={16} /></button>
+          <button className={`btn ghost icon ${showSymbols ? "active" : ""}`} title="Symbol palette" onClick={() => useStore.setState({ showSymbols: !showSymbols })}><Omega size={16} /></button>
+          <div className="sep" />
+          <button className="btn ghost icon" title="Link" onClick={() => insertSnippet(v(), "\\href{${1:https://}}{${2:${SELECTION}}}")}><Link size={16} /></button>
+          <button className="btn ghost icon" title="Cross-reference" onClick={() => insertSnippet(v(), "\\ref{${1}}")}><Hash size={16} /></button>
+          <button className="btn ghost icon" title="Citation" onClick={() => insertSnippet(v(), "\\cite{${1}}")}><Quote size={16} /></button>
+          <button className="btn ghost icon" title="Insert figure" onClick={() => s.setDialog({ kind: "insertFigure" })}><ImageIcon size={16} /></button>
+          <button className="btn ghost icon" title="Insert table" onClick={() => s.setDialog({ kind: "insertTable" })}><Table size={16} /></button>
+          <button className="btn ghost icon" title="Bulleted list" onClick={() => wrapEnvironment(v(), "itemize", true)}><List size={16} /></button>
+          <button className="btn ghost icon" title="Numbered list" onClick={() => wrapEnvironment(v(), "enumerate", true)}><ListOrdered size={16} /></button>
+          <button className="btn ghost icon" title="Add a % TODO comment" onClick={() => insertSnippet(v(), "% TODO: ${1}")}><MessageSquarePlus size={16} /></button>
+          <div className="grow" />
+          <div className="seg" title="Code editor or visual (rich text) editor">
+            <button className={!visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: false } })}>Code</button>
+            <button className={visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: true } })}>Visual</button>
+          </div>
+          <button className="btn ghost icon" title={kbd("Find / replace (Ctrl+F)")} onClick={() => openSearchPanel(v())}><SearchIcon size={16} /></button>
+          <button className="btn ghost icon" title={kbd("Show this line in the PDF (Ctrl+Alt+→)")} onClick={() => syncForward()}><ArrowRight size={16} /></button>
+        </div>
+      )}
+      {showHistory ? <HistoryView /> : null}
+      <div className="cm-host" style={{ display: showHistory || isBinary ? "none" : undefined }} ref={host}>
+        {loading && <div className="pdf-progress" />}
+      </div>
+      {isBinary && !showHistory && (
+        <div className="binary-view">
+          {imgUrl ? <img src={imgUrl} alt={activeFile ?? ""} /> : <div className="muted">{activeFile} — binary file (preview not available)</div>}
+        </div>
+      )}
+      {showSymbols && !showHistory && !isBinary && <SymbolPalette onInsert={(cmd) => insertSnippet(v(), cmd)} />}
+      <div className="statusbar">
+        <span className="item">{activeFile ?? "No file"}</span>
+        {!isBinary && <span className="item">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selected)` : ""}</span>}
+        <div className="grow" />
+        {lintCount > 0 && (
+          <span
+            className="item click"
+            title="Spelling, grammar and LaTeX issues in this file (click or press F8 to jump)"
+            onClick={() => { const x = viewRef.current; if (x) { nextDiagnostic(x); x.focus(); } }}
+          >
+            {lintCount} issue{lintCount === 1 ? "" : "s"}
+          </span>
+        )}
+        <span className="item click" onClick={() => s.setDialog({ kind: "wordcount" })}>Word count</span>
+        <span className="item">{project?.meta.spellLanguage || settings.lint.dialect}</span>
+        <span className="item">{s.settings.compile.autoCompile ? "Auto-compile on" : "Auto-compile off"}</span>
+      </div>
+    </div>
+  );
+}

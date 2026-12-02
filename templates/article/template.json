@@ -1,0 +1,10 @@
+{
+  "id": "article",
+  "name": "Academic Article",
+  "category": "Article",
+  "description": "A general-purpose research article with abstract, figures, booktabs tables, equations and a biblatex bibliography.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["article", "biblatex", "biber", "research", "paper"]
+}

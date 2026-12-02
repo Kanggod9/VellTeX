@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VellTeX",
+  "version": "0.1.0",
+  "identifier": "io.github.kanggod9.velltex",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "VellTeX contributors",
+    "copyright": "Copyright (c) 2026 VellTeX contributors. MIT License.",
+    "license": "MIT",
+    "category": "Productivity",
+    "shortDescription": "A fast, local, Overleaf-compatible LaTeX editor",
+    "longDescription": "VellTeX is a local LaTeX editor in the spirit of Overleaf: a code editor with instant linting, a PDF viewer with SyncTeX, fast incremental compiles with TeX Live, local history, Git and cloud-folder collaboration, Word (.docx) import and export, and Overleaf-compatible projects.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../templates": "templates"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "homework",
+  "name": "Homework Assignment",
+  "category": "Homework & Notes",
+  "description": "A homework or problem-set template with numbered problem and solution environments, a course header and examples of math, code, tables and figures.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["homework", "assignment", "problem set", "exercises"]
+}

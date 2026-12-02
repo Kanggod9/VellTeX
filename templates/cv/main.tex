@@ -1,0 +1,59 @@
+\documentclass[11pt,a4paper,sans]{moderncv}
+
+% Styles: casual, classic, banking, oldstyle, fancy, contemporary
+\moderncvstyle{classic}
+% Colours: blue, orange, green, red, purple, grey, black, burgundy
+\moderncvcolor{blue}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[scale=0.78]{geometry}
+\setlength{\hintscolumnwidth}{3cm}
+
+% ---------------------------------------------------------------- personal data
+\name{Jane}{Doe}
+\title{Curriculum Vitae}
+\address{123 Example Street}{City, Postcode}{Country}
+\phone[mobile]{+00~(000)~000~0000}
+\email{jane.doe@example.com}
+\homepage{example.com}
+\social[github]{janedoe}
+\social[linkedin]{janedoe}
+\extrainfo{ORCID: 0000-0000-0000-0000}
+% \photo[64pt][0.4pt]{photo}   % add photo.jpg to the project to use this
+\quote{Researcher in machine learning and signal processing with a focus on reliable, efficient systems.}
+
+\begin{document}
+\makecvtitle
+
+\section{Education}
+\cventry{2023--present}{Ph.D.\ in Electrical Engineering}{University of Somewhere}{City}{}{Thesis: \emph{Learning robust representations for low-resource sensing}. Supervisor: Prof.\ A.\ Supervisor.}
+\cventry{2021--2023}{M.Sc.\ in Computer Science}{Another University}{City}{\textit{Distinction}}{Thesis on efficient neural network inference.}
+\cventry{2017--2021}{B.Eng.\ in Electronic Engineering}{Example Institute of Technology}{City}{\textit{First Class Honours}}{}
+
+\section{Experience}
+\cventry{2022--2023}{Research Intern}{Example Labs}{City}{}{%
+  \begin{itemize}
+    \item Designed a data pipeline processing 2\,TB of sensor data per day.
+    \item Reduced model latency by 40\,\% through quantisation and pruning.
+  \end{itemize}}
+\cventry{2020--2021}{Teaching Assistant}{Example Institute of Technology}{City}{}{Tutorials and laboratory sessions for \emph{Signals and Systems} (120 students).}
+
+\section{Publications}
+\cvitem{2026}{J.~Doe and A.~Supervisor, ``Robust self-supervised learning for sensing,'' \emph{Proc.\ Example Conference}, pp.~1--10.}
+\cvitem{2025}{J.~Doe, B.~Colleague and A.~Supervisor, ``A benchmark of distribution shift in wearable data,'' \emph{Example Journal}, vol.~12, no.~3.}
+
+\section{Skills}
+\cvitem{Programming}{Python, C/C++, MATLAB, Rust}
+\cvitem{Frameworks}{PyTorch, JAX, NumPy, SciPy}
+\cvitem{Tools}{Git, Docker, \LaTeX, Linux}
+\cvdoubleitem{English}{Native}{German}{Intermediate (B2)}
+
+\section{Awards}
+\cvitem{2024}{Best Student Paper Award, Example Conference}
+\cvitem{2021}{Dean's List, Example Institute of Technology}
+
+\section{References}
+\cvitem{}{Available upon request.}
+
+\end{document}

@@ -1,0 +1,186 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+
+% ---------------------------------------------------------------- theme
+\usetheme{Madrid}
+\usecolortheme{default}
+\definecolor{brand}{HTML}{1F4E79}
+\definecolor{brandaccent}{HTML}{E07A1F}
+\setbeamercolor{structure}{fg=brand}
+\setbeamercolor{palette primary}{bg=brand,fg=white}
+\setbeamercolor{palette secondary}{bg=brand!85!black,fg=white}
+\setbeamercolor{palette tertiary}{bg=brand!70!black,fg=white}
+\setbeamercolor{title}{bg=brand,fg=white}
+\setbeamercolor{frametitle}{bg=brand,fg=white}
+\setbeamercolor{block title}{bg=brand,fg=white}
+\setbeamercolor{block body}{bg=brand!8}
+\setbeamercolor{alerted text}{fg=brandaccent}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+\setbeamertemplate{itemize items}[circle]
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[backend=biber,style=authoryear,maxcitenames=2]{biblatex}
+\addbibresource{refs.bib}
+\setbeamertemplate{bibliography item}{}
+\renewcommand*{\bibfont}{\scriptsize}
+
+% ---------------------------------------------------------------- title info
+\title[Short Title]{Presentation Title Goes Here}
+\subtitle{An Optional Subtitle}
+\author[A.~Author]{Author Name}
+\institute[Univ.\ of Somewhere]{Department of Example Studies\\University of Somewhere}
+\date[Conf.\ 2026]{Conference or Seminar Name, \today}
+
+\AtBeginSection[]{
+  \begin{frame}{Outline}
+    \tableofcontents[currentsection]
+  \end{frame}
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Outline}
+  \tableofcontents
+\end{frame}
+
+% ================================================================
+\section{Introduction}
+
+\begin{frame}{Motivation}
+  \begin{itemize}
+    \item State the problem in one sentence.
+    \item<2-> Explain why it matters to this audience.
+    \item<3-> Summarise what is \alert{new} in this work.
+  \end{itemize}
+
+  \vspace{1em}
+  \onslide<4->{
+    \begin{block}{Key idea}
+      Combine a simple model with a principled objective to obtain results
+      comparable to far larger systems \parencite{he2016deep}.
+    \end{block}
+  }
+\end{frame}
+
+\begin{frame}{Background}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item Classic results in information theory \parencite{shannon1948mathematical}.
+        \item Typesetting with \LaTeX{} \parencite{lamport1994latex}.
+        \item Columns let you place text next to a figure.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{example-image-a}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ================================================================
+\section{Method}
+
+\begin{frame}{Model}
+  We minimise the regularised empirical risk
+  \begin{equation}
+    \hat{\theta} = \arg\min_{\theta} \frac{1}{n} \sum_{i=1}^{n}
+    \ell\bigl(f_\theta(x_i), y_i\bigr) + \lambda \lVert \theta \rVert^2 .
+    \label{eq:erm}
+  \end{equation}
+
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{exampleblock}{Assumption}
+        The loss $\ell$ is convex and $L$-smooth.
+      \end{exampleblock}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{alertblock}{Caveat}
+        \eqref{eq:erm} may overfit when $n$ is small.
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pipeline}
+  \centering
+  \begin{tikzpicture}[node distance=1.2cm, >={Stealth[length=2.5mm]},
+      box/.style={draw=brand, thick, rounded corners, fill=brand!8, minimum width=2.4cm, minimum height=1cm, align=center}]
+    \node[box] (a) {Data};
+    \node[box, right=of a] (b) {Features};
+    \node[box, right=of b] (c) {Model};
+    \node[box, right=of c, fill=brandaccent!20, draw=brandaccent] (d) {Prediction};
+    \draw[->, thick] (a) -- (b);
+    \draw<2->[->, thick] (b) -- (c);
+    \draw<3->[->, thick] (c) -- (d);
+  \end{tikzpicture}
+
+  \vspace{1em}
+  \only<1>{Step 1: collect and clean the data.}
+  \only<2>{Step 2: extract features.}
+  \only<3>{Step 3: train the model and predict.}
+\end{frame}
+
+% ================================================================
+\section{Results}
+
+\begin{frame}{Quantitative Results}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tabular}{lcc}
+        \toprule
+        Method   & Accuracy & Time \\
+        \midrule
+        Baseline & 81.2\,\% & 1.0\,s \\
+        Prior    & 84.0\,\% & 3.4\,s \\
+        \textbf{Ours} & \textbf{87.5\,\%} & 1.3\,s \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \begin{axis}[width=\linewidth, height=5cm, xlabel={Epoch}, ylabel={Loss},
+            legend style={font=\scriptsize}, tick label style={font=\scriptsize}]
+          \addplot[brand, thick, domain=1:50, samples=50] {2*exp(-x/10)+0.1};
+          \addlegendentry{Train}
+          \addplot[brandaccent, thick, domain=1:50, samples=50] {2*exp(-x/12)+0.25};
+          \addlegendentry{Validation}
+        \end{axis}
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ================================================================
+\section{Conclusion}
+
+\begin{frame}{Conclusion}
+  \begin{enumerate}
+    \item<1-> First take-away message.
+    \item<2-> Second take-away message.
+    \item<3-> Future work.
+  \end{enumerate}
+  \vfill
+  \centering\Large Thank you! \quad Questions?
+\end{frame}
+
+\begin{frame}[allowframebreaks]{References}
+  \printbibliography[heading=none]
+\end{frame}
+
+\end{document}

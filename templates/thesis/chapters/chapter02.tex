@@ -1,0 +1,49 @@
+\chapter{Background and Related Work}
+\label{chap:background}
+
+\section{Preliminaries}
+\label{sec:prelim}
+
+\begin{definition}
+  \label{def:entropy}
+  The \emph{entropy} of a discrete random variable $X$ with probability mass
+  function $p$ is
+  \begin{equation}
+    H(X) = -\sum_{x} p(x) \log_2 p(x).
+    \label{eq:entropy}
+  \end{equation}
+\end{definition}
+
+The quantity in \cref{eq:entropy} was introduced by Shannon
+\cite{shannon1948mathematical}.
+
+\begin{theorem}
+  \label{thm:bound}
+  For a random variable taking $n$ values, $0 \le H(X) \le \log_2 n$.
+\end{theorem}
+
+\begin{proof}
+  Non-negativity follows from $0 \le p(x) \le 1$; the upper bound follows from
+  Jensen's inequality applied to the concave function $\log_2$.
+\end{proof}
+
+\section{Related Work}
+\label{sec:related}
+
+Summarise and critically compare prior approaches, e.g.\ deep residual
+networks \cite{he2016deep}. \Cref{tab:related} gives a structured comparison.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Comparison of related approaches.}
+  \label{tab:related}
+  \begin{tabular}{lccc}
+    \toprule
+    Approach        & Scalable  & Interpretable & Guarantees \\
+    \midrule
+    Method A        & \checkmark & --          & --         \\
+    Method B        & --         & \checkmark  & \checkmark \\
+    This thesis     & \checkmark & \checkmark  & \checkmark \\
+    \bottomrule
+  \end{tabular}
+\end{table}

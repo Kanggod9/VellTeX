@@ -1,0 +1,159 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+% ---------------------------------------------------------------- course info
+\newcommand{\coursename}{MATH 201: Linear Algebra and Calculus}
+\newcommand{\assignment}{Homework 3}
+\newcommand{\studentname}{Your Name}
+\newcommand{\studentid}{ID 00000000}
+\newcommand{\duedate}{Due: 15 March 2026}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\coursename}
+\fancyhead[R]{\small\studentname\ --- \assignment}
+\fancyfoot[C]{\small Page \thepage\ of \pageref*{LastPage}}
+\setlength{\headheight}{14pt}
+
+% ---------------------------------------------------------------- environments
+\newcounter{problem}
+\newenvironment{problem}[1][]{%
+  \refstepcounter{problem}%
+  \par\medskip\noindent
+  {\color{blue!50!black}\rule{\linewidth}{0.6pt}}\par\noindent
+  \textbf{\color{blue!50!black}Problem~\theproblem}\ifx&#1&\else\ \textit{(#1)}\fi\quad
+}{\par\medskip}
+\newenvironment{solution}{%
+  \par\smallskip\noindent\textbf{Solution.}\ %
+}{\hfill$\blacksquare$\par\medskip}
+\crefname{problem}{Problem}{Problems}
+
+\lstset{basicstyle=\ttfamily\small, keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}, stringstyle=\color{red!60!black},
+  frame=single, numbers=left, numberstyle=\tiny\color{gray}, breaklines=true}
+
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\DeclarePairedDelimiter{\norm}{\lVert}{\rVert}
+
+\begin{document}
+
+\begin{center}
+  {\Large\bfseries \coursename}\\[0.4em]
+  {\large \assignment}\\[0.4em]
+  \studentname\ (\studentid) \hfill \duedate
+\end{center}
+
+% ================================================================
+\begin{problem}[10 points]
+  \label{prob:eigen}
+  Find the eigenvalues and eigenvectors of
+  $A = \begin{pmatrix} 2 & 1 \\ 1 & 2 \end{pmatrix}$.
+\end{problem}
+
+\begin{solution}
+  The characteristic polynomial is
+  \begin{equation}
+    \det(A - \lambda I) = (2-\lambda)^2 - 1 = (\lambda - 1)(\lambda - 3),
+    \label{eq:charpoly}
+  \end{equation}
+  so by \eqref{eq:charpoly} the eigenvalues are $\lambda_1 = 1$ and $\lambda_2 = 3$,
+  with eigenvectors
+  \[
+    v_1 = \frac{1}{\sqrt{2}}\begin{pmatrix} 1 \\ -1 \end{pmatrix}, \qquad
+    v_2 = \frac{1}{\sqrt{2}}\begin{pmatrix} 1 \\ 1 \end{pmatrix}.
+  \]
+\end{solution}
+
+% ================================================================
+\begin{problem}[15 points]
+  \label{prob:integral}
+  Evaluate $\displaystyle\int_0^1 x e^{x} \,\mathrm{d}x$ and sketch the integrand.
+\end{problem}
+
+\begin{solution}
+  Integrating by parts with $u = x$ and $\mathrm{d}v = e^x\,\mathrm{d}x$,
+  \begin{align}
+    \int_0^1 x e^{x} \,\mathrm{d}x
+      &= \bigl[x e^{x}\bigr]_0^1 - \int_0^1 e^{x}\,\mathrm{d}x \notag \\
+      &= e - (e - 1) = 1. \label{eq:result}
+  \end{align}
+  The integrand is shown in \cref{fig:integrand}; the shaded area equals 1.
+
+  \begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[width=8cm, height=5cm, axis lines=middle, xlabel={$x$}, ylabel={$y$},
+          xmin=-0.1, xmax=1.3, ymin=0, ymax=3.5, samples=50]
+        \addplot[fill=blue!15, draw=none, domain=0:1] {x*exp(x)} \closedcycle;
+        \addplot[blue!60!black, thick, domain=0:1.2] {x*exp(x)};
+      \end{axis}
+    \end{tikzpicture}
+    \caption{The integrand $f(x) = x e^{x}$.}
+    \label{fig:integrand}
+  \end{figure}
+\end{solution}
+
+% ================================================================
+\begin{problem}[10 points]
+  \label{prob:table}
+  Use Newton's method to approximate $\sqrt{2}$, starting from $x_0 = 1$.
+\end{problem}
+
+\begin{solution}
+  The iteration $x_{k+1} = \frac{1}{2}\left(x_k + \frac{2}{x_k}\right)$ gives the values in
+  \cref{tab:newton}. A short implementation is listed below.
+
+  \begin{table}[htbp]
+    \centering
+    \caption{Newton iterates for $\sqrt{2}$.}
+    \label{tab:newton}
+    \begin{tabular}{rll}
+      \toprule
+      $k$ & $x_k$          & $\abs{x_k - \sqrt{2}}$ \\
+      \midrule
+      0   & 1.000000000    & $4.1 \times 10^{-1}$ \\
+      1   & 1.500000000    & $8.6 \times 10^{-2}$ \\
+      2   & 1.416666667    & $2.5 \times 10^{-3}$ \\
+      3   & 1.414215686    & $2.1 \times 10^{-6}$ \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+
+\begin{lstlisting}[language=Python]
+def newton_sqrt(a, x=1.0, steps=4):
+    for _ in range(steps):
+        x = 0.5 * (x + a / x)   # Newton update
+    return x
+\end{lstlisting}
+\end{solution}
+
+% ================================================================
+\begin{problem}[5 points]
+  Prove that $\norm{u + v} \le \norm{u} + \norm{v}$ for all $u, v \in \mathbb{R}^n$.
+\end{problem}
+
+\begin{solution}
+  By the Cauchy--Schwarz inequality $u^\top v \le \norm{u}\norm{v}$, hence
+  $\norm{u+v}^2 = \norm{u}^2 + 2u^\top v + \norm{v}^2 \le (\norm{u} + \norm{v})^2$.
+  Taking square roots completes the proof. Compare with the computation in
+  \cref{prob:eigen}.
+\end{solution}
+
+\end{document}

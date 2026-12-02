@@ -1,0 +1,142 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{csquotes}
+\usepackage[backend=biber,style=numeric]{biblatex}
+\addbibresource{refs.bib}
+\usepackage[colorlinks=true,allcolors=teal!60!black]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+\numberwithin{equation}{section}
+
+% ---------------------------------------------------------------- boxes
+\tcbset{
+  notebox/.style={enhanced, breakable, sharp corners=south, boxrule=0.6pt,
+    fonttitle=\bfseries, separator sign={.\ }, description font=\mdseries\itshape,
+    before skip=10pt, after skip=10pt}
+}
+\newtcbtheorem[number within=section]{definition}{Definition}
+  {notebox, colback=blue!4, colframe=blue!50!black, label type=definition}{def}
+\newtcbtheorem[use counter from=definition]{theorem}{Theorem}
+  {notebox, colback=red!4, colframe=red!50!black, label type=theorem}{thm}
+\newtcbtheorem[use counter from=definition]{lemma}{Lemma}
+  {notebox, colback=orange!5, colframe=orange!60!black, label type=lemma}{lem}
+\newtcbtheorem[use counter from=definition]{example}{Example}
+  {notebox, colback=green!4, colframe=green!40!black, label type=example}{ex}
+\newtcolorbox{remark}{enhanced, breakable, colback=gray!6, colframe=gray!60,
+  boxrule=0pt, leftrule=3pt, sharp corners, before skip=8pt, after skip=8pt}
+\newtcolorbox{summary}{enhanced, colback=yellow!8, colframe=yellow!50!black,
+  title=Summary, fonttitle=\bfseries, boxrule=0.6pt}
+
+% ---------------------------------------------------------------- macros
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathbb{N}}
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+
+\title{\textbf{Real Analysis I}\\[0.3em]\large Lecture Notes --- Week 1: Sequences and Limits}
+\author{Lecturer Name\\\small Department of Mathematics, University of Somewhere}
+\date{Spring 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Sequences}
+\label{sec:sequences}
+
+A sequence is a function $a : \N \to \R$, written $(a_n)_{n \ge 1}$. The material
+follows standard texts such as \cite{rudin1976principles,abbott2015understanding}.
+
+\begin{definition}{Convergence}{convergence}
+  A sequence $(a_n)$ \emph{converges} to $L \in \R$ if for every $\varepsilon > 0$
+  there exists $N \in \N$ such that
+  \begin{equation}
+    \abs{a_n - L} < \varepsilon \quad \text{for all } n \ge N.
+    \label{eq:conv}
+  \end{equation}
+  We then write $\lim_{n\to\infty} a_n = L$.
+\end{definition}
+
+\begin{example}{A convergent sequence}{one-over-n}
+  The sequence $a_n = 1/n$ converges to $0$: given $\varepsilon > 0$ choose
+  $N > 1/\varepsilon$; then \eqref{eq:conv} holds with $L = 0$.
+\end{example}
+
+\begin{theorem}{Uniqueness of limits}{unique}
+  A convergent sequence has exactly one limit.
+\end{theorem}
+
+\begin{proof}
+  Suppose $a_n \to L$ and $a_n \to M$. For $\varepsilon > 0$ pick $N$ such that
+  both $\abs{a_n - L} < \varepsilon/2$ and $\abs{a_n - M} < \varepsilon/2$ for $n \ge N$.
+  Then $\abs{L - M} < \varepsilon$ for every $\varepsilon > 0$, hence $L = M$.
+\end{proof}
+
+\begin{remark}
+  \Cref{thm:unique} relies only on the triangle inequality, so it holds in
+  every metric space.
+\end{remark}
+
+\section{Monotone Sequences}
+\label{sec:monotone}
+
+\begin{lemma}{Monotone convergence}{monotone}
+  Every bounded monotone sequence of real numbers converges.
+\end{lemma}
+
+\Cref{fig:sequence} illustrates the increasing, bounded sequence
+$a_n = 1 - 2^{-n}$, which converges to $1$ by \cref{lem:monotone}.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=10cm, height=5cm, xlabel={$n$}, ylabel={$a_n$},
+        ymin=0, ymax=1.15, xmin=0, xmax=10.5, grid=major]
+      \addplot[only marks, mark=*, blue!60!black, samples at={1,...,10}] {1 - 2^(-x)};
+      \addplot[dashed, red!60!black, domain=0:10.5] {1};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{The sequence $a_n = 1 - 2^{-n}$ approaches its supremum $1$.}
+  \label{fig:sequence}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Common limits.}
+  \label{tab:limits}
+  \begin{tabular}{ll}
+    \toprule
+    Sequence             & Limit \\
+    \midrule
+    $1/n^p$, $p > 0$     & $0$ \\
+    $r^n$, $\abs{r} < 1$ & $0$ \\
+    $(1 + 1/n)^n$        & $e$ \\
+    $\sqrt[n]{n}$        & $1$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{summary}
+  \begin{itemize}[nosep]
+    \item \Cref{def:convergence} formalises \enquote{getting arbitrarily close}.
+    \item Limits are unique (\cref{thm:unique}).
+    \item Bounded monotone sequences converge (\cref{lem:monotone}); see \cref{tab:limits} for common limits.
+  \end{itemize}
+\end{summary}
+
+\printbibliography
+
+\end{document}

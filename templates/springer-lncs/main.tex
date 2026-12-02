@@ -1,0 +1,121 @@
+\documentclass[runningheads]{llncs}
+
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage[hidelinks]{hyperref}
+\usepackage{color}
+\renewcommand\UrlFont{\color{blue}\rmfamily}
+
+\begin{document}
+
+\title{A Descriptive Title for a Springer LNCS Paper%
+\thanks{Supported by organisation X.}}
+\titlerunning{Short Running Title}
+
+\author{First Author\inst{1}\orcidID{0000-0000-0000-0000} \and
+Second Author\inst{2} \and
+Third Author\inst{1,2}}
+\authorrunning{F. Author et al.}
+
+\institute{University of Somewhere, City, Country\\
+\email{first.author@example.edu} \and
+Example Research Institute, Another City, Country\\
+\url{https://example.org}}
+
+\maketitle
+
+\begin{abstract}
+The abstract should briefly summarise the contents of the paper in
+150--250 words. This template shows sections, a definition and theorem,
+an equation, a figure drawn with TikZ, a \texttt{booktabs} table and references
+formatted with \texttt{splncs04}.
+
+\keywords{First keyword \and Second keyword \and Third keyword.}
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Graph algorithms have a long history \cite{dijkstra1959note}; modern textbooks
+\cite{cormen2009introduction} cover them in depth. Section~\ref{sec:prelim}
+introduces notation and Section~\ref{sec:results} presents results.
+
+\section{Preliminaries}
+\label{sec:prelim}
+
+\begin{definition}
+\label{def:graph}
+A weighted graph is a triple $G = (V, E, w)$ with vertex set $V$, edge set
+$E \subseteq V \times V$ and weight function $w : E \to \mathbb{R}_{\ge 0}$.
+\end{definition}
+
+The length of a path $P = (v_0, \dots, v_k)$ in $G$ is
+\begin{equation}
+  \ell(P) = \sum_{i=1}^{k} w(v_{i-1}, v_i).
+  \label{eq:length}
+\end{equation}
+
+\begin{theorem}
+\label{thm:dijkstra}
+For non-negative weights, Dijkstra's algorithm computes shortest-path lengths
+\eqref{eq:length} from a source in $O(|E| + |V|\log|V|)$ time using a Fibonacci heap
+\cite{fredman1987fibonacci}.
+\end{theorem}
+
+\begin{proof}
+See \cite{cormen2009introduction}.
+\end{proof}
+
+\section{Results}
+\label{sec:results}
+Fig.~\ref{fig:graph} shows an example graph; Table~\ref{tab:results} reports
+running times.
+
+\begin{figure}
+  \centering
+  \begin{tikzpicture}[every node/.style={circle, draw, minimum size=7mm}, >=stealth]
+    \node (s) at (0,0) {$s$};
+    \node (a) at (2,1) {$a$};
+    \node (b) at (2,-1) {$b$};
+    \node (t) at (4,0) {$t$};
+    \draw[->] (s) -- node[draw=none, above, inner sep=1pt] {2} (a);
+    \draw[->] (s) -- node[draw=none, below, inner sep=1pt] {5} (b);
+    \draw[->] (a) -- node[draw=none, right, inner sep=1pt] {1} (b);
+    \draw[->] (a) -- node[draw=none, above, inner sep=1pt] {6} (t);
+    \draw[->] (b) -- node[draw=none, below, inner sep=1pt] {2} (t);
+  \end{tikzpicture}
+  \caption{An example weighted graph. The shortest $s$--$t$ path has length 5.}
+  \label{fig:graph}
+\end{figure}
+
+\begin{table}
+  \centering
+  \caption{Running time (ms) on random graphs with $|V|$ vertices.}
+  \label{tab:results}
+  \begin{tabular}{lrrr}
+    \toprule
+    Implementation & $|V|=10^3$ & $|V|=10^4$ & $|V|=10^5$ \\
+    \midrule
+    Binary heap    & 0.8 & 11.2 & 152.0 \\
+    Fibonacci heap & 1.1 & 12.5 & 141.3 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+Summarise the contributions.
+
+\begin{credits}
+\subsubsection{\ackname} This work was supported by grant X.
+
+\subsubsection{\discintname}
+The authors have no competing interests to declare that are relevant to the
+content of this article.
+\end{credits}
+
+\bibliographystyle{splncs04}
+\bibliography{refs}
+
+\end{document}

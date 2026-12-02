@@ -1,0 +1,37 @@
+% ---------------------------------------------------------------- title page
+\begin{titlepage}
+  \centering
+  \vspace*{1cm}
+  % Replace this box with your university crest, e.g.
+  % \includegraphics[width=4cm]{figures/logo}
+  \begin{tikzpicture}
+    \draw[thick, rounded corners=4pt, fill=black!5] (0,0) rectangle (4,2.5);
+    \node[align=center, font=\small\sffamily] at (2,1.25) {University\\Logo};
+  \end{tikzpicture}\par
+  \vspace{1.5cm}
+  {\LARGE\bfseries \thesistitle\par}
+  \vspace{2cm}
+  {\Large \thesisauthor\par}
+  \vspace{2cm}
+  {\large A thesis submitted in fulfilment of the requirements\\
+    for the degree of \textit{\thesisdegree} in \thesisfield\par}
+  \vspace{1.5cm}
+  {\large \thesisdepartment\\ \thesisfaculty\\ \thesisuniversity\par}
+  \vfill
+  {\large Supervisor: \thesissupervisor\par}
+  \vspace{0.8cm}
+  {\large \thesisyear\par}
+\end{titlepage}
+
+% ---------------------------------------------------------------- declaration
+\chapter*{Declaration}
+\addcontentsline{toc}{chapter}{Declaration}
+I, \thesisauthor, declare that this thesis titled \enquote{\thesistitle} and the
+work presented in it are my own. I confirm that this work was done wholly or
+mainly while in candidature for a research degree at this University, and that
+where I have consulted or quoted the published work of others, this is always
+clearly attributed.
+
+\vspace{2cm}
+\noindent Signed: \rule{6cm}{0.4pt}\\[1em]
+Date: \rule{6cm}{0.4pt}

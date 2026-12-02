@@ -1,0 +1,14 @@
+[package]
+name = "vt-docx"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Built-in Word (.docx) <-> LaTeX conversion for VellTeX (used when Pandoc is not available)"
+
+[dependencies]
+anyhow = "1"
+regex = "1"
+once_cell = "1"
+roxmltree = "0.20"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -1,0 +1,66 @@
+{
+  "project": "beamer",
+  "engine": "pdflatex",
+  "tex": "TeX Live 2026",
+  "pages": 20,
+  "cpu": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+  "runs": 3,
+  "preamble_format_build_ms": 1203,
+  "scenarios": [
+    {
+      "name": "latexmk (Overleaf pipeline) — cold",
+      "runs_ms": [
+        6952,
+        6899,
+        6969
+      ],
+      "median_ms": 6952,
+      "min_ms": 6899,
+      "passes": "latexmk decides"
+    },
+    {
+      "name": "latexmk (Overleaf pipeline) — after an edit",
+      "runs_ms": [
+        3926,
+        2163,
+        2200
+      ],
+      "median_ms": 2200,
+      "min_ms": 2163,
+      "passes": "latexmk decides"
+    },
+    {
+      "name": "VellTeX — cold (clean build)",
+      "runs_ms": [
+        5996,
+        6072,
+        5997
+      ],
+      "median_ms": 5997,
+      "min_ms": 5996,
+      "passes": "pdflatex+biber+pdflatex+pdflatex"
+    },
+    {
+      "name": "VellTeX — after an edit",
+      "runs_ms": [
+        3273,
+        1612,
+        1651
+      ],
+      "median_ms": 1651,
+      "min_ms": 1612,
+      "passes": "2/1/1 engine/tool runs"
+    },
+    {
+      "name": "VellTeX — after an edit, cached preamble (used)",
+      "runs_ms": [
+        1948,
+        997,
+        982
+      ],
+      "median_ms": 997,
+      "min_ms": 982,
+      "passes": "2/1/1 engine/tool runs"
+    }
+  ]
+}

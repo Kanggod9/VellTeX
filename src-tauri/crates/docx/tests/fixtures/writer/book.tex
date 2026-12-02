@@ -1,0 +1,63 @@
+\documentclass{book}
+\usepackage{amsmath,amsthm}
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem*{remark*}{Remark}
+\title{The Big Book}
+\author{Carol White}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\chapter{Foundations}
+Opening text of chapter one.
+\section{Basics}
+\begin{theorem}[Pythagoras]
+For a right triangle, $a^2 + b^2 = c^2$.
+\end{theorem}
+\begin{proof}
+Obvious.
+\end{proof}
+\begin{lemma}
+A lemma shares the theorem counter.
+\end{lemma}
+\begin{definition}
+A \emph{widget} is a gadget.
+\end{definition}
+\begin{remark*}
+An unnumbered remark.
+\end{remark*}
+\begin{equation}
+  e^{i\pi} + 1 = 0
+\end{equation}
+\subsection{Details}
+\subsubsection{Unnumbered in book}
+Deep text.
+
+\chapter{Applications}
+\section{More}
+\begin{theorem}
+Second chapter theorem.
+\end{theorem}
+\begin{algorithm}
+\caption{Simple loop}
+\begin{algorithmic}
+\Require $n \geq 0$
+\State $s \gets 0$
+\For{$i = 1$ to $n$}
+  \State $s \gets s + i$
+\EndFor
+\State \Return $s$
+\end{algorithmic}
+\end{algorithm}
+\begin{tikzpicture}
+\draw (0,0) -- (1,1);
+\end{tikzpicture}
+
+\appendix
+\chapter{Extra Material}
+\section{Proofs}
+Appendix text.
+\end{document}

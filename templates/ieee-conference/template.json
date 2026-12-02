@@ -1,0 +1,10 @@
+{
+  "id": "ieee-conference",
+  "name": "IEEE Conference Paper",
+  "category": "Journal & Conference",
+  "description": "A two-column IEEE conference paper using IEEEtran with author blocks, abstract, keywords, figures, tables and IEEE-style references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["ieee", "conference", "two-column", "IEEEtran"]
+}

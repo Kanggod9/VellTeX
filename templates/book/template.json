@@ -1,0 +1,10 @@
+{
+  "id": "book",
+  "name": "Book",
+  "category": "Book",
+  "description": "A two-sided book with front matter, parts, chapters in separate files, an appendix and a bibliography.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["book", "parts", "chapters", "multi-file", "biblatex"]
+}

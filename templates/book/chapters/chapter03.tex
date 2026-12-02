@@ -1,0 +1,37 @@
+\chapter{Applications}
+\label{chap:applications}
+
+\section{A Worked Example}
+Using \cref{eq:mean,eq:variance}, compute the mean and variance of the data in
+\cref{tab:data}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Example measurements.}
+  \label{tab:data}
+  \begin{tabular}{cccccc}
+    \toprule
+    $i$   & 1   & 2   & 3   & 4   & 5   \\
+    \midrule
+    $x_i$ & 2.1 & 2.4 & 1.9 & 2.6 & 2.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The result is $\bar{x} = 2.2$ and $s^2 = 0.085$.
+
+\section{A Diagram}
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \draw[->] (0,0) -- (6,0) node[right] {$x$};
+    \draw[->] (0,0) -- (0,3) node[above] {density};
+    \draw[thick, blue!60!black, domain=0.2:5.8, samples=60]
+      plot (\x, {2.5*exp(-(\x-3)^2/1.2)});
+    \draw[dashed] (3,0) -- (3,2.5) node[above] {$\bar{x}$};
+  \end{tikzpicture}
+  \caption{A bell-shaped distribution centred at its mean.}
+  \label{fig:bell}
+\end{figure}
+
+\Cref{fig:bell} illustrates \cref{thm:nonneg} visually: the spread is never negative.

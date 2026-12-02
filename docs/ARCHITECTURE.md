@@ -1,0 +1,267 @@
+# VellTeX — Architecture & Interface Contracts
+
+VellTeX is a local, Overleaf-compatible LaTeX editor.
+
+* **Shell:** Tauri 2 (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Rust backend, React +
+  TypeScript + CodeMirror 6 + pdf.js frontend.
+* **TeX core:** the user's TeX distribution (TeX Live, MacTeX, TinyTeX, MiKTeX or distribution packages), or a
+  TeX Live installed by the built-in setup into the app's data folder. A portable `texlive/` folder next to
+  the executable (or in the repository, for development) is also detected.
+* **Toolchain:** stable Rust and Node 22+. Always spawn external programs by **absolute path** (Windows can be
+  configured with `NoDefaultCurrentDirectoryInExePath`, and macOS GUI apps do not inherit the shell `PATH`).
+
+## Repository layout
+
+```
+/                      package.json, vite.config.ts, index.html
+/src                   frontend (React/TS)
+/src/data              static frontend data (completions, symbols)
+/src-tauri             Tauri app crate `velltex` (workspace root)
+/src-tauri/crates/texlog   crate `vt-texlog`  (log parser, hints, SyncTeX, word count)
+/src-tauri/crates/lint     crate `vt-lint`    (instant structure/spelling/grammar lint)
+/src-tauri/crates/docx     crate `vt-docx`    (built-in Word .docx <-> LaTeX converter)
+/templates/<id>/       built-in project templates (template.json + files)
+/bench                 benchmark corpus, scripts, results
+/docs                  documentation
+/texlive               optional portable TeX Live for development (git-ignored)
+```
+
+Workspace crates are pure Rust libraries with **no Tauri dependency**, so they build and test fast:
+`cargo test -p vt-texlog` / `cargo test -p vt-lint` / `cargo test -p vt-docx` (from `src-tauri/`). When
+working in parallel, set a private target dir to avoid cargo lock contention, e.g. `CARGO_TARGET_DIR=target-texlog`.
+
+All structs sent to the frontend derive `serde::Serialize` with `#[serde(rename_all = "camelCase")]`.
+
+---
+
+## Crate `vt-texlog`
+
+### Compiler invocation assumptions (made by the build orchestrator)
+
+* Engines run with `-interaction=nonstopmode -file-line-error -synctex=1 -output-directory=<builddir>`,
+  with the current directory set to the **project root**.
+* The environment sets `max_print_line=10000`, `error_line=254`, `half_error_line=238`, so log lines are
+  normally *not* wrapped at 79 characters. The parser must still tolerate wrapped logs (logs from other tools,
+  or MiKTeX ignoring the variables).
+* File paths in the log are usually relative to the project root (`./main.tex`, `./chapters/ch1.tex`) or
+  absolute for distribution files (`C:/texlive/2026/texmf-dist/tex/latex/...`).
+
+### `logparse` module
+
+```rust
+pub enum LogLevel { Error, Warning, Typesetting, Info }      // serde: lowercase strings
+
+pub struct Hint {
+    pub title: String,          // short human title, e.g. "Undefined control sequence"
+    pub explanation: String,    // what it means, plain language (1-3 sentences)
+    pub suggestions: Vec<String>, // concrete fixes, most likely first
+    pub url: Option<String>,    // optional doc link (e.g. Overleaf/LaTeX wikibook page)
+}
+
+pub struct LogEntry {
+    pub level: LogLevel,
+    pub message: String,           // one-line cleaned message
+    pub content: String,           // full raw block incl. context lines ("l.12 ...")
+    pub file: Option<String>,      // project-relative path with forward slashes ("chapters/ch1.tex")
+                                   // when the file is inside the project; otherwise as printed
+    pub line: Option<u32>,         // 1-based
+    pub source: String,            // "latex" | "bibtex" | "biber" | "makeindex"
+    pub package: Option<String>,   // package/class that issued it, if any
+    pub missing_file: Option<String>, // "foo.sty" for "File `foo.sty' not found" (drives package install)
+    pub hint: Option<Hint>,
+}
+
+pub struct LogSummary {
+    pub entries: Vec<LogEntry>,
+    pub errors: usize, pub warnings: usize, pub typesetting: usize,
+    pub rerun_needed: bool,        // "Rerun to get cross-references right", "Label(s) may have changed", rerunfilecheck, etc.
+    pub undefined_references: bool,
+    pub undefined_citations: bool,
+    pub missing_bbl: bool,         // "No file main.bbl" / biblatex "Please (re)run Biber"
+    pub wants_biber: bool,         // biblatex asked for biber
+    pub wants_bibtex: bool,        // \bibdata present / biblatex asked for bibtex
+    pub fatal: bool,               // "Emergency stop", "==> Fatal error occurred", no PDF produced
+}
+
+pub fn parse_latex_log(log: &str, project_root: &std::path::Path) -> LogSummary;
+pub fn parse_bibtex_log(blg: &str, project_root: &std::path::Path) -> Vec<LogEntry>; // handles BibTeX AND biber .blg
+```
+
+Typesetting = overfull/underfull boxes. Duplicate entries (same level+file+line+message) are collapsed.
+Errors keep TeX's context lines (`l.<n> <text before error>` / `<text after>`) in `content`.
+
+### `hints` module
+
+```rust
+pub fn hint_for(entry: &LogEntry) -> Option<Hint>;
+```
+A rule-based knowledge base of at least 60 common LaTeX/BibTeX/biber errors and warnings
+(undefined control sequence, missing $, runaway argument, file not found, undefined reference/citation,
+overfull hbox, missing \item, extra alignment tab, misplaced &, font shape undefined, fontspec needs
+XeLaTeX/LuaLaTeX, unicode char not set up for pdfLaTeX, too many unprocessed floats, \begin{document}
+ended by \end{...}, option clash, Dimension too large, TeX capacity exceeded, biber/bibtex errors, etc.).
+Hints should use the concrete details of the entry (e.g. name the undefined command and, if it is a
+well-known command, the package that defines it: `\includegraphics` → `graphicx`, `\url` → `url`/`hyperref`,
+`\SI` → `siunitx`, `\mathbb` → `amssymb`, `\toprule` → `booktabs`, `\cite`-style commands → bibliography
+setup, `\autoref` → `hyperref`, `\citep` → `natbib`, `\textcolor` → `xcolor`, `\multirow` → `multirow`, ...).
+`parse_latex_log`/`parse_bibtex_log` call `hint_for` for every entry.
+
+### `synctex` module
+
+```rust
+pub struct PdfRect { pub page: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+    // PDF big points (1/72 in), origin at the page's TOP-LEFT, y grows downward, (x,y) = top-left corner
+pub struct SourceLocation { pub file: std::path::PathBuf, pub line: u32, pub column: Option<u32> }
+    // file is absolute and normalized (forward or back slashes OK, no "./" segments)
+
+pub struct SyncTex { /* parsed, indexed */ }
+impl SyncTex {
+    pub fn load(synctex_path: &Path, base_dir: &Path) -> anyhow::Result<SyncTex>; // .synctex.gz or .synctex;
+        // relative Input: paths resolve against base_dir (the project root = TeX's cwd)
+    pub fn forward(&self, file: &Path, line: u32) -> Vec<PdfRect>;
+        // exact line, else nearest following line in that file (then nearest preceding);
+        // returns boxes on the first page that has matches (merge adjacent boxes on the same line)
+    pub fn inverse(&self, page: u32, x: f64, y: f64) -> Option<SourceLocation>;
+        // smallest enclosing hbox, else nearest record on that page
+}
+```
+File matching in `forward` must be case-insensitive on Windows and normalize separators.
+Performance target: load a 60-page thesis synctex (~1-3 MB gz) in < 100 ms in release builds.
+
+### `wordcount` module
+
+```rust
+pub struct SectionCount { pub title: String, pub level: u8, pub words: u32 }
+pub struct WordCount {
+    pub words: u32,            // words in running text (texcount "words in text")
+    pub header_words: u32,     // words in section titles
+    pub caption_words: u32,    // words in float captions
+    pub headers: u32, pub floats: u32,
+    pub math_inline: u32, pub math_display: u32,
+    pub characters: u32,       // characters in counted text (no spaces)
+    pub sections: Vec<SectionCount>,
+    pub files: Vec<String>,    // files that were counted (project-relative)
+}
+pub fn count_project(root: &Path, main_file: &Path) -> anyhow::Result<WordCount>;
+    // follows \input, \include, \subfile, \import/\subimport recursively (cycle-safe, .tex optional)
+pub fn count_text(text: &str) -> WordCount;
+```
+Ignore comments, preamble, math, command names, environment names, `\label/\ref/\cite` arguments,
+`verbatim`/`lstlisting`/`minted`/`comment` environments. Count text inside `\textbf{...}`, `\emph{...}` etc.
+
+---
+
+## Crate `vt-lint`
+
+Runs on every keystroke (debounced ~250 ms) for the open file, so it must be **fast**
+(< 30 ms for a 3 000-line file in release builds, excluding one-time dictionary loading).
+
+```rust
+pub struct LintOptions {
+    pub structure: bool,       // LaTeX syntax/style checks
+    pub spelling: bool,
+    pub grammar: bool,
+    pub dialect: String,       // "en-US" | "en-GB" | "en-CA" | "en-AU"
+    pub user_words: Vec<String>,   // user + project dictionary (case-sensitive exact, plus lowercase match)
+    pub disabled_rules: Vec<String>,
+}
+pub enum Severity { Error, Warning, Info, Hint }    // serde lowercase
+pub struct LintDiagnostic {
+    pub from: usize, pub to: usize,  // **UTF-16 code-unit offsets** into the text (CodeMirror positions)
+    pub severity: Severity,
+    pub kind: String,                // "syntax" | "style" | "spelling" | "grammar"
+    pub rule: String,                // stable id, e.g. "unbalanced-brace", "spell", "harper:RepeatedWords"
+    pub message: String,
+    pub suggestions: Vec<String>,    // replacement texts for [from,to), best first (max ~6)
+}
+pub struct Linter { /* dictionaries/loaded state; Send + Sync */ }
+impl Linter {
+    pub fn new() -> Linter;
+    pub fn lint(&self, text: &str, opts: &LintOptions) -> Vec<LintDiagnostic>;
+}
+```
+
+---
+
+## Templates (`/templates/<id>/`)
+
+```
+templates/<id>/template.json
+{
+  "id": "ieee-conference",
+  "name": "IEEE Conference Paper",
+  "category": "Journal & Conference" | "Thesis" | "Report" | "Article" | "Presentation" | "CV & Letter" | "Poster" | "Homework & Notes" | "Book",
+  "description": "one sentence",
+  "engine": "pdflatex" | "xelatex" | "lualatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex" | "biber" | null,
+  "tags": ["ieee", "two-column"]
+}
+templates/<id>/main.tex (+ refs.bib, chapters/, figures/ as needed)
+```
+Every template must compile with TeX Live (full) without network access and without files that are not
+in TeX Live or in the template itself.
+
+## Frontend data (`/src/data`)
+
+* `latexCompletions.ts` — command, environment and snippet completion data (see file header).
+* `symbols.ts` — math symbol palette data.
+
+---
+
+## Implementation notes (learned while testing)
+
+* **SyncTeX and `\chapter`.** With `\input`-ed chapters, the page that `\chapter` flushes with `\clearpage` is
+  recorded with the `\chapter` line as its tag (TeX Live's own `synctex` tool behaves the same). VellTeX
+  corrects for this in both directions:
+  * `forward()` skips a page whose top-level box is tagged with the requested line when a later page also
+    matches, so `\chapter{…}` jumps to the chapter heading.
+  * `inverse()` uses the smallest line-sized box containing the click. If there is none (a click between
+    lines), it descends from the page box into the nearest child box of vertical lists. It resolves the line
+    from the file most of the line's records come from (box tags can be stale) and never answers with
+    generated files (`.toc/.lof/.aux…`).
+* **Precompiled preamble.** Formats are named `vtpre-<signature>.fmt` in the build dir. The signature covers
+  the TeX version, the preamble text, local `.sty/.cls/.def/.cfg` files and files `\input` from the
+  preamble. A compile with the format that errors inside the preamble, or mentions mylatexformat, is
+  retried without it, and that signature is marked incompatible.
+* **Editor documents.** Each open file keeps its own `EditorState`, so undo history survives tab switches.
+  A freshly created `EditorView` is never bound to a document until that document's state is loaded. This
+  prevents an empty view state from being saved over a file when the editor remounts.
+* **History baseline.** The first time VellTeX overwrites a file, its original content is stored as a
+  labelled version ("Before first edit in VellTeX"). Later edits within 2 minutes are grouped into one version.
+* **History restore.** Grouping rewrites the latest unlabelled version, so a restore within 2 minutes of an edit
+  would overwrite the text it replaces. Restore therefore saves the open document, pins the current text with
+  `history_checkpoint` (labelled "Before restoring …"), and only then writes the old version.
+* **Saving and closing.** `flushDoc` captures the document when it is called, so closing a tab right after
+  typing still saves. Rename, move and delete save the affected documents *before* touching the disk, so
+  no later save can recreate a file at its old path.
+* **Programmatic edits to another file.** The editor view is shared by all tabs and loads a document
+  asynchronously after `openFile`. Code that opens a file and then edits it (Apply AI fix) must wait with
+  `viewForFile(file)`; checking the store's `activeFile` is not enough.
+* **Path containment and MSIX redirection.** `util::is_within_dir` checks paths lexically and then only
+  rejects symlinks/junctions below the base that point outside it. It deliberately does not compare
+  `canonicalize()` results: on Windows, when VellTeX is started from a packaged (MSIX) app (e.g. a terminal
+  embedded in another packaged application), Windows redirects writes under `AppData` to
+  `AppData\Local\Packages\<app>\LocalCache\…`, so build outputs canonicalize outside the logical builds folder
+  and every PDF would be rejected. The same redirection means such a process sees its own copy of the
+  settings file.
+* **Word (.docx) conversion** (`src-tauri/src/docx.rs` + crate `vt-docx`). Two converters behind one setting
+  (`docx.converter`: `auto` | `pandoc` | `builtin`). Pandoc is found via the `docx.pandocPath` setting, the
+  copy installed by the built-in setup, a portable `tools/pandoc/` next to the executable, `PATH`, or the
+  standard install folders of each OS; in `auto` mode a Pandoc failure falls back to the built-in converter
+  with a warning.
+  * Import writes `main.tex` + images; afterwards `fix_unicode_for_latex` maps common Word symbols to
+    `\ensuremath{…}` commands and normalizes Unicode spaces, and the project switches to XeLaTeX when
+    characters pdfLaTeX cannot handle remain (CJK text also sets Pandoc's `CJKmainfont`).
+  * Export prepares the LaTeX for either converter: `\input`/`\include`/`\subfile`/`\import` are expanded
+    (comments dropped outside verbatim), `\ref`/`\eqref`/`\autoref`/`\cref`/`\pageref`/`\nameref` are replaced
+    with the numbers from the last compile's `.aux` files, every `\includegraphics` is resolved to an absolute
+    file (project, `\graphicspath`, then `kpsewhich`) and PDF/EPS figures are rasterized to PNG with TeX
+    Live's Ghostscript (`rungs` on Windows, `gs` elsewhere). Pandoc gets `--citeproc` with the `.bib` files and an embedded numeric CSL
+    style (`docx_numeric.csl`) when the document cites numerically.
+* **Gemini provider** (`ai.rs`). `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse`
+  with the key in `x-goog-api-key` (never in the URL, never to a configurable host). The model id is
+  validated before it goes into the URL path. The effort setting maps to `thinkingLevel` (`XHIGH` only on
+  Gemini 4 Neon/Hydrogen, clamped to `HIGH` on Carbon/Argon); parts marked `thought: true` are not shown.
+* **UI-test hook for file dialogs.** `src/fileDialogs.ts` lets automated tests answer open/save dialogs through
+  `window.__vtDialogStub`, in development builds only (`import.meta.env.DEV`).

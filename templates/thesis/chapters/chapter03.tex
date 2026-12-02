@@ -1,0 +1,67 @@
+\chapter{Proposed Method and Results}
+\label{chap:method}
+
+\section{Overview}
+\label{sec:overview}
+
+\Cref{fig:pipeline} illustrates the processing pipeline.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      node distance=1.2cm,
+      box/.style={draw, rounded corners, fill=blue!8, minimum width=2.4cm, minimum height=1cm, align=center},
+      >={Stealth[length=2.5mm]}]
+    \node[box] (in) {Raw data};
+    \node[box, right=of in] (pre) {Pre-\\processing};
+    \node[box, right=of pre] (model) {Model};
+    \node[box, right=of model] (out) {Results};
+    \draw[->, thick] (in) -- (pre);
+    \draw[->, thick] (pre) -- (model);
+    \draw[->, thick] (model) -- (out);
+  \end{tikzpicture}
+  \caption{Overview of the proposed pipeline.}
+  \label{fig:pipeline}
+\end{figure}
+
+\section{Experimental Results}
+\label{sec:experiments}
+
+\Cref{fig:samples} shows qualitative examples and \cref{tab:results} the
+quantitative results. The improvements are consistent with \cref{thm:bound}.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.32\linewidth}
+    \includegraphics[width=\linewidth]{example-image-a}
+    \caption{Input}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\linewidth}
+    \includegraphics[width=\linewidth]{example-image-b}
+    \caption{Baseline}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\linewidth}
+    \includegraphics[width=\linewidth]{example-image-c}
+    \caption{Ours}
+  \end{subfigure}
+  \caption{Qualitative comparison (placeholder images).}
+  \label{fig:samples}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Accuracy (\%) on three data sets.}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    Method   & Data set 1 & Data set 2 & Data set 3 \\
+    \midrule
+    Baseline & 81.2 & 74.5 & 69.0 \\
+    Ours     & \textbf{86.7} & \textbf{79.3} & \textbf{73.8} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Summary}
+Summarise the chapter and connect it to the research questions in
+\cref{sec:questions}.

@@ -1,0 +1,107 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath,amssymb,graphicx,hyperref,booktabs,multirow}
+% A comment that must disappear
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\| #1 \right\|}
+\newcommand{\pkg}[2][Package]{#1: \texttt{#2}}
+\def\project{VellTeX}
+\title{A Study of \project{} Conversion}
+\author{Alice Smith\thanks{University of Somewhere.} \and Bob Jones}
+\date{1 June 2025}
+\begin{document}
+\maketitle
+\begin{abstract}
+We convert \LaTeX{} documents to Word. 50\% faster---really.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+This is \textbf{bold}, \textit{italic}, \emph{emphasised}, \underline{underlined} and \texttt{monospace} text.
+Old style {\bf bold too} and {\it italic too}. Quotes: ``double'' and `single', dashes -- and ---.
+Accents: Caf\'e, na\"ive, \c{c}a, Erd\H{o}s, Schr\"{o}dinger. Specials: \& \% \$ \# \_ \{ \}.
+A footnote here\footnote{The footnote text with a \href{https://example.org}{link}.} and a URL \url{https://www.example.com/a_b}.
+Macros: $x \in \R^n$ and $\norm{v}$ and \pkg{amsmath} and \pkg[Library]{zip}.
+Unknown command \foobar{kept text} here.
+% comment with \section{Fake}
+Escaped percent 100\% stays.
+
+\subsection{Lists}
+\begin{itemize}
+  \item First bullet
+  \item Second bullet
+  \begin{enumerate}
+    \item Nested one
+    \item Nested two
+  \end{enumerate}
+  \item[$\star$] Custom label
+\end{itemize}
+\begin{enumerate}
+  \item Alpha
+  \item Beta
+\end{enumerate}
+\begin{description}
+  \item[Term] Its definition.
+\end{description}
+
+\section{Results}
+As shown in \cite{knuth1984} and \citep[p.~5]{lamport1994,knuth1984}, and by \citet{lamport1994}.
+Missing \cite{nokey}.
+
+\begin{table}[ht]
+\centering
+\caption{Measured values}
+\begin{tabular}{l|c|r}
+\toprule
+Name & \multicolumn{2}{c}{Values} \\
+\midrule
+\multirow{2}{*}{Group} & 1.5 & \textbf{2} \\
+ & 3 \& 4 & 5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.5\linewidth]{figs/plot}
+  \caption{A plot of the data.}
+  \label{fig:plot}
+\end{figure}
+
+\begin{figure}
+  \includegraphics{figs/missing.png}
+  \caption{Missing image.}
+\end{figure}
+
+The energy is $E = mc^2$ and inline \(\alpha + \beta\).
+\begin{equation}
+  \int_0^1 f(x)\,dx = \frac{1}{2}\label{eq:int}
+\end{equation}
+\begin{align}
+  a &= b + c \\
+  d &= \sum_{i=1}^{n} i \nonumber
+\end{align}
+\[ \lim_{x \to 0} \frac{\sin x}{x} = 1 \]
+\begin{align*}
+  x &= 1 \\
+  y &= 2
+\end{align*}
+See equation (1) and Section~\ref{sec:missing}.
+
+\begin{verbatim}
+for i in range(3):
+    print("%d" % i)  # not a comment
+\end{verbatim}
+
+\begin{quote}
+A quoted passage.
+\end{quote}
+
+\begin{center}
+Centered line\\ second line
+\end{center}
+
+\newpage
+\section*{Unnumbered}
+Final words.
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

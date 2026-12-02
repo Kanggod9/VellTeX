@@ -1,0 +1,10 @@
+{
+  "id": "thesis",
+  "name": "PhD / Master's Thesis",
+  "category": "Thesis",
+  "description": "A complete thesis skeleton with title page, declaration, abstract, acknowledgements, chapters in separate files, appendix, lists of figures and tables, and a biblatex bibliography.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["thesis", "dissertation", "phd", "masters", "biblatex", "multi-file"]
+}

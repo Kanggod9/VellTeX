@@ -1,0 +1,10 @@
+{
+  "id": "cover-letter",
+  "name": "Cover Letter (Job / Journal)",
+  "category": "CV & Letter",
+  "description": "A clean cover letter with a letterhead, suitable for job applications or for submitting a manuscript to a journal.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["cover letter", "job application", "journal submission", "letter"]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "springer-lncs",
+  "name": "Springer LNCS Paper",
+  "category": "Journal & Conference",
+  "description": "A paper for Springer Lecture Notes in Computer Science (llncs class) with institutes, ORCIDs, theorem environments and splncs04 references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["springer", "lncs", "llncs", "conference", "proceedings"]
+}

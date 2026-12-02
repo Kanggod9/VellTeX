@@ -1,0 +1,10 @@
+{
+  "id": "elsevier",
+  "name": "Elsevier Journal Article",
+  "category": "Journal & Conference",
+  "description": "A manuscript for Elsevier journals using elsarticle with front matter, highlights, keywords and numbered natbib references (elsarticle-num).",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["elsevier", "elsarticle", "journal", "natbib"]
+}

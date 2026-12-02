@@ -1,0 +1,123 @@
+// Prevents an additional console window on Windows in release.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use velltex_core::commands::*;
+use velltex_core::state::AppState;
+use std::sync::Arc;
+use tauri::Manager;
+
+fn main() {
+    // macOS apps started from Finder/Dock get a minimal PATH: add Homebrew, /usr/local/bin, TeX's texbin.
+    velltex_core::util::fix_gui_path();
+    let state = Arc::new(AppState::new());
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(state.clone())
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            patch_settings,
+            env_info,
+            list_projects,
+            open_project,
+            close_project,
+            update_project_meta,
+            create_project,
+            list_templates,
+            save_as_template,
+            import_template_zip,
+            import_zip,
+            import_folder,
+            export_zip,
+            compat_check,
+            duplicate_project,
+            rename_project,
+            trash_project,
+            forget_project,
+            file_tree,
+            read_text,
+            write_text,
+            read_binary,
+            write_binary,
+            create_file,
+            create_folder,
+            rename_path,
+            delete_path,
+            import_paths,
+            compile,
+            cancel_compile,
+            clean_build,
+            read_pdf,
+            read_build_file,
+            copy_file_out,
+            synctex_forward,
+            synctex_inverse,
+            lint,
+            warm_linter,
+            word_count,
+            search_project,
+            replace_project,
+            history_list,
+            history_get,
+            history_diff,
+            history_label,
+            history_checkpoint,
+            docx_tools,
+            docx_import,
+            docx_import_into,
+            docx_export,
+            git_status,
+            git_action,
+            git_log,
+            git_clone,
+            cloud_status,
+            move_project_to,
+            pkg_installed,
+            pkg_search,
+            pkg_provides,
+            pkg_install,
+            pkg_update_all,
+            pkg_import,
+            ai_set_key,
+            ai_has_key,
+            ai_chat,
+            ai_cancel,
+            papers_search,
+            paper_bibtex,
+            velltex_core::setup::setup_status,
+            velltex_core::setup::setup_install_pandoc,
+            velltex_core::setup::setup_install_texlive,
+            velltex_core::setup::setup_cancel,
+        ])
+        .setup(move |app| {
+            *state.resource_dir.write() = app.path().resource_dir().ok();
+            // Warm up slow-to-initialise pieces off the UI thread.
+            let s = state.clone();
+            std::thread::spawn(move || {
+                let _ = s.distro();
+                let _ = s.linter();
+            });
+            let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                .title("VellTeX")
+                .inner_size(1440.0, 920.0)
+                .min_inner_size(960.0, 600.0)
+                .disable_drag_drop_handler();
+            // Chromium switches only exist for WebView2 (Windows); WKWebView/WebKitGTK ignore them.
+            #[cfg(windows)]
+            let builder = {
+                let mut args = String::from("--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-features=CanvasOopRasterization");
+                if let Ok(port_str) = std::env::var("VELLTEX_DEVTOOLS_PORT") {
+                    if let Ok(port) = port_str.trim().parse::<u16>() {
+                        if port >= 1024 {
+                            args.push_str(&format!(" --remote-debugging-port={port}"));
+                        }
+                    }
+                }
+                builder.additional_browser_args(&args)
+            };
+            builder.build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running VellTeX");
+}

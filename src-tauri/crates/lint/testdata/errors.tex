@@ -1,0 +1,25 @@
+\documentclass{article}
+\usepackage{amsmath}
+\newcommand{\bi}{\begin{itemize}}
+\begin{document}
+This is an test of the the linter. Teh cat sat on the mat.
+We have $$ a = b $$ and "quoted text" here... Also {\bf bold} and \it italic.
+See Figure \ref{fig:a} and \cite{}. The value of x_1 is large & small.
+Unclosed math $a + b here.
+
+Next paragraph with naïve café 中文 😀 résumé wrongwurd.\\
+
+\begin{figure}
+\label{fig:a}
+\caption{A caption}
+\end{figure}
+\label{fig:a}
+Some text \footnote{note}.
+\begin{eqnarray}
+a &=& b
+\end{eqnarray}
+\begin{itemize}
+\item one
+\end{enumerate}
+Stray \) here and }.
+\end{document}

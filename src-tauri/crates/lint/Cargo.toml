@@ -1,0 +1,16 @@
+[package]
+name = "vt-lint"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Instant LaTeX structure, spelling and grammar checking for VellTeX"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Offline spelling + grammar engine (Automattic Harper). `concurrent` makes it Send + Sync;
+# the thesaurus feature is not needed.
+harper-core = { version = "3.2.0", default-features = false, features = ["concurrent"] }
+
+[dev-dependencies]
+serde_json = "1"

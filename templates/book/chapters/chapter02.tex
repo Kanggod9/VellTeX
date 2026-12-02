@@ -1,0 +1,36 @@
+\chapter{Core Concepts}
+\label{chap:core}
+
+\section{Variance}
+The variance measures the spread around the mean of \cref{def:mean}:
+\begin{equation}
+  s^2 = \frac{1}{n-1} \sum_{i=1}^{n} (x_i - \bar{x})^2 .
+  \label{eq:variance}
+\end{equation}
+
+\begin{theorem}
+  \label{thm:nonneg}
+  For any data, $s^2 \ge 0$, with equality if and only if all $x_i$ are equal.
+\end{theorem}
+
+\begin{proof}
+  Each summand in \cref{eq:variance} is a square and hence non-negative.
+\end{proof}
+
+\section{Information}
+A related measure of uncertainty is entropy \parencite{shannon1948mathematical}.
+\Cref{tab:measures} compares the two.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Two measures of spread.}
+  \label{tab:measures}
+  \begin{tabular}{lll}
+    \toprule
+    Measure  & Domain      & Units \\
+    \midrule
+    Variance & Real values & squared units \\
+    Entropy  & Categories  & bits \\
+    \bottomrule
+  \end{tabular}
+\end{table}

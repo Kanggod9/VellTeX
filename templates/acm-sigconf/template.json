@@ -1,0 +1,10 @@
+{
+  "id": "acm-sigconf",
+  "name": "ACM Conference Paper (sigconf)",
+  "category": "Journal & Conference",
+  "description": "An ACM conference paper using acmart in sigconf format with CCS concepts, keywords, teaser-ready layout and ACM reference format.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["acm", "acmart", "sigconf", "conference", "two-column"]
+}

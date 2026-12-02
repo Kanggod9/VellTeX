@@ -1,0 +1,10 @@
+{
+  "id": "cv",
+  "name": "Curriculum Vitae (moderncv)",
+  "category": "CV & Letter",
+  "description": "A modern, clean academic or industry CV using the moderncv class with education, experience, skills and publications.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["cv", "resume", "moderncv"]
+}

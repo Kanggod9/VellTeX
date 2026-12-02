@@ -1,0 +1,10 @@
+{
+  "id": "revtex-aps",
+  "name": "APS Physical Review (REVTeX)",
+  "category": "Journal & Conference",
+  "description": "A two-column Physical Review article using revtex4-2 with affiliations, PACS-free abstract, physics equations, a figure, a table and APS-style references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["aps", "revtex", "physical review", "physics", "two-column"]
+}

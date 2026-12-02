@@ -1,0 +1,10 @@
+{
+  "id": "progress-report",
+  "name": "PhD Progress Report (Qualifying / Confirmation)",
+  "category": "Thesis",
+  "description": "A polished progress report for PhD qualifying exams or confirmation of candidature, with a title page (logo placeholder, student and supervisor details), abstract, chapters, references and a Gantt-chart research timeline.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["phd", "progress report", "qualifying exam", "confirmation", "gantt", "timeline", "biblatex", "multi-file"]
+}

@@ -1,0 +1,124 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote.
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{A Descriptive Title for an IEEE Conference Paper\\
+\thanks{This work was supported in part by [funding agency] under grant [number].}}
+
+\author{
+\IEEEauthorblockN{First Author}
+\IEEEauthorblockA{\textit{Dept.\ of Electrical Engineering} \\
+\textit{University of Somewhere}\\
+City, Country \\
+first.author@example.edu}
+\and
+\IEEEauthorblockN{Second Author}
+\IEEEauthorblockA{\textit{Dept.\ of Computer Science} \\
+\textit{Another University}\\
+City, Country \\
+second.author@example.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+This template shows the typical structure of an IEEE conference paper: a short
+abstract of 150--250 words stating the problem, method, key results and
+significance, followed by index terms and the main body. It demonstrates
+equations, a figure, a \texttt{booktabs} table, an algorithm, cross-references and
+references in IEEE style.
+\end{abstract}
+
+\begin{IEEEkeywords}
+signal processing, estimation, template, IEEEtran
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+Introduce the problem and its importance. Information-theoretic limits
+\cite{shannon1948mathematical} and data-driven models \cite{he2016deep,lecun2015deep}
+are common starting points. Section~\ref{sec:method} describes the proposed
+method, Section~\ref{sec:results} presents results and Section~\ref{sec:conclusion}
+concludes.
+
+\section{Proposed Method}
+\label{sec:method}
+Consider the linear observation model
+\begin{equation}
+  \mathbf{y} = \mathbf{H}\mathbf{x} + \mathbf{n}, \qquad
+  \mathbf{n} \sim \mathcal{CN}(\mathbf{0}, \sigma^2 \mathbf{I}),
+  \label{eq:model}
+\end{equation}
+where $\mathbf{H} \in \mathbb{C}^{M \times N}$ is known. The linear minimum
+mean-square-error estimate of $\mathbf{x}$ is \cite{kay1993fundamentals}
+\begin{equation}
+  \hat{\mathbf{x}} = \bigl(\mathbf{H}^{\mathsf{H}}\mathbf{H} + \sigma^2 \mathbf{I}\bigr)^{-1}
+  \mathbf{H}^{\mathsf{H}} \mathbf{y}.
+  \label{eq:lmmse}
+\end{equation}
+Algorithm~\ref{alg:iter} computes \eqref{eq:lmmse} iteratively.
+
+\begin{algorithm}[t]
+\caption{Iterative estimator}
+\label{alg:iter}
+\begin{algorithmic}[1]
+\REQUIRE $\mathbf{H}$, $\mathbf{y}$, step size $\mu$, iterations $K$
+\STATE $\mathbf{x}^{(0)} \leftarrow \mathbf{0}$
+\FOR{$k = 0$ \TO $K-1$}
+  \STATE $\mathbf{x}^{(k+1)} \leftarrow \mathbf{x}^{(k)} + \mu \mathbf{H}^{\mathsf{H}}
+         (\mathbf{y} - \mathbf{H}\mathbf{x}^{(k)}) - \mu\sigma^2\mathbf{x}^{(k)}$
+\ENDFOR
+\RETURN $\mathbf{x}^{(K)}$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Results}
+\label{sec:results}
+Fig.~\ref{fig:results} shows a placeholder figure and Table~\ref{tab:results}
+compares the methods.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{example-image-golden}
+  \caption{Placeholder figure. Replace with your own plot; use vector graphics (PDF) where possible.}
+  \label{fig:results}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Mean-Square Error at Different SNR Values}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    Method & 0\,dB & 10\,dB & 20\,dB \\
+    \midrule
+    Least squares        & 0.512 & 0.081 & 0.010 \\
+    LMMSE \eqref{eq:lmmse} & 0.334 & 0.064 & 0.009 \\
+    Proposed             & \textbf{0.301} & \textbf{0.058} & \textbf{0.008} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+Summarise the contributions and outline future work.
+
+\section*{Acknowledgment}
+The authors thank the anonymous reviewers for their helpful comments.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

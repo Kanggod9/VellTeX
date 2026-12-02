@@ -1,0 +1,10 @@
+{
+  "id": "report",
+  "name": "Technical / Lab Report",
+  "category": "Report",
+  "description": "A structured technical or laboratory report with title page, objectives, method, results, discussion and appendix.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["report", "lab", "technical", "natbib"]
+}

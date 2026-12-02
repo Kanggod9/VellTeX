@@ -1,0 +1,10 @@
+{
+  "id": "blank",
+  "name": "Blank Document",
+  "category": "Article",
+  "description": "A minimal article with only the essentials, ready for you to start writing.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["minimal", "article", "empty"]
+}

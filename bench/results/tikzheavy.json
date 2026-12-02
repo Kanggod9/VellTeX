@@ -1,0 +1,66 @@
+{
+  "project": "tikzheavy",
+  "engine": "pdflatex",
+  "tex": "TeX Live 2026",
+  "pages": 21,
+  "cpu": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+  "runs": 3,
+  "preamble_format_build_ms": 702,
+  "scenarios": [
+    {
+      "name": "latexmk (Overleaf pipeline) — cold",
+      "runs_ms": [
+        11819,
+        12080,
+        12147
+      ],
+      "median_ms": 12080,
+      "min_ms": 11819,
+      "passes": "latexmk decides"
+    },
+    {
+      "name": "latexmk (Overleaf pipeline) — after an edit",
+      "runs_ms": [
+        11843,
+        6229,
+        6147
+      ],
+      "median_ms": 6229,
+      "min_ms": 6147,
+      "passes": "latexmk decides"
+    },
+    {
+      "name": "VellTeX — cold (clean build)",
+      "runs_ms": [
+        11784,
+        11123,
+        11667
+      ],
+      "median_ms": 11667,
+      "min_ms": 11123,
+      "passes": "pdflatex+pdflatex"
+    },
+    {
+      "name": "VellTeX — after an edit",
+      "runs_ms": [
+        11731,
+        5604,
+        5491
+      ],
+      "median_ms": 5604,
+      "min_ms": 5491,
+      "passes": "2/1/1 engine/tool runs"
+    },
+    {
+      "name": "VellTeX — after an edit, cached preamble (used)",
+      "runs_ms": [
+        10827,
+        5402,
+        5289
+      ],
+      "median_ms": 5402,
+      "min_ms": 5289,
+      "passes": "2/1/1 engine/tool runs"
+    }
+  ]
+}

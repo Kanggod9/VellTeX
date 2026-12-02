@@ -1,0 +1,127 @@
+%% Elsevier journal article (elsarticle).
+%% Options: preprint (single column, double-spaced review layout is "review"),
+%% 1p / 3p / 5p for final journal-like layouts, twocolumn for 2-column 5p.
+\documentclass[preprint,12pt]{elsarticle}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{lineno}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={A Descriptive Title for an Elsevier Journal Article}, pdfauthor={First Author et al.}}
+
+\journal{Journal of Example Engineering}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{A Descriptive Title for an Elsevier Journal Article}
+
+\author[inst1]{First Author\corref{cor1}}
+\ead{first.author@example.edu}
+\cortext[cor1]{Corresponding author.}
+
+\author[inst1,inst2]{Second Author}
+\author[inst2]{Third Author}
+
+\affiliation[inst1]{organization={Department of Example Engineering, University of Somewhere},
+            addressline={1 University Road},
+            city={City},
+            postcode={00000},
+            country={Country}}
+
+\affiliation[inst2]{organization={Institute of Placeholder Science},
+            city={Another City},
+            country={Country}}
+
+\begin{abstract}
+Summarise the purpose of the research, the principal results and major
+conclusions in a single paragraph of up to 250 words. References should be
+avoided in the abstract.
+\end{abstract}
+
+\begin{highlights}
+\item A first research highlight of at most 85 characters.
+\item A second highlight describing the main finding.
+\item A third highlight on the practical implication.
+\end{highlights}
+
+\begin{keyword}
+keyword one \sep keyword two \sep keyword three
+\end{keyword}
+
+\end{frontmatter}
+
+\linenumbers
+
+\section{Introduction}
+\label{sec:intro}
+Heat transfer in porous media has been studied extensively
+\cite{bejan2013convection,nield2017convection}. Numerical solutions commonly
+use finite-volume discretisations \cite{patankar1980numerical}. As noted by
+Nield and Bejan~\cite{nield2017convection}, the Darcy model is adequate at low Reynolds numbers.
+Section~\ref{sec:model} presents the model and Section~\ref{sec:results} the results.
+
+\section{Mathematical Model}
+\label{sec:model}
+The steady energy equation for a fluid-saturated porous medium reads
+\begin{equation}
+  (\rho c_p)_f \, \mathbf{u} \cdot \nabla T = \nabla \cdot (k_m \nabla T) + q''',
+  \label{eq:energy}
+\end{equation}
+where $k_m$ is the effective thermal conductivity and $q'''$ a volumetric heat source.
+
+\section{Results and Discussion}
+\label{sec:results}
+Fig.~\ref{fig:temperature} shows the computed temperature field and
+Table~\ref{tab:nusselt} compares Nusselt numbers obtained from \eqref{eq:energy}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.7\linewidth]{example-image-a}
+  \caption{Temperature distribution in the cavity (placeholder image).}
+  \label{fig:temperature}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Average Nusselt number for different Rayleigh numbers.}
+  \label{tab:nusselt}
+  \begin{tabular}{lccc}
+    \toprule
+    Study                        & $Ra = 10^2$ & $Ra = 10^3$ & $Ra = 10^4$ \\
+    \midrule
+    Reference \cite{nield2017convection} & 3.11 & 13.4 & 48.9 \\
+    Present work                 & 3.09 & 13.5 & 49.2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusions}
+Summarise the main conclusions.
+
+\section*{CRediT authorship contribution statement}
+\begin{itemize}
+  \item \textbf{First Author:} Conceptualization, Methodology, Writing -- original draft.
+  \item \textbf{Second Author:} Software, Validation.
+  \item \textbf{Third Author:} Supervision, Writing -- review \& editing.
+\end{itemize}
+
+\section*{Declaration of competing interest}
+The authors declare that they have no known competing financial interests or
+personal relationships that could have appeared to influence the work reported
+in this paper.
+
+\section*{Acknowledgements}
+This research was supported by [funding agency].
+
+\appendix
+\section{Grid Independence Study}
+\label{app:grid}
+Report the grid-convergence results here.
+
+\bibliographystyle{elsarticle-num}
+\bibliography{refs}
+
+\end{document}

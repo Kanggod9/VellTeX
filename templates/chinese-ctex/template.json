@@ -1,0 +1,10 @@
+{
+  "id": "chinese-ctex",
+  "name": "中文文章 (ctexart)",
+  "category": "Article",
+  "description": "A Chinese article using ctexart with the portable Fandol fonts, compiled with XeLaTeX, with GB/T 7714 numeric references.",
+  "engine": "xelatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["chinese", "ctex", "中文", "xelatex", "gbt7714"]
+}

@@ -1,0 +1,54 @@
+\chapter{Literature Review}
+\label{chap:literature}
+
+\section{Deep Representation Learning}
+\label{sec:lit-deep}
+
+Deep neural networks learn hierarchical features directly from data
+\parencite{lecun2015deep}. Residual connections made it possible to train very
+deep models reliably \parencite{he2016deep}, while attention-based
+architectures \parencite{vaswani2017attention} have since become the dominant
+choice for sequence data.
+
+\section{Self-Supervised Learning}
+\label{sec:lit-ssl}
+
+Contrastive methods learn representations by pulling together augmented views
+of the same sample and pushing apart views of different samples
+\parencite{chen2020simple}. Given an anchor representation $\bm{z}_i$, a positive
+$\bm{z}_j$ and temperature $\tau$, the widely used InfoNCE loss is
+\begin{equation}
+  \ell_{i,j} = -\log
+  \frac{\exp\bigl(\operatorname{sim}(\bm{z}_i,\bm{z}_j)/\tau\bigr)}
+       {\sum_{k \neq i} \exp\bigl(\operatorname{sim}(\bm{z}_i,\bm{z}_k)/\tau\bigr)}.
+  \label{eq:infonce}
+\end{equation}
+
+\section{Robustness to Distribution Shift}
+\label{sec:lit-shift}
+
+Summarise work on domain adaptation, domain generalisation and test-time
+adaptation, and identify which assumptions fail in sensing applications.
+
+\section{Summary and Research Gap}
+\label{sec:gap}
+
+\Cref{tab:lit-summary} contrasts representative approaches. None of them
+simultaneously addresses label scarcity, distribution shift and resource
+constraints, which motivates the present research.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Summary of representative approaches in the literature.}
+  \label{tab:lit-summary}
+  \begin{tabularx}{\linewidth}{l X ccc}
+    \toprule
+    \textbf{Reference} & \textbf{Approach} & \textbf{Few labels} & \textbf{Shift} & \textbf{Efficient} \\
+    \midrule
+    \textcite{he2016deep}           & Supervised residual CNN      & --         & --         & --         \\
+    \textcite{vaswani2017attention} & Self-attention (Transformer) & --         & --         & --         \\
+    \textcite{chen2020simple}       & Contrastive self-supervision & \checkmark & --         & --         \\
+    \textbf{Proposed}               & Robust self-supervision      & \checkmark & \checkmark & \checkmark \\
+    \bottomrule
+  \end{tabularx}
+\end{table}

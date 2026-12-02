@@ -1,0 +1,123 @@
+\documentclass[25pt,a0paper,portrait]{tikzposter}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[backend=biber,style=numeric,sorting=none]{biblatex}
+\addbibresource{refs.bib}
+\renewcommand*{\bibfont}{\normalsize}
+
+% ---------------------------------------------------------------- style
+\usetheme{Simple}
+\usecolorstyle{Denmark}
+\definecolor{posterblue}{HTML}{1F4E79}
+\colorlet{titlebgcolor}{posterblue}
+\colorlet{blocktitlebgcolor}{white}
+\colorlet{blocktitlefgcolor}{posterblue}
+\colorlet{backgroundcolor}{white}
+\colorlet{framecolor}{posterblue}
+
+\title{\parbox{0.8\linewidth}{\centering A Clear and Informative Poster Title\\ Spanning Up to Two Lines}}
+\author{First Author\textsuperscript{1}, Second Author\textsuperscript{1}, Third Author\textsuperscript{2}}
+\institute{\textsuperscript{1}Department of Example Studies, University of Somewhere \quad
+           \textsuperscript{2}Institute of Placeholder Science}
+
+\begin{document}
+
+\maketitle[width=0.95\linewidth]
+
+\begin{columns}
+  % ============================================================ left column
+  \column{0.5}
+
+  \block{Introduction}{
+    Summarise the context and the research question in a few sentences.
+    Posters are read from a distance, so prefer short paragraphs, bullet points
+    and large figures over dense text.
+    \begin{itemize}
+      \item Background established by \cite{shannon1948mathematical}.
+      \item Recent advances such as \cite{he2016deep}.
+      \item The gap this work addresses.
+    \end{itemize}
+  }
+
+  \block{Objectives}{
+    \begin{enumerate}
+      \item Formulate the problem as regularised risk minimisation.
+      \item Develop an efficient training procedure.
+      \item Evaluate on two benchmark data sets and compare with strong baselines.
+    \end{enumerate}
+  }
+
+  \block{Method}{
+    We minimise the regularised risk
+    \begin{equation}
+      \hat{\theta} = \arg\min_{\theta} \; \frac{1}{n}\sum_{i=1}^{n}
+      \ell\bigl(f_\theta(x_i), y_i\bigr) + \lambda \lVert\theta\rVert_2^2 .
+      \label{eq:objective}
+    \end{equation}
+    \begin{tikzfigure}[Overview of the approach (placeholder image).]
+      \label{fig:overview}
+      \includegraphics[width=0.9\linewidth]{example-image-a}
+    \end{tikzfigure}
+    \begin{itemize}
+      \item \textbf{Step 1:} pre-process and normalise the raw measurements.
+      \item \textbf{Step 2:} learn $f_\theta$ by minimising \eqref{eq:objective}.
+      \item \textbf{Step 3:} select $\lambda$ by cross-validation.
+    \end{itemize}
+  }
+
+  \note[targetoffsetx=8cm, targetoffsety=-4cm, width=10cm]{Notes highlight a key point.}
+
+  % ============================================================ right column
+  \column{0.5}
+
+  \block{Results}{
+    \begin{tikzfigure}[Accuracy as a function of training-set size.]
+      \label{fig:plot}
+      \begin{tikzpicture}
+        \begin{axis}[width=0.9\linewidth, height=22cm, xlabel={Training samples}, ylabel={Accuracy (\%)}, xtick={100,500,1000,2000},
+            grid=major, legend pos=south east, thick]
+          \addplot[posterblue, mark=*] coordinates {(100,62) (200,71) (500,80) (1000,86) (2000,89)};
+          \addlegendentry{Ours}
+          \addplot[orange, mark=square*] coordinates {(100,55) (200,63) (500,72) (1000,79) (2000,84)};
+          \addlegendentry{Baseline}
+        \end{axis}
+      \end{tikzpicture}
+    \end{tikzfigure}
+
+    \vspace{1em}
+    \centering
+    \begin{tabular}{lccc}
+      \toprule
+      Method   & Precision & Recall & F1 \\
+      \midrule
+      Baseline & 0.78 & 0.74 & 0.76 \\
+      \textbf{Ours} & \textbf{0.86} & \textbf{0.83} & \textbf{0.84} \\
+      \bottomrule
+    \end{tabular}
+  }
+
+  \block{Conclusions}{
+    \begin{itemize}
+      \item The objective in \eqref{eq:objective} improves accuracy at every data size (Fig.~\ref{fig:plot}).
+      \item Gains are largest when data are scarce.
+      \item Code and data: \texttt{https://example.org/project}
+    \end{itemize}
+  }
+
+  \block{Acknowledgements}{
+    This work was supported by [funding agency] under grant [number].
+    We thank [colleagues] for helpful discussions.
+  }
+
+  \block{References}{
+    \printbibliography[heading=none]
+  }
+\end{columns}
+
+\end{document}

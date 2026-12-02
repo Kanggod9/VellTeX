@@ -1,0 +1,10 @@
+{
+  "id": "ams-article",
+  "name": "AMS Mathematics Article",
+  "category": "Journal & Conference",
+  "description": "A mathematics research article using the AMS amsart class with theorem environments, MSC classification, keywords and amsplain references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["ams", "amsart", "mathematics", "theorem"]
+}

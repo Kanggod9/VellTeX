@@ -1,0 +1,70 @@
+% !TEX root = ../main.tex
+\chapter{Related Work}
+\label{chap:related}
+
+Graph neural networks have become the dominant approach for learning on relational data~\cite{kipf2017semi,velickovic2018graph}.
+In this chapter, we review the main families of models and discuss how they relate to the method proposed in Chapter~\ref{chap:method}.
+We use $G = (V, E)$ to denote a graph with $n = |V|$ nodes and $m = |E|$ edges.\footnote{All graphs in this thesis are undirected unless stated otherwise.}
+
+\section{Message Passing Networks}
+\label{sec:mpnn}
+
+The message passing framework of \citet{gilmer2017neural} unifies many earlier architectures.
+At each layer $\ell$, every node aggregates the representations of its neighbors and updates its own state:
+\begin{equation}
+  h_v^{(\ell+1)} = \phi\Big(h_v^{(\ell)}, \sum_{u \in \mathcal{N}(v)} \psi(h_u^{(\ell)}, h_v^{(\ell)})\Big),
+  \label{eq:mpnn}
+\end{equation}
+where $\phi$ and $\psi$ are learnable functions.
+As shown in Equation~\eqref{eq:mpnn}, the update depends only on the local neighborhood, which makes the computation efficient on sparse graphs.
+However, it also limits the \emph{expressive power} of the model, as discussed by \citet{xu2019powerful}.
+
+\subsection{Limitations}
+
+Several limitations of message passing have been identified in the literature.
+First, deep networks suffer from \textit{over-smoothing}, where node representations become indistinguishable as the number of layers grows~\cite[Section~3]{li2018deeper}.
+Second, information from distant nodes is compressed into fixed-size vectors, a phenomenon known as \textbf{over-squashing}.
+Table~\ref{tab:results} summarizes the results reported in prior work, and the training procedure is described in \cref{sec:training}.
+
+\begin{table}[t]
+  \centering
+  \caption{Accuracy (\%) of representative models on three benchmark datasets.}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    Model & Cora & CiteSeer & PubMed \\
+    \midrule
+    GCN & 81.5 & 70.3 & 79.0 \\
+    GAT & 83.0 & 72.5 & 79.0 \\[2pt]
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.8\linewidth]{figures/overview_v2.pdf}
+  \caption{Overview of the proposed architecture. Each block applies a learned transformation.}
+  \label{fig:overview}
+\end{figure}
+
+\section{Attention-Based Models}
+
+Attention mechanisms allow a model to weigh the contributions of different neighbors.
+In contrast to fixed aggregation schemes, attention is learned from data (see Figure~\ref{fig:overview}).
+The resulting models are more flexible, but they are also more expensive to train because the attention coefficients must be computed for every edge.
+We summarize the main properties below:
+\begin{itemize}
+  \item Attention weights are computed from the features of both endpoints.
+  \item Multiple attention heads can be combined to stabilize training.
+  \item The complexity is linear in the number of edges, i.e., $\mathcal{O}(m)$.
+\end{itemize}
+
+\paragraph{Notation.}
+Vectors are written in bold, e.g.\ $\mathbf{x}$, and we write ``node'' and ``vertex'' interchangeably.
+Training takes about 3--5 hours on a single GPU---considerably less than previous approaches.
+\begin{align}
+  a &= b + c, \\
+  d &= e. \label{eq:simple}
+\end{align}
+Our implementation is available at \url{https://github.com/example/graph-models} and builds on the \texttt{torch\_geometric} library.
+For more details, we refer the reader to the survey by \citet{wu2021comprehensive} and the references therein.

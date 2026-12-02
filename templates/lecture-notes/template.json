@@ -1,0 +1,10 @@
+{
+  "id": "lecture-notes",
+  "name": "Lecture Notes",
+  "category": "Homework & Notes",
+  "description": "Course lecture notes with coloured tcolorbox definition, theorem, example and remark boxes, numbered by section.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["lecture notes", "tcolorbox", "theorem", "course", "notes"]
+}

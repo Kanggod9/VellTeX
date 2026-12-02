@@ -1,0 +1,10 @@
+{
+  "id": "poster",
+  "name": "Academic Poster (A0)",
+  "category": "Poster",
+  "description": "An A0 portrait conference poster built with tikzposter, with columns, blocks, a figure, a plot, a table and references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "biber",
+  "tags": ["poster", "tikzposter", "a0", "conference"]
+}

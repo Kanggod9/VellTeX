@@ -1,0 +1,90 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm,top=1.8cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\definecolor{accent}{HTML}{1F4E79}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.8em}
+\pagestyle{empty}
+
+% ---------------------------------------------------------------- your details
+\newcommand{\myname}{Jane Doe}
+\newcommand{\myposition}{Ph.D.\ Candidate, Department of Example Studies}
+\newcommand{\myaddress}{University of Somewhere, 1 University Road, City, Country}
+\newcommand{\myemail}{jane.doe@example.edu}
+\newcommand{\myphone}{+00 000 000 0000}
+\newcommand{\myweb}{example.com/janedoe}
+
+% Choose the letter type by commenting/uncommenting the body below.
+
+\begin{document}
+
+% ---------------------------------------------------------------- letterhead
+{\color{accent}\Huge\bfseries \myname}\\[0.2em]
+{\large \myposition}\\[0.3em]
+{\small \myaddress\\
+\href{mailto:\myemail}{\myemail} \quad|\quad \myphone \quad|\quad \url{\myweb}}
+
+{\color{accent}\rule{\linewidth}{1pt}}
+
+\today
+
+\begin{tabular}{@{}l@{}}
+  Dr.\ Hiring Manager \\
+  Search Committee, Department of Example Studies \\
+  Example University \\
+  456 Campus Avenue, City, Country
+\end{tabular}
+
+\textbf{Re: Application for the position of Assistant Professor (Ref.\ 2026-123)}
+
+Dear Dr.\ Manager,
+
+I am writing to apply for the position of Assistant Professor in Example
+Studies advertised on your department's website. I am completing my Ph.D.\ at
+the University of Somewhere, where my research focuses on reliable machine
+learning for sensing systems, and I believe my research and teaching
+experience align well with the needs of your department.
+
+In my doctoral work I developed methods that improve accuracy by up to
+nine percentage points when labelled data are scarce, resulting in
+publications at leading venues. Highlights of my experience include:
+\begin{itemize}[nosep,leftmargin=1.5em]
+  \item leading a three-person team that released an open-source benchmark used by other groups;
+  \item teaching assistantship for two undergraduate courses with over 100 students each;
+  \item securing a competitive travel grant and a best student paper award.
+\end{itemize}
+
+I would welcome the opportunity to contribute to your research programme in
+[area] and to teach courses such as [course names]. My CV, research statement
+and teaching statement are enclosed.
+
+Thank you for considering my application. I look forward to hearing from you.
+
+Sincerely,
+
+\vspace{1.5em}
+\myname
+
+\vfill
+{\small\textbf{Enclosures:} Curriculum vitae; research statement; teaching statement; list of referees.}
+
+% ------------------------------------------------------------------------------
+% Journal submission variant (replace the body above):
+%
+% Dear Editor,
+%
+% Please find enclosed our manuscript entitled "Title" which we submit for
+% consideration as a Research Article in Journal Name. ... The manuscript has not
+% been published and is not under consideration elsewhere. All authors have
+% approved the submission and declare no competing interests.
+% ------------------------------------------------------------------------------
+
+\end{document}

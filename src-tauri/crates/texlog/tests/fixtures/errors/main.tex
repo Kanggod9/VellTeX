@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\title{Fixture with errors}
+\author{VellTeX}
+\begin{document}
+\maketitle
+\section{Intro with $\alpha$ math}
+See Section~\ref{sec:missing} and \cite{knuth84} and \cite{nokey}.
+(An unbalanced paren in text
+\input{chapters/c1}
+\include{chapters/c2}
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

@@ -1,0 +1,10 @@
+{
+  "id": "standalone-tikz",
+  "name": "Standalone TikZ / pgfplots Figure",
+  "category": "Article",
+  "description": "A standalone figure cropped to its content, with a pgfplots chart and a TikZ diagram, ready to include in papers as a PDF.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["standalone", "tikz", "pgfplots", "figure", "diagram"]
+}

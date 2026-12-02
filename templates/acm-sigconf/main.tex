@@ -1,0 +1,129 @@
+%% ACM sigconf paper. For the camera-ready version, replace the rights
+%% management block below with the commands provided by ACM after you
+%% complete the rights form, and remove \settopmatter{printacmref=false}.
+\documentclass[sigconf]{acmart}
+
+%% ---------------------------------------------------------------- rights / metadata
+\setcopyright{none}
+\settopmatter{printacmref=false}       % hide the ACM Reference Format block (draft)
+\renewcommand\footnotetextcopyrightpermission[1]{} % hide the copyright box (draft)
+\acmConference[CONF '26]{Example Conference on Computing Systems}{June 15--19, 2026}{City, Country}
+\acmYear{2026}
+
+
+
+\begin{document}
+
+\title{A Descriptive Title for an ACM Conference Paper}
+\subtitle{An Optional Subtitle}
+
+\author{First Author}
+\email{first.author@example.edu}
+\orcid{0000-0000-0000-0000}
+\affiliation{%
+  \institution{University of Somewhere}
+  \city{City}
+  \country{Country}
+}
+
+\author{Second Author}
+\email{second.author@example.com}
+\affiliation{%
+  \institution{Example Research Lab}
+  \city{Another City}
+  \country{Country}
+}
+
+\renewcommand{\shortauthors}{Author and Author}
+
+\begin{abstract}
+  Summarise the problem, approach, key findings and implications in a single
+  paragraph. This template demonstrates the \texttt{acmart} class in
+  \texttt{sigconf} mode, including CCS concepts, keywords, figures, tables,
+  equations and references in the ACM Reference Format.
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10010147.10010257</concept_id>
+       <concept_desc>Computing methodologies~Machine learning</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010520.10010553</concept_id>
+       <concept_desc>Computer systems organization~Embedded and cyber-physical systems</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Computing methodologies~Machine learning}
+\ccsdesc[300]{Computer systems organization~Embedded and cyber-physical systems}
+
+\keywords{machine learning, embedded systems, efficiency}
+
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+Motivate the problem and state the contributions. Deep learning
+\cite{lecun2015deep} and residual architectures \cite{he2016deep} have become
+standard tools; this paper studies their efficient deployment. We build on
+typesetting conventions dating back to \citet{knuth1984texbook}.
+
+\section{Approach}
+\label{sec:approach}
+Given a model with parameters $\theta$, we minimise the expected latency-aware loss
+\begin{equation}
+  \mathcal{L}(\theta) = \mathbb{E}_{(x,y)}\bigl[\ell(f_\theta(x), y)\bigr]
+  + \beta \, \mathrm{Lat}(\theta),
+  \label{eq:loss}
+\end{equation}
+where $\mathrm{Lat}(\theta)$ is the measured inference latency and $\beta > 0$
+trades off accuracy against speed.
+
+\section{Evaluation}
+\label{sec:eval}
+Figure~\ref{fig:overview} shows the system and Table~\ref{tab:results} summarises results.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{example-image-16x9}
+  \caption{Overview of the system (placeholder image).}
+  \Description{A placeholder image representing the system overview.}
+  \label{fig:overview}
+\end{figure}
+
+\begin{table}[t]
+  \caption{Accuracy and latency on the benchmark.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Model         & Top-1 (\%) & Latency (ms) \\
+    \midrule
+    Baseline      & 76.1 & 42.0 \\
+    Pruned        & 75.3 & 27.5 \\
+    Ours, Eq.~\eqref{eq:loss} & \textbf{76.4} & \textbf{21.8} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Related Work}
+Discuss prior work and how this paper differs \cite{vaswani2017attention}.
+
+\section{Conclusion}
+Summarise the contributions and future work.
+
+\begin{acks}
+We thank the anonymous reviewers. This work was supported by [funding agency].
+\end{acks}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\appendix
+\section{Additional Results}
+Supplementary material can go here.
+
+\end{document}

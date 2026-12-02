@@ -1,0 +1,14 @@
+[0] Config.pm:329> INFO - This is Biber 2.22
+[0] Config.pm:332> INFO - Logfile is 'main.blg'
+[173] biber-MSWIN64:342> INFO - === 
+[248] Biber.pm:421> INFO - Reading 'main.bcf'
+[317] Biber.pm:1002> INFO - Found 3 citekeys in bib section 0
+[324] Biber.pm:4487> INFO - Processing section 0
+[340] Biber.pm:4680> INFO - Looking for bibtex file 'refs.bib' for section 0
+[383] bibtex.pm:1713> INFO - LaTeX decoding ...
+[392] bibtex.pm:1519> INFO - Found BibTeX data source 'C:\Users\user0\AppData\Local\Temp\fixtures0000000000000000000000000000000000000000000000000000\workspace0\biblatex\refs.bib'
+[442] Utils.pm:480> ERROR - BibTeX subsystem: C:\Users\user0\AppData\Local\Temp\biber_tmp_YLIs\8fe4c9854184545302f21ebf0d47516c_18916.utf8, line 21, syntax error: at end of input, expected end of entry ("}" or ")") (skipping to next "@")
+[443] Biber.pm:132> WARN - book entry 'lamport94' (C:\Users\user0\AppData\Local\Temp\fixtures0000000000000000000000000000000000000000000000000000\workspace0\biblatex\refs.bib): Invalid format '1994-13-45' of date field 'date' - ignoring
+[443] Biber.pm:132> WARN - BibTeX subsystem: C:\Users\user0\AppData\Local\Temp\biber_tmp_YLIs\8fe4c9854184545302f21ebf0d47516c_18916.utf8, line 19, warning: possible runaway string started at line 18
+[443] Biber.pm:134> INFO - WARNINGS: 2
+[443] Biber.pm:137> INFO - ERRORS: 1

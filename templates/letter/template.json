@@ -1,0 +1,10 @@
+{
+  "id": "letter",
+  "name": "Formal Letter",
+  "category": "CV & Letter",
+  "description": "A formal business or institutional letter using the standard letter class, with sender address, recipient, signature and enclosures.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": null,
+  "tags": ["letter", "formal", "business"]
+}

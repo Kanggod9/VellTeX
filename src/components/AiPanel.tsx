@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from "react";
+import { Sparkles, Send, Square, Trash2, Wand2, KeyRound, ClipboardPaste } from "lucide-react";
+import { useStore } from "../store";
+import { api, type ChatMessage } from "../api";
+import { askAI, extractLatexBlock, SYSTEM_LATEX } from "../aiClient";
+import { getActiveView } from "../editor/commands";
+import { currentText } from "../docs";
+import { KEYCHAIN } from "../platform";
+
+const QUICK = [
+  { label: "Fix grammar", prompt: "Fix grammar, spelling and punctuation in the selected LaTeX. Keep all commands, labels, citations and math unchanged. Return only the corrected LaTeX." },
+  { label: "Academic tone", prompt: "Rewrite the selected LaTeX in a clear, concise academic style suitable for a scholarly paper or thesis. Keep all commands, labels, citations and math unchanged. Return only the LaTeX." },
+  { label: "Shorten", prompt: "Shorten the selected LaTeX by about 30% without losing technical content. Keep commands, labels, citations and math. Return only the LaTeX." },
+  { label: "Explain", prompt: "Explain what the selected LaTeX code does, briefly." },
+  { label: "To table", prompt: "Convert the selected data or description into a booktabs LaTeX table (table environment with caption and label). Return only the LaTeX." },
+  { label: "Equation", prompt: "Write the LaTeX (amsmath) for the equation described in the selection. Return only the LaTeX." },
+];
+
+// Conversations survive switching side panels (the panel unmounts), one per project.
+const chatCache = new Map<string, ChatMessage[]>();
+
+export default function AiPanel() {
+  const { settings, setDialog, project, activeFile } = useStore();
+  const chatKey = project?.path ?? "";
+  const [msgs, setMsgs] = useState<ChatMessage[]>(() => chatCache.get(chatKey) ?? []);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [useFile, setUseFile] = useState(true);
+  const cancel = useRef<{ cancel?: () => void }>({});
+  const listRef = useRef<HTMLDivElement>(null);
+  const selRef = useRef<{ from: number; to: number; text: string } | null>(null);
+
+  const chatKeyRef = useRef(chatKey);
+
+  useEffect(() => {
+    let alive = true;
+    const checkKey = () => {
+      if (settings.ai.provider === "ollama") {
+        if (alive) setHasKey(true);
+      } else {
+        api.aiHasKey(settings.ai.provider)
+          .then((ok) => { if (alive) setHasKey(ok); })
+          .catch(() => { if (alive) setHasKey(false); });
+      }
+    };
+    checkKey();
+    window.addEventListener("vt-ai-key-changed", checkKey);
+    return () => {
+      alive = false;
+      window.removeEventListener("vt-ai-key-changed", checkKey);
+    };
+  }, [settings.ai.provider]);
+
+  useEffect(() => {
+    if (chatKeyRef.current !== chatKey) {
+      cancel.current.cancel?.();
+      chatKeyRef.current = chatKey;
+      setBusy(false);
+      setMsgs(chatCache.get(chatKey) ?? []);
+    }
+  }, [chatKey]);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 1e9 });
+    if (chatKeyRef.current === chatKey) {
+      chatCache.set(chatKey, msgs);
+    }
+  }, [msgs, chatKey]);
+  // Leaving the panel stops a running answer (no hidden stream keeps using tokens); the partial
+  // answer stays in the conversation.
+  useEffect(() => () => { cancel.current.cancel?.(); }, []);
+
+  const selection = () => {
+    const v = getActiveView();
+    if (!v) return null;
+    const r = v.state.selection.main;
+    return r.empty ? null : { from: r.from, to: r.to, text: v.state.sliceDoc(r.from, r.to) };
+  };
+
+  const send = async (text: string) => {
+    if (!text.trim() || busy) return;
+    const sentKey = chatKey;
+    const sel = selection();
+    selRef.current = sel;
+    let ctx = "";
+    if (sel) ctx += `Selected LaTeX (from ${activeFile}):\n\`\`\`latex\n${sel.text}\n\`\`\`\n\n`;
+    else if (useFile && activeFile) {
+      const t = currentText(activeFile) ?? "";
+      ctx += `Current file ${activeFile}${t.length > 60000 ? " (truncated to the first 60k characters)" : ""}:\n\`\`\`latex\n${t.slice(0, 60000)}\n\`\`\`\n\n`;
+    }
+    const userMsg: ChatMessage = { role: "user", content: text };
+    const cleanPrev = msgs.filter((m) => !(m.role === "assistant" && (!m.content.trim() || m.content.startsWith("⚠ "))));
+    const history = [...msgs, userMsg];
+    setMsgs([...history, { role: "assistant", content: "" }]);
+    setInput("");
+    setBusy(true);
+    const apiMsgs: ChatMessage[] = [...cleanPrev, { role: "user", content: ctx + text }];
+    const done = await askAI(SYSTEM_LATEX + `\nProject: ${project?.meta.name}, compiler ${project?.meta.engine}.`, apiMsgs, (d) => {
+      if (chatKeyRef.current !== sentKey) return;
+      setMsgs((m) => {
+        if (!m.length) return m;
+        const c = [...m];
+        c[c.length - 1] = { role: "assistant", content: c[c.length - 1].content + d };
+        return c;
+      });
+    }, cancel.current).catch((e) => ({ error: String(e), text: "", stopReason: null, requestId: "", model: null }));
+    if (chatKeyRef.current !== sentKey) return;
+    if (done.error) {
+      setMsgs((m) => {
+        if (!m.length) return m;
+        const c = [...m];
+        c[c.length - 1] = { role: "assistant", content: `⚠ ${done.error}` };
+        return c;
+      });
+    } else {
+      setMsgs((m) => {
+        if (!m.length) return m;
+        const last = m[m.length - 1];
+        if (last.role !== "assistant" || last.content) return m;
+        if (done.text) {
+          const c = [...m];
+          c[c.length - 1] = { role: "assistant", content: done.text };
+          return c;
+        }
+        // Cancelled before any text arrived: drop the empty assistant bubble.
+        return m.slice(0, -1);
+      });
+    }
+    setBusy(false);
+  };
+
+  const apply = (text: string) => {
+    const v = getActiveView();
+    const code = extractLatexBlock(text) ?? text;
+    if (!v) return;
+    const sel = selRef.current;
+    const r = sel && v.state.sliceDoc(sel.from, sel.to) === sel.text ? sel : v.state.selection.main;
+    v.dispatch({ changes: { from: r.from, to: r.to, insert: code }, scrollIntoView: true });
+    v.focus();
+  };
+
+  if (!settings.ai.enabled) {
+    return (<><div className="panel-head"><h3>AI assistant</h3></div><div className="empty">The AI assistant is turned off. <button className="btn small" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>Settings</button></div></>);
+  }
+  return (
+    <div className="chat">
+      <div className="panel-head">
+        <h3>AI assistant</h3>
+        <span className="faint small">{settings.ai.model}</span>
+        <button className="btn ghost icon small" title="Clear conversation" onClick={() => setMsgs([])}><Trash2 size={14} /></button>
+      </div>
+      {hasKey === false && (
+        <div className="col" style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>
+          <div className="small"><KeyRound size={13} /> Add {settings.ai.provider === "gemini" ? "a Google Gemini" : "an Anthropic"} API key (stored in {KEYCHAIN}), or switch to another provider or a local model.</div>
+          <button className="btn small primary" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>Set up AI</button>
+        </div>
+      )}
+      <div className="chat-msgs" ref={listRef}>
+        {msgs.length === 0 && (
+          <div className="col small muted" style={{ gap: 10 }}>
+            <div><Sparkles size={14} /> Ask about LaTeX, your document or an error. Select text first to work on just that part.</div>
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              {QUICK.map((q) => <button key={q.label} className="btn small" onClick={() => send(q.prompt)}><Wand2 size={12} /> {q.label}</button>)}
+            </div>
+          </div>
+        )}
+        {msgs.map((m, i) => (
+          <div key={i} className={`chat-msg ${m.role}`}>
+            <MessageBody text={m.content || (busy && i === msgs.length - 1 ? "…" : "")} />
+            {m.role === "assistant" && m.content && !busy && extractLatexBlock(m.content) && (
+              <div className="row" style={{ marginTop: 6 }}>
+                <button className="btn small" onClick={() => apply(m.content)}><ClipboardPaste size={12} /> {selRef.current ? "Replace selection" : "Insert at cursor"}</button>
+                <button className="btn small ghost" onClick={() => navigator.clipboard.writeText(extractLatexBlock(m.content) ?? "")}>Copy</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="chat-input">
+        <label className="check small muted"><input type="checkbox" checked={useFile} onChange={(e) => setUseFile(e.target.checked)} /> Include the current file as context</label>
+        <div className="row">
+          <textarea className="input grow" rows={3} placeholder="Ask anything… (Enter to send, Shift+Enter for a new line)" value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }} />
+          {busy ? (
+            <button className="btn icon" title="Stop" onClick={() => cancel.current.cancel?.()}><Square size={14} /></button>
+          ) : (
+            <button className="btn primary icon" title="Send" onClick={() => send(input)}><Send size={14} /></button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MessageBody({ text }: { text: string }) {
+  const parts = text.split(/```(?:\w+)?\n?/);
+  return (
+    <>
+      {parts.map((p, i) => (i % 2 === 1 ? <pre key={i}>{p}</pre> : <span key={i}>{p}</span>))}
+    </>
+  );
+}

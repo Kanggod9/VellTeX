@@ -1,0 +1,121 @@
+\chapter{Research Plan and Timeline}
+\label{chap:plan}
+
+\section{Remaining Work}
+\label{sec:remaining}
+
+\begin{description}[style=nextline, leftmargin=1.5em]
+  \item[Work package 1 --- Benchmark of distribution shifts (Year 2, Q1--Q2)]
+    Build a benchmark covering the shift types of \cref{tab:datasets} and release
+    it publicly.
+  \item[Work package 2 --- Robust objective (Year 2, Q1--Q4)]
+    Complete the theoretical analysis of \cref{eq:robust} and run the full
+    evaluation protocol.
+  \item[Work package 3 --- Embedded deployment (Year 3, Q1--Q2)]
+    Compress the encoder and measure latency and energy on a microcontroller.
+  \item[Work package 4 --- Thesis writing (Year 3, Q2--Q4)]
+    Integrate the results into the thesis and prepare for the oral defence.
+\end{description}
+
+\section{Timeline}
+\label{sec:timeline}
+
+\Cref{fig:gantt} shows the planned schedule over the three years of candidature.
+The vertical line marks the current progress review.
+
+\begin{figure}[htbp]
+  \centering
+  \small
+  \begin{ganttchart}[
+      x unit=0.86cm,
+      y unit title=0.55cm,
+      y unit chart=0.52cm,
+      vgrid={*3{draw=black!10}, *1{draw=black!35}},
+      hgrid=false,
+      title/.append style={draw=none, fill=primary!12},
+      title label font=\sffamily\scriptsize\bfseries\color{primary},
+      bar/.append style={draw=none, fill=primary!70},
+      bar height=0.55,
+      bar label font=\sffamily\scriptsize,
+      group/.append style={draw=none, fill=primary},
+      group label font=\sffamily\scriptsize\bfseries,
+      group peaks height=0.15,
+      group peaks width=0.15,
+      milestone/.append style={draw=none, fill=accent},
+      milestone label font=\sffamily\scriptsize\itshape,
+      milestone height=0.6,
+      vrule/.append style={draw=red!70!black, dashed, thick},
+      vrule label font=\sffamily\scriptsize\color{red!70!black},
+    ]{1}{12}
+    \gantttitle{Year 1}{4} \gantttitle{Year 2}{4} \gantttitle{Year 3}{4} \\
+    \gantttitle{Q1}{1} \gantttitle{Q2}{1} \gantttitle{Q3}{1} \gantttitle{Q4}{1}
+    \gantttitle{Q1}{1} \gantttitle{Q2}{1} \gantttitle{Q3}{1} \gantttitle{Q4}{1}
+    \gantttitle{Q1}{1} \gantttitle{Q2}{1} \gantttitle{Q3}{1} \gantttitle{Q4}{1} \\
+    \ganttgroup{Foundations}{1}{4} \\
+    \ganttbar{Literature review}{1}{3} \\
+    \ganttbar{Problem formulation}{2}{3} \\
+    \ganttbar{Preliminary experiments}{3}{4} \\
+    \ganttmilestone{Qualifying examination}{4} \\
+    \ganttgroup{Core research}{5}{8} \\
+    \ganttbar{WP1: Shift benchmark}{5}{6} \\
+    \ganttbar{WP2: Robust objective}{5}{8} \\
+    \ganttmilestone{Conference paper}{7} \\
+    \ganttgroup{Deployment \& thesis}{9}{12} \\
+    \ganttbar{WP3: Embedded deployment}{9}{10} \\
+    \ganttmilestone{Journal paper}{10} \\
+    \ganttbar{WP4: Thesis writing}{10}{12} \\
+    \ganttmilestone{Thesis submission}{12}
+    \ganttvrule{Progress review}{4}
+  \end{ganttchart}
+  \caption{Research timeline (Gantt chart) by quarter.}
+  \label{fig:gantt}
+\end{figure}
+
+\section{Milestones and Deliverables}
+\label{sec:milestones}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Planned milestones and deliverables.}
+  \label{tab:milestones}
+  \begin{tabularx}{\linewidth}{l X l}
+    \toprule
+    \textbf{Target date} & \textbf{Milestone / deliverable} & \textbf{Status} \\
+    \midrule
+    Year 1, Q4 & Qualifying examination (this report)            & In progress \\
+    Year 2, Q2 & Shift benchmark released (WP1)                   & Planned \\
+    Year 2, Q3 & Conference paper on robust objective (WP2)       & Planned \\
+    Year 3, Q2 & Journal paper on embedded deployment (WP3)       & Planned \\
+    Year 3, Q4 & Thesis submission and oral defence (WP4)         & Planned \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Publication Plan}
+\begin{enumerate}
+  \item \textit{Robust self-supervised representations for sensing under distribution shift}
+        --- target: a top-tier machine-learning conference (Year 2).
+  \item \textit{A benchmark of distribution shifts in low-resource sensing}
+        --- target: a data-set and benchmark track (Year 2).
+  \item \textit{Efficient on-device representation learning}
+        --- target: an IEEE journal (Year 3).
+\end{enumerate}
+
+\section{Risk Assessment}
+\begin{table}[htbp]
+  \centering
+  \caption{Main risks and mitigation strategies.}
+  \label{tab:risks}
+  \begin{tabularx}{\linewidth}{X c X}
+    \toprule
+    \textbf{Risk} & \textbf{Likelihood} & \textbf{Mitigation} \\
+    \midrule
+    Delay in collecting Data set C & Medium & Rely on public data sets A and B; collect a reduced version of C. \\
+    Objective does not scale to embedded hardware & Low & Use knowledge distillation to a smaller encoder. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Training and Coursework}
+List completed modules, workshops, teaching duties and conference attendance
+required by your graduate programme.

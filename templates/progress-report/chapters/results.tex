@@ -1,0 +1,96 @@
+\chapter{Preliminary Results}
+\label{chap:results}
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+Experiments were run on Data set A (\cref{tab:datasets}) using a
+one-dimensional residual encoder \parencite{he2016deep}. All models were trained
+for 200 epochs with the Adam optimiser \parencite{kingma2015adam}.
+
+\section{Label Efficiency}
+\label{sec:label-efficiency}
+
+\Cref{fig:label-efficiency} shows accuracy as a function of the fraction of
+labelled samples, and \cref{tab:prelim} lists the numerical values. With 5\,\%
+of the labels the proposed objective improves accuracy by about nine
+percentage points over the supervised baseline, supporting
+\cref{hyp:main}.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+        width=0.78\linewidth, height=6.2cm,
+        xlabel={Labelled fraction (\%)}, ylabel={Accuracy (\%)},
+        xmode=log, log basis x=10, xtick={1,5,10,50,100},
+        xticklabels={1,5,10,50,100},
+        ymin=40, ymax=100, grid=major, grid style={black!12},
+        legend pos=south east, legend style={font=\small, draw=none, fill=white, fill opacity=0.8, text opacity=1},
+        every axis plot/.append style={thick, mark size=2.2pt}]
+      \addplot[color=black!55, mark=square*] coordinates {(1,48.2) (5,63.5) (10,72.1) (50,86.0) (100,90.3)};
+      \addlegendentry{Supervised}
+      \addplot[color=accent!85!black, mark=triangle*] coordinates {(1,58.9) (5,70.2) (10,77.4) (50,87.8) (100,90.9)};
+      \addlegendentry{Contrastive SSL}
+      \addplot[color=primary, mark=*] coordinates {(1,63.1) (5,72.6) (10,79.8) (50,88.9) (100,91.4)};
+      \addlegendentry{Proposed}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Accuracy versus labelled fraction on Data set A (preliminary).}
+  \label{fig:label-efficiency}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Preliminary accuracy (\%) on Data set A, mean $\pm$ std over five seeds.}
+  \label{tab:prelim}
+  \begin{tabular}{lccc}
+    \toprule
+    \multirow{2}{*}{\textbf{Method}} & \multicolumn{3}{c}{\textbf{Labelled fraction}} \\
+    \cmidrule(lr){2-4}
+                    & 1\,\%            & 5\,\%            & 10\,\%           \\
+    \midrule
+    Supervised      & $48.2 \pm 2.1$   & $63.5 \pm 1.4$   & $72.1 \pm 1.0$   \\
+    Contrastive SSL & $58.9 \pm 1.7$   & $70.2 \pm 1.2$   & $77.4 \pm 0.9$   \\
+    \textbf{Proposed} & $\mathbf{63.1 \pm 1.5}$ & $\mathbf{72.6 \pm 1.1}$ & $\mathbf{79.8 \pm 0.8}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Qualitative Analysis}
+\label{sec:qualitative}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.45\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{example-image-a}
+    \caption{Supervised embedding}
+    \label{fig:emb-sup}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.45\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{example-image-b}
+    \caption{Proposed embedding}
+    \label{fig:emb-ours}
+  \end{subfigure}
+  \caption{Two-dimensional projections of the learned representations
+    (placeholder images --- replace with your own plots).}
+  \label{fig:embeddings}
+\end{figure}
+
+\begin{remark}
+  These results are preliminary and were obtained on a single data set; the
+  full evaluation protocol of \cref{sec:datasets} will be completed in Year~2.
+\end{remark}
+
+\section{Summary of Progress}
+\label{sec:progress-summary}
+
+\begin{itemize}
+  \item[\checkmark] Literature review completed (\cref{chap:literature}).
+  \item[\checkmark] Framework and objective formulated (\cref{chap:methodology}).
+  \item[\checkmark] Preliminary experiments on Data set A.
+  \item[$\square$] Experiments on Data sets B and C.
+  \item[$\square$] Deployment on embedded hardware.
+\end{itemize}

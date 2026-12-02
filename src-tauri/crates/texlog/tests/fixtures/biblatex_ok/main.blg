@@ -1,0 +1,18 @@
+[0] Config.pm:329> INFO - This is Biber 2.22
+[0] Config.pm:332> INFO - Logfile is 'main.blg'
+[68] biber-MSWIN64:342> INFO - === 
+[99] Biber.pm:421> INFO - Reading 'main.bcf'
+[163] Biber.pm:1002> INFO - Found 3 citekeys in bib section 0
+[170] Biber.pm:4487> INFO - Processing section 0
+[176] Biber.pm:4680> INFO - Looking for bibtex file 'refs.bib' for section 0
+[226] bibtex.pm:1713> INFO - LaTeX decoding ...
+[233] bibtex.pm:1519> INFO - Found BibTeX data source 'C:\Users\user0\AppData\Local\Temp\fixtures0000000000000000000000000000000000000000000000000000\workspace0\biblatex_ok\refs.bib'
+[259] UCollate.pm:68> INFO - Overriding locale 'en-US' defaults 'normalization = NFD' with 'normalization = prenormalized'
+[259] UCollate.pm:68> INFO - Overriding locale 'en-US' defaults 'variable = shifted' with 'variable = non-ignorable'
+[259] Biber.pm:4307> INFO - Sorting list 'nyt/global//global/global/global' of type 'entry' with template 'nyt' and locale 'en-US'
+[259] Biber.pm:4313> INFO - No sort tailoring available for locale 'en-US'
+[260] bbl.pm:676> INFO - Writing 'main.bbl' with encoding 'UTF-8'
+[261] bbl.pm:779> INFO - Output to main.bbl
+[261] Biber.pm:132> WARN - book entry 'lamport94' (C:\Users\user0\AppData\Local\Temp\fixtures0000000000000000000000000000000000000000000000000000\workspace0\biblatex_ok\refs.bib): Invalid format '1994-13-45' of date field 'date' - ignoring
+[261] Biber.pm:132> WARN - I didn't find a database entry for 'missing2020' (section 0)
+[261] Biber.pm:134> INFO - WARNINGS: 2

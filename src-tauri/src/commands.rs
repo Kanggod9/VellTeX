@@ -1,0 +1,1146 @@
+//! Tauri commands (the frontend's API). Every path argument coming from the webview is validated:
+//! project-relative paths go through `util::resolve_in`, and only build outputs may be read by
+//! absolute path.
+
+use crate::state::AppState;
+use crate::util::{resolve_in, CmdResult};
+use crate::{ai, cloud, git, history, overleaf, project, search};
+use crate::tex::{build, packages};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::{Emitter, State};
+use tokio::sync::watch;
+
+type St<'a> = State<'a, Arc<AppState>>;
+
+fn root(p: &str) -> anyhow::Result<PathBuf> {
+    let pb = PathBuf::from(p);
+    if !pb.is_absolute() || !pb.is_dir() {
+        anyhow::bail!("project folder not found: {p}");
+    }
+    Ok(pb)
+}
+
+// ------------------------------------------------------------------ settings & environment
+
+#[tauri::command]
+pub async fn get_settings(state: St<'_>) -> CmdResult<serde_json::Value> {
+    Ok(state.settings.get())
+}
+
+#[tauri::command]
+pub async fn patch_settings(state: St<'_>, patch: serde_json::Value) -> CmdResult<serde_json::Value> {
+    let bin_changed = patch.pointer("/tex/binDir").is_some();
+    let v = state.settings.patch(patch)?;
+    if bin_changed {
+        state.invalidate_distro();
+    }
+    Ok(v)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvInfo {
+    pub tex: Option<crate::tex::distro::TexDistro>,
+    pub projects_root: String,
+    pub git: bool,
+    pub gh: bool,
+    pub cloud: Vec<cloud::CloudFolder>,
+    pub app_version: String,
+    pub build_root: String,
+    /// "windows" | "macos" | "linux" (`std::env::consts::OS`), for platform-specific wording.
+    pub os: String,
+}
+
+#[tauri::command]
+pub async fn env_info(state: St<'_>, refresh: Option<bool>) -> CmdResult<EnvInfo> {
+    let s = state.inner().clone();
+    let info = tokio::task::spawn_blocking(move || {
+        let tex = if refresh.unwrap_or(false) { s.refresh_distro() } else { s.distro() };
+        EnvInfo {
+            tex,
+            projects_root: s.settings.projects_root().to_string_lossy().to_string(),
+            git: crate::util::which("git").is_some(),
+            gh: crate::util::which("gh").is_some(),
+            cloud: cloud::detect_cloud_folders(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            build_root: crate::util::local_dir().join("builds").to_string_lossy().to_string(),
+            os: std::env::consts::OS.into(),
+        }
+    })
+    .await?;
+    Ok(info)
+}
+
+// ------------------------------------------------------------------ projects
+
+#[tauri::command]
+pub async fn list_projects(state: St<'_>) -> CmdResult<Vec<project::ProjectInfo>> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || project::list_projects(&s.settings.projects_root(), &s.settings.recent_projects())).await?)
+}
+
+#[tauri::command]
+pub async fn open_project(app: tauri::AppHandle, state: St<'_>, path: String) -> CmdResult<project::ProjectInfo> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        s.settings.push_recent(&r)?;
+        let mut meta = project::read_meta(&r);
+        meta.last_opened = crate::util::now_ms();
+        if !project::meta_path(&r).exists() {
+            let detected = project::detect_meta(&r);
+            meta.main_file = detected.main_file;
+            meta.engine = detected.engine;
+        }
+        let _ = project::write_meta(&r, &meta);
+        let _ = s.watcher.lock().watch(app, &r);
+        Ok(project::project_info(&r))
+    })
+    .await??
+    .pipe(Ok)
+}
+
+trait PipeExt: Sized {
+    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
+        f(self)
+    }
+}
+impl<T> PipeExt for T {}
+
+#[tauri::command]
+pub async fn close_project(state: St<'_>, path: String) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        s.watcher.lock().unwatch();
+        if let Ok(r) = root(&path) {
+            let key = crate::util::path_key(&r);
+            s.history_baselined.lock().remove(&key);
+            s.lock_touched.lock().remove(&key);
+            cloud::release_lock(&r);
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_project_meta(path: String, meta: project::ProjectMeta) -> CmdResult<project::ProjectInfo> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        project::write_meta(&r, &meta)?;
+        Ok(project::project_info(&r))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn create_project(state: St<'_>, name: String, template_id: Option<String>, location: Option<String>) -> CmdResult<project::ProjectInfo> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        let parent = location.map(PathBuf::from).unwrap_or_else(|| s.settings.projects_root());
+        let templates = project::list_templates(builtin_dir(&s).as_deref());
+        let tid = template_id.unwrap_or_else(|| "blank".into());
+        let dst = if let Some(t) = templates.iter().find(|t| t.id == tid) {
+            project::create_from_template(Path::new(&t.path), &parent, &name)?
+        } else {
+            // Minimal fallback when templates are missing.
+            std::fs::create_dir_all(&parent)?;
+            let dst = project::unique_dir(&parent, &name);
+            std::fs::create_dir_all(&dst)?;
+            std::fs::write(
+                dst.join("main.tex"),
+                "\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage{amsmath,graphicx}\n\n\\title{Untitled}\n\\author{}\n\\date{\\today}\n\n\\begin{document}\n\\maketitle\n\n\\section{Introduction}\n\n\\end{document}\n",
+            )?;
+            let mut m = project::detect_meta(&dst);
+            m.created = crate::util::now_ms();
+            project::write_meta(&dst, &m)?;
+            dst
+        };
+        s.settings.push_recent(&dst)?;
+        Ok(project::project_info(&dst))
+    })
+    .await??)
+}
+
+fn builtin_dir(state: &AppState) -> Option<PathBuf> {
+    project::builtin_templates_dir(state.resource_dir.read().clone())
+}
+
+#[tauri::command]
+pub async fn list_templates(state: St<'_>) -> CmdResult<Vec<project::TemplateInfo>> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || project::list_templates(builtin_dir(&s).as_deref())).await?)
+}
+
+#[tauri::command]
+pub async fn save_as_template(path: String, name: String, category: String, description: String) -> CmdResult<String> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        Ok(project::save_as_template(&r, &name, &category, &description)?.to_string_lossy().to_string())
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn import_template_zip(zip: String) -> CmdResult<String> {
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let dir = overleaf::import_zip(Path::new(&zip), &project::user_templates_dir(), None)?;
+        let _ = project::write_imported_template_json(&dir);
+        Ok(dir.to_string_lossy().to_string())
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn import_zip(state: St<'_>, zip: String) -> CmdResult<project::ProjectInfo> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        let dst = overleaf::import_zip(Path::new(&zip), &s.settings.projects_root(), None)?;
+        s.settings.push_recent(&dst)?;
+        Ok(project::project_info(&dst))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn import_folder(state: St<'_>, folder: String) -> CmdResult<project::ProjectInfo> {
+    let r = root(&folder)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        if !project::meta_path(&r).exists() {
+            let mut m = project::detect_meta(&r);
+            m.created = crate::util::now_ms();
+            project::write_meta(&r, &m)?;
+        }
+        s.settings.push_recent(&r)?;
+        Ok(project::project_info(&r))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn export_zip(state: St<'_>, path: String, dest: String, include_pdf: Option<String>) -> CmdResult<usize> {
+    let r = root(&path)?;
+    let pdf = include_pdf.map(PathBuf::from).filter(|p| is_build_output(p));
+    let _ = &state;
+    Ok(tokio::task::spawn_blocking(move || overleaf::export_zip(&r, Path::new(&dest), pdf.as_deref())).await??)
+}
+
+#[tauri::command]
+pub async fn compat_check(path: String) -> CmdResult<overleaf::CompatReport> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || overleaf::check_compat(&r)).await?)
+}
+
+#[tauri::command]
+pub async fn duplicate_project(state: St<'_>, path: String, name: String) -> CmdResult<project::ProjectInfo> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        let parent = r.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| s.settings.projects_root());
+        let dst = project::unique_dir(&parent, &name);
+        project::copy_tree(&r, &dst, &[".git"])?;
+        let mut m = project::read_meta(&dst);
+        m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        m.created = crate::util::now_ms();
+        project::write_meta(&dst, &m)?;
+        s.settings.push_recent(&dst)?;
+        Ok(project::project_info(&dst))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdResult<project::ProjectInfo> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        let parent = r.parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
+        let dst = project::unique_dir(parent, &name);
+        {
+            let mut w = s.watcher.lock();
+            if w.is_watching(&r) {
+                w.unwatch();
+                cloud::release_lock(&r);
+            }
+        }
+        std::fs::rename(&r, &dst)?;
+        let mut m = project::read_meta(&dst);
+        m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        project::write_meta(&dst, &m)?;
+        s.settings.remove_recent(&r)?;
+        s.settings.push_recent(&dst)?;
+        Ok(project::project_info(&dst))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn trash_project(state: St<'_>, path: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        {
+            let mut w = s.watcher.lock();
+            if w.is_watching(&r) {
+                w.unwatch();
+                cloud::release_lock(&r);
+            }
+        }
+        trash::delete(&r)?;
+        s.settings.remove_recent(&r)?;
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn forget_project(state: St<'_>, path: String) -> CmdResult<()> {
+    state.settings.remove_recent(Path::new(&path))?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ files
+
+#[tauri::command]
+pub async fn file_tree(path: String) -> CmdResult<project::FileNode> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || project::file_tree(&r)).await?)
+}
+
+/// Must be called while holding `state.history_lock(project_root)`.
+fn ensure_baseline_locked(state: &AppState, project_root: &Path, rel: &str, read_old: impl FnOnce() -> Option<String>, new_content: &str) {
+    let key = crate::util::path_key(project_root);
+    let loaded = state.history_baselined.lock().contains_key(&key);
+    if !loaded {
+        let existing: std::collections::HashSet<String> =
+            history::read_index(project_root).into_iter().map(|e| e.file).collect();
+        state.history_baselined.lock().insert(key.clone(), existing);
+    }
+    let already = state.history_baselined.lock().get(&key).map(|s| s.contains(rel)).unwrap_or(false);
+    if !already {
+        if let Some(old) = read_old() {
+            if old != new_content {
+                let _ = history::add_baseline(project_root, rel, &old);
+            }
+        }
+        if let Some(set) = state.history_baselined.lock().get_mut(&key) {
+            set.insert(rel.to_string());
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn read_text(path: String, file: String) -> CmdResult<String> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || project::read_text(&r, &file)).await??)
+}
+
+#[tauri::command]
+pub async fn write_text(state: St<'_>, path: String, file: String, content: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let abs = resolve_in(&r, &file)?;
+        let hist_lock = s.history_lock(&r);
+        {
+            let _h = hist_lock.lock();
+            // Before VellTeX first overwrites a file, keep its original content as a protected version.
+            ensure_baseline_locked(
+                &s,
+                &r,
+                &file,
+                || if abs.is_file() { project::read_text(&r, &file).ok() } else { None },
+                &content,
+            );
+            s.watcher.lock().note_own_write(&abs);
+            project::write_text(&r, &file, &content)?;
+            // Local history: coalesce edits made within 2 minutes into one version.
+            let _ = history::snapshot(&r, &file, &content, 120_000);
+        }
+        // Throttle cloud lockfile writes to at most once every 45 s per project.
+        let key = crate::util::path_key(&r);
+        let should_touch = {
+            let mut m = s.lock_touched.lock();
+            let now = std::time::Instant::now();
+            match m.get(&key) {
+                Some(t) if now.saturating_duration_since(*t) < std::time::Duration::from_secs(45) => false,
+                _ => {
+                    m.insert(key, now);
+                    true
+                }
+            }
+        };
+        if should_touch {
+            let _ = cloud::touch_lock(&r);
+        }
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_binary(path: String, file: String) -> CmdResult<tauri::ipc::Response> {
+    let r = root(&path)?;
+    let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let p = resolve_in(&r, &file)?;
+        Ok(std::fs::read(p)?)
+    })
+    .await??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn write_binary(state: St<'_>, path: String, file: String, data: Vec<u8>) -> CmdResult<()> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let abs = resolve_in(&r, &file)?;
+        s.watcher.lock().note_own_write(&abs);
+        project::write_binary(&r, &file, &data)?;
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_file(path: String, file: String, content: Option<String>) -> CmdResult<()> {
+    let r = root(&path)?;
+    project::create_file(&r, &file, content.as_deref().unwrap_or(""))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_folder(path: String, folder: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    project::create_folder(&r, &folder)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rename_path(path: String, from: String, to: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    project::rename_path(&r, &from, &to)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_path(path: String, file: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    project::delete_path(&r, &file)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn import_paths(path: String, target_dir: String, sources: Vec<String>) -> CmdResult<Vec<String>> {
+    let r = root(&path)?;
+    let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+    Ok(project::import_paths(&r, &target_dir, &src)?)
+}
+
+// ------------------------------------------------------------------ compile
+
+fn is_build_output(p: &Path) -> bool {
+    crate::util::is_within_dir(&crate::util::local_dir().join("builds"), p, false)
+}
+
+#[tauri::command]
+pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options: build::CompileOptions) -> CmdResult<build::CompileResult> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    let distro = tokio::task::spawn_blocking({
+        let s = s.clone();
+        move || s.distro()
+    })
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("No TeX distribution found. Open Settings → TeX distribution to install or locate one."))?;
+    let key = crate::util::path_key(&r);
+
+    // Cancel the running compile for this project; newest request wins.
+    let seq = s.compile_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (tx, rx) = watch::channel(false);
+    if let Some((_, old)) = s.compiles.lock().insert(key.clone(), (seq, tx)) {
+        let _ = old.send(true);
+    }
+    let lock = s.compile_lock(&r);
+    let _guard = lock.lock().await;
+    if *rx.borrow() {
+        return Ok(cancelled_result(&options));
+    }
+    let app2 = app.clone();
+    let proj = path.clone();
+    let progress = move |p: build::Progress| {
+        let _ = app2.emit("compile-progress", serde_json::json!({ "project": proj, "stage": p.stage, "pass": p.pass }));
+    };
+    let mut fmt_job = None;
+    let result = build::compile(&distro, &r, &options, rx, &progress, &mut fmt_job).await;
+    {
+        let mut m = s.compiles.lock();
+        if m.get(&key).map(|(q, _)| *q == seq).unwrap_or(false) {
+            m.remove(&key);
+        }
+    }
+    drop(_guard);
+    if let Some(job) = fmt_job {
+        let bkey = key.clone();
+        let mut building = s.fmt_building.lock();
+        if building.insert(bkey.clone()) {
+            drop(building);
+            let s2 = s.clone();
+            let app3 = app.clone();
+            let r_fmt = r.clone();
+            tauri::async_runtime::spawn(async move {
+                let fmt_lock = s2.compile_lock(&r_fmt);
+                let _fmt_guard = fmt_lock.lock().await;
+                let res = if s2.compiles.lock().contains_key(&bkey) {
+                    Err(anyhow::anyhow!("skipped: new compile queued"))
+                } else {
+                    build::build_preamble_format(job).await
+                };
+                drop(_fmt_guard);
+                s2.fmt_building.lock().remove(&bkey);
+                let _ = app3.emit(
+                    "preamble-cache",
+                    serde_json::json!({ "ok": res.is_ok(), "ms": res.as_ref().ok(), "error": res.err().map(|e| e.to_string()) }),
+                );
+            });
+        }
+    }
+    Ok(result?)
+}
+
+fn cancelled_result(o: &build::CompileOptions) -> build::CompileResult {
+    build::CompileResult {
+        status: "cancelled".into(),
+        pdf: None,
+        synctex: None,
+        duration_ms: 0,
+        passes: vec![],
+        entries: vec![],
+        errors: 0,
+        warnings: 0,
+        typesetting: 0,
+        raw_log: String::new(),
+        bib_log: None,
+        build_dir: String::new(),
+        output_files: vec![],
+        preamble_cache: "off".into(),
+        engine: o.engine.clone(),
+        main_file: o.main_file.clone(),
+        tex_cwd: String::new(),
+        console_tail: String::new(),
+        page_count_hint: None,
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_compile(state: St<'_>, path: String) -> CmdResult<bool> {
+    let key = crate::util::path_key(Path::new(&path));
+    if let Some((_, tx)) = state.compiles.lock().remove(&key) {
+        let _ = tx.send(true);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn clean_build(state: St<'_>, path: String) -> CmdResult<()> {
+    let r = root(&path)?;
+    let key = crate::util::path_key(&r);
+    if let Some((_, tx)) = state.compiles.lock().remove(&key) {
+        let _ = tx.send(true);
+    }
+    let lock = state.compile_lock(&r);
+    let _guard = lock.lock().await;
+    let bd = build::build_dir_for(&r);
+    let bd_norm = crate::util::normalize_for_compare(&bd);
+    state.synctex_cache.lock().retain(|k, _| {
+        let syn = k.split('|').next().unwrap_or("");
+        !crate::util::normalize_for_compare(Path::new(syn)).starts_with(&bd_norm)
+    });
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        if bd.exists() {
+            std::fs::remove_dir_all(bd)?;
+        }
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_pdf(file: String) -> CmdResult<tauri::ipc::Response> {
+    let p = PathBuf::from(&file);
+    if !is_build_output(&p) {
+        return Err(anyhow::anyhow!("access denied").into());
+    }
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(p)).await??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn read_build_file(path: String, name: String) -> CmdResult<tauri::ipc::Response> {
+    let r = root(&path)?;
+    let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let bd = build::build_dir_for(&r);
+        let p = resolve_in(&bd, &name)?;
+        Ok(std::fs::read(p)?)
+    })
+    .await??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Where a compiled PDF can be saved (e.g. "Download PDF").
+#[tauri::command]
+pub async fn copy_file_out(src: String, dest: String) -> CmdResult<()> {
+    let p = PathBuf::from(&src);
+    if !is_build_output(&p) {
+        return Err(anyhow::anyhow!("access denied").into());
+    }
+    tokio::task::spawn_blocking(move || std::fs::copy(p, dest)).await??;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ SyncTeX
+
+fn synctex_for(state: &AppState, synctex: &str, base: &Path) -> anyhow::Result<Arc<vt_texlog::SyncTex>> {
+    let p = PathBuf::from(synctex);
+    if !is_build_output(&p) {
+        anyhow::bail!("access denied");
+    }
+    let mtime = std::fs::metadata(&p)?.modified()?;
+    let key = format!("{}|{}", synctex, base.display());
+    if let Some((t, s)) = state.synctex_cache.lock().get(&key) {
+        if *t == mtime {
+            return Ok(s.clone());
+        }
+    }
+    let s = Arc::new(vt_texlog::SyncTex::load(&p, base)?);
+    let mut c = state.synctex_cache.lock();
+    if c.len() > 8 {
+        c.clear();
+    }
+    c.insert(key, (mtime, s.clone()));
+    Ok(s)
+}
+
+#[tauri::command]
+pub async fn synctex_forward(state: St<'_>, path: String, synctex: String, tex_cwd: String, file: String, line: u32) -> CmdResult<Vec<vt_texlog::PdfRect>> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    let abs = resolve_in(&r, &file)?;
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<vt_texlog::PdfRect>> {
+        let st = synctex_for(&s, &synctex, Path::new(&tex_cwd))?;
+        Ok(st.forward(&abs, line))
+    })
+    .await??)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InverseResult {
+    pub file: String,
+    pub line: u32,
+    pub column: Option<u32>,
+    pub in_project: bool,
+}
+
+#[tauri::command]
+pub async fn synctex_inverse(state: St<'_>, path: String, synctex: String, tex_cwd: String, page: u32, x: f64, y: f64) -> CmdResult<Option<InverseResult>> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Option<InverseResult>> {
+        let st = synctex_for(&s, &synctex, Path::new(&tex_cwd))?;
+        Ok(st.inverse(page, x, y).map(|loc| {
+            let in_project = crate::util::is_within_dir(&r, &loc.file, false);
+            let file = if in_project {
+                crate::util::rel_path(&r, &loc.file)
+            } else {
+                loc.file.to_string_lossy().to_string()
+            };
+            InverseResult { file, line: loc.line, column: loc.column, in_project }
+        }))
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ lint, word count, search
+
+#[tauri::command]
+pub async fn lint(state: St<'_>, text: String, options: vt_lint::LintOptions) -> CmdResult<Vec<vt_lint::LintDiagnostic>> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || s.linter().lint(&text, &options)).await?)
+}
+
+#[tauri::command]
+pub async fn warm_linter(state: St<'_>) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = s.linter();
+    })
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn word_count(path: String, main_file: String) -> CmdResult<vt_texlog::WordCount> {
+    let r = root(&path)?;
+    let main = resolve_in(&r, &main_file)?;
+    Ok(tokio::task::spawn_blocking(move || vt_texlog::count_project(&r, &main)).await??)
+}
+
+#[tauri::command]
+pub async fn search_project(path: String, query: String, regex: bool, case_sensitive: bool, whole_word: bool) -> CmdResult<Vec<search::SearchHit>> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || search::search(&r, &query, regex, case_sensitive, whole_word, 2000)).await??)
+}
+
+#[tauri::command]
+pub async fn replace_project(
+    state: St<'_>,
+    path: String,
+    query: String,
+    replacement: String,
+    regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> CmdResult<usize> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || {
+        let hist_lock = s.history_lock(&r);
+        let _h = hist_lock.lock();
+        search::replace_all_with_hooks(
+            &r,
+            &query,
+            &replacement,
+            regex,
+            case_sensitive,
+            whole_word,
+            |abs, rel, old_text, new_text| {
+                ensure_baseline_locked(&s, &r, rel, || Some(old_text.to_string()), new_text);
+                s.watcher.lock().note_own_write(abs);
+            },
+            |_abs, rel, new_text| {
+                let _ = history::snapshot(&r, rel, new_text, 120_000);
+            },
+        )
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ history
+
+#[tauri::command]
+pub async fn history_list(state: St<'_>, path: String, file: Option<String>) -> CmdResult<Vec<history::HistoryEntry>> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || {
+        let hist_lock = s.history_lock(&r);
+        let _h = hist_lock.lock();
+        let mut v = history::read_index(&r);
+        if let Some(f) = file {
+            v.retain(|e| e.file == f);
+        }
+        v.reverse();
+        v.truncate(2000);
+        v
+    })
+    .await?)
+}
+
+#[tauri::command]
+pub async fn history_get(path: String, hash: String) -> CmdResult<String> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || history::load(&r, &hash)).await??)
+}
+
+#[tauri::command]
+pub async fn history_diff(path: String, old_hash: Option<String>, new_hash: Option<String>, file: String) -> CmdResult<Vec<history::DiffLine>> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<history::DiffLine>> {
+        let old = match old_hash {
+            Some(h) => history::load(&r, &h)?,
+            None => String::new(),
+        };
+        let new = match new_hash {
+            Some(h) => history::load(&r, &h)?,
+            None => project::read_text(&r, &file).unwrap_or_default(),
+        };
+        Ok(history::diff(&old, &new))
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn history_label(state: St<'_>, path: String, label: String) -> CmdResult<usize> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || {
+        let hist_lock = s.history_lock(&r);
+        let _h = hist_lock.lock();
+        history::add_label(&r, &label)
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ Word (.docx)
+
+fn docx_choice(s: &AppState) -> (crate::docx::Converter, Option<PathBuf>) {
+    let choice = crate::docx::Converter::parse(&s.settings.str_at("/docx/converter").unwrap_or_default());
+    let pandoc = crate::docx::find_pandoc(&s.settings.str_at("/docx/pandocPath").unwrap_or_default());
+    (choice, pandoc)
+}
+
+fn docx_source(docx: &str) -> anyhow::Result<PathBuf> {
+    let p = PathBuf::from(docx);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !p.is_file() || !(ext == "docx" || ext == "docm") {
+        anyhow::bail!("Choose a Word document (.docx). Older .doc files must be saved as .docx in Word first.");
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn docx_tools(state: St<'_>) -> CmdResult<crate::docx::ToolsInfo> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || crate::docx::tools_info(&s.settings.str_at("/docx/pandocPath").unwrap_or_default())).await?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocxImportResult {
+    pub project: project::ProjectInfo,
+    pub report: crate::docx::ConvertReport,
+}
+
+/// Create a new project from a Word document.
+#[tauri::command]
+pub async fn docx_import(state: St<'_>, docx: String, location: Option<String>) -> CmdResult<DocxImportResult> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<DocxImportResult> {
+        let src = docx_source(&docx)?;
+        let parent = match location {
+            Some(loc) if !loc.trim().is_empty() => {
+                let p = PathBuf::from(loc.trim());
+                if !p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                    anyhow::bail!("Project location must be an absolute folder path without '..'.");
+                }
+                p
+            }
+            _ => s.settings.projects_root(),
+        };
+        std::fs::create_dir_all(&parent)?;
+        let name = src.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Imported document".into());
+        let dst = project::unique_dir(&parent, &name);
+        std::fs::create_dir_all(&dst)?;
+        let (choice, pandoc) = docx_choice(&s);
+        let (engine, report) = match crate::docx::import_docx(&src, &dst, choice, pandoc.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dst);
+                return Err(e);
+            }
+        };
+        let mut m = project::detect_meta(&dst);
+        m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name);
+        m.main_file = "main.tex".into();
+        m.engine = engine;
+        m.created = crate::util::now_ms();
+        project::write_meta(&dst, &m)?;
+        s.settings.push_recent(&dst)?;
+        Ok(DocxImportResult { project: project::project_info(&dst), report })
+    })
+    .await??)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocxImportIntoResult {
+    pub file: String,
+    pub report: crate::docx::ConvertReport,
+}
+
+/// Convert a Word document into a new `.tex` file (body only) inside an open project.
+#[tauri::command]
+pub async fn docx_import_into(state: St<'_>, path: String, docx: String) -> CmdResult<DocxImportIntoResult> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<DocxImportIntoResult> {
+        let src = docx_source(&docx)?;
+        let meta = project::read_meta(&r);
+        let (choice, pandoc) = docx_choice(&s);
+        let (file, report) = crate::docx::import_docx_into(&src, &r, &meta.main_file, choice, pandoc.as_deref())?;
+        s.watcher.lock().note_own_write(&r.join(&file));
+        Ok(DocxImportIntoResult { file, report })
+    })
+    .await??)
+}
+
+/// Export the project to a Word document at `out`.
+#[tauri::command]
+pub async fn docx_export(state: St<'_>, path: String, out: String) -> CmdResult<crate::docx::ConvertReport> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<crate::docx::ConvertReport> {
+        let out = PathBuf::from(&out);
+        if out.extension().map(|e| e.to_string_lossy().to_lowercase()) != Some("docx".into()) {
+            anyhow::bail!("The file name must end in .docx");
+        }
+        let meta = project::read_meta(&r);
+        let (choice, pandoc) = docx_choice(&s);
+        let distro = s.distro();
+        crate::docx::export_docx(&r, &meta.main_file, &build::build_dir_for(&r), &out, choice, pandoc.as_deref(), distro.as_ref())
+    })
+    .await??)
+}
+
+/// Pin the file's current on-disk content as a labelled history version (e.g. before a restore).
+#[tauri::command]
+pub async fn history_checkpoint(state: St<'_>, path: String, file: String, label: String) -> CmdResult<bool> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        resolve_in(&r, &file)?;
+        let content = project::read_text(&r, &file)?;
+        let hist_lock = s.history_lock(&r);
+        let _h = hist_lock.lock();
+        history::checkpoint(&r, &file, &content, &label)
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ git & cloud
+
+#[tauri::command]
+pub async fn git_status(path: String) -> CmdResult<git::GitStatus> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || git::status(&r)).await?)
+}
+
+#[tauri::command]
+pub async fn git_action(path: String, action: String, arg: Option<String>) -> CmdResult<String> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        match action.as_str() {
+            "init" => git::init(&r),
+            "commit" => git::commit_all(&r, arg.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("Update from VellTeX")),
+            "pull" => git::pull(&r),
+            "push" => git::push(&r),
+            "fetch" => git::run_git(&r, &["fetch", "--all"]),
+            "set-remote" => git::set_remote(&r, arg.as_deref().unwrap_or("")),
+            "resolve-ours" => git::resolve(&r, arg.as_deref().unwrap_or(""), "ours"),
+            "resolve-theirs" => git::resolve(&r, arg.as_deref().unwrap_or(""), "theirs"),
+            "mark-resolved" => git::run_git(&r, &["add", "--", arg.as_deref().unwrap_or("")]),
+            "set-identity" => {
+                let a = arg.unwrap_or_default();
+                let (name, email) = a.split_once('|').unwrap_or((&a, ""));
+                git::set_identity(&r, name, email)
+            }
+            "publish-github" => {
+                let a = arg.unwrap_or_default();
+                let (name, vis) = a.split_once('|').unwrap_or((&a, "private"));
+                git::publish_github(&r, name, vis != "public")
+            }
+            _ => anyhow::bail!("unknown git action {action}"),
+        }
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn git_log(path: String) -> CmdResult<Vec<git::Commit>> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || git::log(&r, 100)).await??)
+}
+
+#[tauri::command]
+pub async fn git_clone(state: St<'_>, url: String) -> CmdResult<project::ProjectInfo> {
+    let pr = state.settings.projects_root();
+    let dst = tokio::task::spawn_blocking(move || git::clone(&url, &pr)).await??;
+    if !project::meta_path(&dst).exists() {
+        let mut m = project::detect_meta(&dst);
+        m.created = crate::util::now_ms();
+        let _ = project::write_meta(&dst, &m);
+    }
+    state.settings.push_recent(&dst)?;
+    Ok(project::project_info(&dst))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStatus {
+    pub provider: Option<String>,
+    pub conflicts: Vec<String>,
+    pub other_editor: Option<cloud::EditLock>,
+}
+
+#[tauri::command]
+pub async fn cloud_status(path: String) -> CmdResult<CloudStatus> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || CloudStatus {
+        provider: project::project_info(&r).cloud,
+        conflicts: cloud::find_conflict_copies(&r),
+        other_editor: cloud::touch_lock(&r),
+    })
+    .await?)
+}
+
+#[tauri::command]
+pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, copy: bool) -> CmdResult<project::ProjectInfo> {
+    let r = root(&path)?;
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+        let parent = PathBuf::from(&dest_parent);
+        if crate::util::is_within_dir(&r, &parent, true) {
+            anyhow::bail!("cannot move or copy a project into itself");
+        }
+        std::fs::create_dir_all(&parent)?;
+        let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+        let dst = project::unique_dir(&parent, &name);
+        if !copy {
+            let mut w = s.watcher.lock();
+            if w.is_watching(&r) {
+                w.unwatch();
+                cloud::release_lock(&r);
+            }
+        }
+        project::copy_tree(&r, &dst, &[])?;
+        if !copy {
+            let _ = trash::delete(&r);
+            s.settings.remove_recent(&r)?;
+        }
+        s.settings.push_recent(&dst)?;
+        Ok(project::project_info(&dst))
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ packages
+
+#[tauri::command]
+pub async fn pkg_installed(state: St<'_>, refresh: Option<bool>) -> CmdResult<Vec<packages::PackageInfo>> {
+    if !refresh.unwrap_or(false) {
+        if let Some(c) = state.pkg_cache.lock().clone() {
+            return Ok(c);
+        }
+    }
+    let s = state.inner().clone();
+    let list = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<packages::PackageInfo>> {
+        let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
+        let list = packages::list_installed(&d)?;
+        *s.pkg_cache.lock() = Some(list.clone());
+        Ok(list)
+    })
+    .await??;
+    Ok(list)
+}
+
+#[tauri::command]
+pub async fn pkg_search(state: St<'_>, term: String) -> CmdResult<Vec<packages::PackageInfo>> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<packages::PackageInfo>> {
+        let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
+        let cache = s.pkg_cache.lock().clone();
+        packages::search(&d, &term, cache.as_deref())
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn pkg_provides(state: St<'_>, file: String) -> CmdResult<Vec<String>> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<String>> {
+        let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
+        packages::which_package_provides(&d, &file)
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn pkg_install(state: St<'_>, names: Vec<String>) -> CmdResult<String> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
+        let out = packages::install(&d, &names)?;
+        *s.pkg_cache.lock() = None;
+        Ok(out)
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn pkg_update_all(state: St<'_>) -> CmdResult<String> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
+        let out = packages::update_all(&d)?;
+        *s.pkg_cache.lock() = None;
+        Ok(out)
+    })
+    .await??)
+}
+
+#[tauri::command]
+pub async fn pkg_import(state: St<'_>, sources: Vec<String>, scope: String, project: Option<String>) -> CmdResult<packages::ImportResult> {
+    let s = state.inner().clone();
+    let proj = project.map(PathBuf::from);
+    let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+    Ok(tokio::task::spawn_blocking(move || {
+        let d = s.distro();
+        packages::import_local(d.as_ref(), &src, &scope, proj.as_deref())
+    })
+    .await??)
+}
+
+// ------------------------------------------------------------------ AI & citations
+
+#[tauri::command]
+pub async fn ai_set_key(provider: String, key: String) -> CmdResult<()> {
+    tokio::task::spawn_blocking(move || ai::set_key(&provider, &key)).await??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_has_key(provider: String) -> CmdResult<bool> {
+    Ok(tokio::task::spawn_blocking(move || ai::has_key(&provider)).await?)
+}
+
+#[tauri::command]
+pub async fn ai_chat(
+    app: tauri::AppHandle,
+    state: St<'_>,
+    request_id: String,
+    config: ai::AiConfig,
+    system: String,
+    messages: Vec<ai::ChatMessage>,
+) -> CmdResult<ai::AiDone> {
+    let (tx, rx) = watch::channel(false);
+    state.ai_cancels.lock().insert(request_id.clone(), tx);
+    let done = ai::chat(app, request_id.clone(), config, system, messages, rx).await;
+    state.ai_cancels.lock().remove(&request_id);
+    Ok(done)
+}
+
+#[tauri::command]
+pub async fn ai_cancel(state: St<'_>, request_id: String) -> CmdResult<()> {
+    if let Some(tx) = state.ai_cancels.lock().remove(&request_id) {
+        let _ = tx.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn papers_search(query: String) -> CmdResult<Vec<ai::Paper>> {
+    Ok(ai::search_papers(&query).await?)
+}
+
+#[tauri::command]
+pub async fn paper_bibtex(doi: Option<String>, arxiv: Option<String>) -> CmdResult<String> {
+    Ok(ai::bibtex_for(doi, arxiv).await?)
+}

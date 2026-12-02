@@ -1,0 +1,196 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{siunitx}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,allcolors=blue!60!black]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+% ------------------------------------------------------------ report info
+\newcommand{\reporttitle}{Verification of Ohm's Law for a Carbon Resistor}
+\newcommand{\reportauthor}{Your Name}
+\newcommand{\reportid}{Student ID 00000000}
+\newcommand{\reportcourse}{PHYS 101 -- Introductory Laboratory}
+\newcommand{\reportgroup}{Group 4, Bench 7}
+\newcommand{\reportdate}{\today}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\reportcourse}
+\fancyhead[R]{\small\reporttitle}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\setlength{\headheight}{14pt}
+
+\begin{document}
+
+% ------------------------------------------------------------ title page
+\begin{titlepage}
+  \centering
+  \vspace*{2cm}
+  {\Large\scshape Department of Physics\par}
+  \vspace{0.5cm}
+  {\large \reportcourse\par}
+  \vspace{2.5cm}
+  \rule{\linewidth}{0.8pt}\par\vspace{0.4cm}
+  {\huge\bfseries \reporttitle\par}
+  \vspace{0.3cm}\rule{\linewidth}{0.8pt}\par
+  \vspace{2.5cm}
+  \begin{tabular}{rl}
+    \textbf{Author:}       & \reportauthor \\
+    \textbf{ID:}           & \reportid \\
+    \textbf{Group:}        & \reportgroup \\
+    \textbf{Lab partner:}  & Partner Name \\
+    \textbf{Instructor:}   & Dr.\ Instructor Name \\
+    \textbf{Date:}         & \reportdate \\
+  \end{tabular}
+  \vfill
+  {\small Report submitted in partial fulfilment of the course requirements.\par}
+\end{titlepage}
+
+\begin{abstract}
+  The current--voltage characteristic of a nominal \SI{100}{\ohm} carbon resistor
+  was measured between \SI{0}{\volt} and \SI{10}{\volt}. A weighted linear fit gives
+  a resistance of $R = \SI{99.6 \pm 0.8}{\ohm}$, consistent with the nominal value
+  within its \SI{5}{\percent} tolerance, confirming the linear behaviour predicted
+  by Ohm's law over this range.
+\end{abstract}
+
+\tableofcontents
+
+% ------------------------------------------------------------ body
+\section{Objectives}
+\begin{itemize}[nosep]
+  \item Measure the current through a resistor as a function of applied voltage.
+  \item Determine the resistance and its uncertainty by linear regression.
+  \item Compare the measured value with the manufacturer's specification.
+\end{itemize}
+
+\section{Theory}
+\label{sec:theory}
+For an ohmic conductor the current $I$ is proportional to the voltage $V$,
+\begin{equation}
+  V = I R,
+  \label{eq:ohm}
+\end{equation}
+where $R$ is the resistance. The uncertainty of a derived quantity
+$f(x_1,\dots,x_n)$ is propagated as \citep{taylor1997error,bipm2008gum}
+\begin{equation}
+  \sigma_f^2 = \sum_{i=1}^{n} \left( \frac{\partial f}{\partial x_i} \right)^{2} \sigma_{x_i}^{2}.
+  \label{eq:propagation}
+\end{equation}
+
+\section{Apparatus and Method}
+\label{sec:method}
+The circuit (\cref{fig:circuit}) consists of a variable DC supply, the resistor
+under test, a digital ammeter in series and a digital voltmeter in parallel, following
+a standard bench procedure \citep{example2002ohm}.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[thick, >=stealth]
+    % source
+    \draw (0,0) -- (0,0.8);
+    \draw (-0.35,0.8) -- (0.35,0.8);
+    \draw (-0.2,1.0) -- (0.2,1.0);
+    \draw (0,1.0) -- (0,2) -- (1.5,2);
+    \node[left] at (-0.4,0.9) {$V_s$};
+    % ammeter
+    \draw (1.5,2) -- (1.8,2);
+    \draw (2.1,2) circle (0.3) node {A};
+    \draw (2.4,2) -- (3.5,2);
+    % resistor (zigzag)
+    \draw (3.5,2) -- (3.5,1.6) -- (3.3,1.5) -- (3.7,1.35) -- (3.3,1.2) -- (3.7,1.05)
+          -- (3.3,0.9) -- (3.5,0.8) -- (3.5,0);
+    \node[right] at (3.75,1.2) {$R$};
+    % voltmeter
+    \draw (3.5,1.9) -- (5,1.9) -- (5,1.3);
+    \draw (5,1.0) circle (0.3) node {V};
+    \draw (5,0.7) -- (5,0.1) -- (3.5,0.1);
+    % return
+    \draw (3.5,0) -- (0,0);
+  \end{tikzpicture}
+  \caption{Measurement circuit.}
+  \label{fig:circuit}
+\end{figure}
+
+The supply voltage was increased in steps of \SI{1}{\volt}; at each step the current
+was recorded after the reading had stabilised.
+
+\section{Results}
+\label{sec:results}
+Raw readings are listed in \cref{tab:data} and plotted in \cref{fig:iv}.
+
+\begin{table}[H]
+  \centering
+  \caption{Measured voltage and current (instrument uncertainties
+    $\sigma_V = \SI{0.01}{\volt}$, $\sigma_I = \SI{0.1}{\milli\ampere}$).}
+  \label{tab:data}
+  \begin{tabular}{S[table-format=2.2] S[table-format=3.1]}
+    \toprule
+    {$V$ (\si{\volt})} & {$I$ (\si{\milli\ampere})} \\
+    \midrule
+    0.00  & 0.0   \\
+    2.01  & 20.3  \\
+    4.00  & 40.1  \\
+    6.02  & 60.5  \\
+    7.99  & 80.2  \\
+    10.00 & 100.4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=0.7\linewidth, height=6cm,
+      xlabel={Voltage $V$ (\si{\volt})}, ylabel={Current $I$ (\si{\milli\ampere})},
+      grid=major, legend pos=north west,
+    ]
+      \addplot[only marks, mark=*, blue] coordinates {
+        (0,0) (2.01,20.3) (4.00,40.1) (6.02,60.5) (7.99,80.2) (10.00,100.4)};
+      \addlegendentry{Measured}
+      \addplot[red, domain=0:10] {10.04*x};
+      \addlegendentry{Linear fit}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Current--voltage characteristic with linear fit.}
+  \label{fig:iv}
+\end{figure}
+
+The slope of the fit is $\SI{10.04 \pm 0.08}{\milli\ampere\per\volt}$, giving
+$R = \SI{99.6 \pm 0.8}{\ohm}$ via \cref{eq:ohm,eq:propagation}.
+
+\section{Discussion}
+\label{sec:discussion}
+Discuss agreement with theory, sources of systematic error (contact resistance,
+heating of the resistor, meter loading) and possible improvements
+\citep{bevington2003data}.
+
+\section{Conclusion}
+Summarise the key quantitative result and whether the objectives were met.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\appendix
+\section{Sample Calculation}
+\label{app:calc}
+For the reading at \SI{6.02}{\volt}:
+$R = V/I = \SI{6.02}{\volt} / \SI{60.5}{\milli\ampere} = \SI{99.5}{\ohm}$.
+
+\end{document}

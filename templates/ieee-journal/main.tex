@@ -1,0 +1,123 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[caption=false,font=footnotesize]{subfig}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\hyphenation{op-tical net-works semi-conduc-tor}
+
+\begin{document}
+
+\title{A Descriptive Title for an IEEE Transactions Article}
+
+\author{First~Author,~\IEEEmembership{Member,~IEEE,}
+        Second~Author,~\IEEEmembership{Senior~Member,~IEEE,}
+        and~Third~Author,~\IEEEmembership{Fellow,~IEEE}%
+\thanks{Manuscript received Month DD, 2026; revised Month DD, 2026.}%
+\thanks{F.~Author and S.~Author are with the Department of Electrical Engineering,
+University of Somewhere, City, Country (e-mail: first.author@example.edu).}%
+\thanks{T.~Author is with Example Laboratories, City, Country.}}
+
+\markboth{IEEE Transactions on Example Engineering,~Vol.~XX, No.~X, Month~2026}%
+{Author \MakeLowercase{\textit{et al.}}: A Descriptive Title for an IEEE Transactions Article}
+
+\maketitle
+
+\begin{abstract}
+Summarise the problem, the proposed approach, the main quantitative results and
+their significance in a single paragraph of 150--250 words. Avoid abbreviations
+and references in the abstract.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Estimation, optimisation, signal processing, IEEEtran.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+\IEEEPARstart{T}{his} template shows the structure of an IEEE Transactions
+paper. Since the foundational work of Shannon \cite{shannon1948mathematical}, the
+estimation problem studied here has been addressed by classical
+\cite{kay1993fundamentals} and learning-based methods \cite{lecun2015deep,he2016deep}.
+The contributions of this paper are as follows:
+\begin{itemize}
+  \item a new formulation of the problem (Section~\ref{sec:model});
+  \item an efficient solution with convergence guarantees;
+  \item an extensive evaluation (Section~\ref{sec:results}).
+\end{itemize}
+
+\section{System Model}
+\label{sec:model}
+We observe $\mathbf{y} = \mathbf{H}\mathbf{x} + \mathbf{n}$ and solve the
+regularised least-squares problem
+\begin{equation}
+  \hat{\mathbf{x}} = \arg\min_{\mathbf{x}} \;
+  \tfrac{1}{2}\lVert \mathbf{y} - \mathbf{H}\mathbf{x} \rVert_2^2
+  + \lambda \lVert \mathbf{x} \rVert_1 .
+  \label{eq:lasso}
+\end{equation}
+Problem \eqref{eq:lasso} is convex and can be solved by proximal gradient
+iterations
+\begin{IEEEeqnarray}{rCl}
+  \mathbf{z}^{(k)} &=& \mathbf{x}^{(k)} - \mu \mathbf{H}^{\mathsf{T}}(\mathbf{H}\mathbf{x}^{(k)} - \mathbf{y}), \\
+  \mathbf{x}^{(k+1)} &=& \operatorname{soft}_{\mu\lambda}\bigl(\mathbf{z}^{(k)}\bigr).
+  \label{eq:ista}
+\end{IEEEeqnarray}
+
+\section{Simulation Results}
+\label{sec:results}
+Fig.~\ref{fig:results} shows two placeholder panels and Table~\ref{tab:results}
+summarises the error for different problem sizes.
+
+\begin{figure*}[!t]
+  \centering
+  \subfloat[Convergence]{\includegraphics[width=0.45\textwidth]{example-image-a}\label{fig:results-a}}
+  \hfil
+  \subfloat[Error vs.\ SNR]{\includegraphics[width=0.45\textwidth]{example-image-b}\label{fig:results-b}}
+  \caption{Simulation results (placeholder images). (a) Convergence of \eqref{eq:ista}. (b) Error versus SNR.}
+  \label{fig:results}
+\end{figure*}
+
+\begin{table}[!t]
+  \centering
+  \caption{Normalised Mean-Square Error (dB)}
+  \label{tab:results}
+  \begin{tabular}{lccc}
+    \toprule
+    Method            & $N=64$ & $N=128$ & $N=256$ \\
+    \midrule
+    Least squares     & $-12.1$ & $-11.4$ & $-10.9$ \\
+    ISTA              & $-18.6$ & $-18.0$ & $-17.2$ \\
+    Proposed          & $\mathbf{-21.3}$ & $\mathbf{-20.8}$ & $\mathbf{-20.1}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+Summarise the findings and discuss limitations and future work.
+
+\appendices
+\section{Proof of Convergence}
+Provide detailed proofs here.
+
+\section*{Acknowledgment}
+The authors would like to thank [names] for helpful discussions.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\begin{IEEEbiographynophoto}{First Author}
+received the B.Sc.\ and Ph.D.\ degrees from the University of Somewhere. Her research
+interests include statistical signal processing and optimisation.
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Second Author}
+is a Professor with the Department of Electrical Engineering, University of Somewhere.
+\end{IEEEbiographynophoto}
+
+\end{document}

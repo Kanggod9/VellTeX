@@ -1,0 +1,155 @@
+\documentclass[11pt]{amsart}
+
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage[colorlinks=true,allcolors=blue!60!black]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+% ---------------------------------------------------------------- theorems
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\numberwithin{equation}{section}
+
+% ---------------------------------------------------------------- macros
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Z}{\mathbb{Z}}
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\DeclareMathOperator{\lcm}{lcm}
+
+\begin{document}
+
+\title[Short Title]{A Descriptive Title for a Mathematics Article}
+
+\author{First Author}
+\address{Department of Mathematics, University of Somewhere, City, Country}
+\email{first.author@example.edu}
+
+\author{Second Author}
+\address{Institute of Placeholder Mathematics, Another City, Country}
+\email{second.author@example.org}
+\thanks{The first author was partially supported by grant X.}
+
+\subjclass[2020]{Primary 11A05; Secondary 11B39}
+\keywords{greatest common divisor, Fibonacci numbers, divisibility}
+\date{\today}
+
+\begin{abstract}
+We give a short self-contained proof that consecutive Fibonacci numbers are
+coprime and that $\gcd(F_m, F_n) = F_{\gcd(m,n)}$. The article illustrates the
+\texttt{amsart} class with theorem environments, cross-references, a figure and
+a bibliography.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+
+The Fibonacci numbers are defined by $F_0 = 0$, $F_1 = 1$ and
+\begin{equation}
+  F_{n+1} = F_n + F_{n-1}, \qquad n \ge 1.
+  \label{eq:fib}
+\end{equation}
+Their arithmetic properties are classical \cite{hardy2008introduction,knuth1997art};
+see also \cite{koshy2001fibonacci} for a comprehensive survey. Our main result is
+\cref{thm:main}.
+
+\section{Preliminaries}
+\label{sec:prelim}
+
+\begin{lemma}
+  \label{lem:coprime}
+  For all $n \ge 0$, $\gcd(F_n, F_{n+1}) = 1$.
+\end{lemma}
+
+\begin{proof}
+  By \eqref{eq:fib},
+  \[
+    \gcd(F_{n+1}, F_n) = \gcd(F_n, F_{n-1}),
+  \]
+  and iterating this identity gives $\gcd(F_1, F_0) = 1$.
+\end{proof}
+
+\begin{lemma}
+  \label{lem:addition}
+  For all $m \ge 1$ and $n \ge 0$, $F_{m+n} = F_m F_{n+1} + F_{m-1} F_n$.
+\end{lemma}
+
+\begin{proof}
+  Induction on $n$ using \eqref{eq:fib}.
+\end{proof}
+
+\section{Main Result}
+\label{sec:main}
+
+\begin{theorem}
+  \label{thm:main}
+  For all $m, n \ge 1$, $\gcd(F_m, F_n) = F_{\gcd(m,n)}$.
+\end{theorem}
+
+\begin{proof}
+  By \cref{lem:addition},
+  \[
+    \gcd(F_{m+n}, F_n) = \gcd(F_m F_{n+1}, F_n) = \gcd(F_m, F_n),
+  \]
+  where the last step uses \cref{lem:coprime}. Hence the map
+  $(m,n) \mapsto \gcd(F_m, F_n)$ is invariant under the steps of the
+  Euclidean algorithm, which ends at the pair $(\gcd(m,n), 0)$.
+\end{proof}
+
+\begin{corollary}
+  \label{cor:prime}
+  If $F_n$ is prime and $n > 4$, then $n$ is prime.
+\end{corollary}
+
+\begin{example}
+  \Cref{tab:fib} lists the first values; note $\gcd(F_6, F_9) = \gcd(8, 34) = 2 = F_3$.
+\end{example}
+
+\begin{table}[htbp]
+  \centering
+  \caption{The first Fibonacci numbers.}
+  \label{tab:fib}
+  \begin{tabular}{c*{10}{r}}
+    \toprule
+    $n$   & 1 & 2 & 3 & 4 & 5 & 6 & 7  & 8  & 9  & 10 \\
+    \midrule
+    $F_n$ & 1 & 1 & 2 & 3 & 5 & 8 & 13 & 21 & 34 & 55 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[scale=0.35]
+    \draw[thick] (0,0) rectangle (1,1);
+    \draw[thick] (1,0) rectangle (2,1);
+    \draw[thick] (0,1) rectangle (2,3);
+    \draw[thick] (2,0) rectangle (5,3);
+    \draw[thick] (0,3) rectangle (5,8);
+    \draw[thick] (5,0) rectangle (13,8);
+  \end{tikzpicture}
+  \caption{Squares with side lengths $F_1, \dots, F_6$ tile a $13 \times 8$ rectangle.}
+  \label{fig:tiling}
+\end{figure}
+
+\begin{remark}
+  The tiling in \cref{fig:tiling} illustrates the identity
+  $\sum_{k=1}^{n} F_k^2 = F_n F_{n+1}$.
+\end{remark}
+
+\bibliographystyle{amsplain}
+\bibliography{refs}
+
+\end{document}

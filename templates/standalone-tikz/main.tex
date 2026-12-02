@@ -1,0 +1,63 @@
+% A standalone figure: the PDF is cropped to the drawing, so it can be included
+% in another document with \includegraphics{main.pdf}.
+\documentclass[tikz,border=6pt]{standalone}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric}
+
+\definecolor{c1}{HTML}{1F77B4}
+\definecolor{c2}{HTML}{FF7F0E}
+\definecolor{c3}{HTML}{2CA02C}
+
+\begin{document}
+
+% ------------------------------------------------------------- figure 1: plot
+\begin{tikzpicture}
+  \begin{axis}[
+      width=10cm, height=6.5cm,
+      xlabel={$t$ (s)}, ylabel={Amplitude},
+      xmin=0, xmax=10, ymin=-1.2, ymax=1.2,
+      grid=major, grid style={black!10},
+      legend pos=north east, legend cell align=left,
+      legend style={draw=none, fill=white, fill opacity=0.85, text opacity=1, font=\small},
+      every axis plot/.append style={very thick},
+      samples=200, domain=0:10]
+    \addplot[c1] {exp(-0.25*x)*cos(deg(2*x))};
+    \addlegendentry{$e^{-t/4}\cos 2t$}
+    \addplot[c2, dashed] {exp(-0.25*x)};
+    \addlegendentry{Envelope $e^{-t/4}$}
+    \addplot[c2, dashed, forget plot] {-exp(-0.25*x)};
+    \addplot[c3, only marks, mark=*, mark size=1.8pt, samples at={0,1,...,10}]
+      {exp(-0.25*x)*cos(deg(2*x))};
+    \addlegendentry{Samples}
+  \end{axis}
+\end{tikzpicture}
+
+% ------------------------------------------------------------- figure 2: diagram
+% With the "tikz" class option, each tikzpicture becomes its own PDF page.
+\begin{tikzpicture}[
+    node distance=1.2cm and 1.6cm,
+    >={Stealth[length=3mm]},
+    block/.style={draw, thick, rounded corners=3pt, fill=c1!10, minimum width=2.6cm,
+                  minimum height=1.1cm, align=center},
+    decision/.style={draw, thick, diamond, aspect=2, fill=c2!15, align=center, inner sep=1pt},
+    term/.style={draw, thick, rounded corners=10pt, fill=c3!15, minimum width=2.2cm, minimum height=0.9cm}]
+  \node[term] (start) {Start};
+  \node[block, below=of start] (read) {Read input $x$};
+  \node[decision, below=of read] (check) {$x > 0$?};
+  \node[block, right=of check] (pos) {$y \leftarrow \sqrt{x}$};
+  \node[block, below=of check] (neg) {$y \leftarrow 0$};
+  \node[term, below=of neg] (stop) {Stop};
+  \draw[->, thick] (start) -- (read);
+  \draw[->, thick] (read) -- (check);
+  \draw[->, thick] (check) -- node[above] {yes} (pos);
+  \draw[->, thick] (check) -- node[right] {no} (neg);
+  \draw[->, thick] (neg) -- (stop);
+  \draw[->, thick] (pos) |- (stop);
+\end{tikzpicture}
+
+\end{document}

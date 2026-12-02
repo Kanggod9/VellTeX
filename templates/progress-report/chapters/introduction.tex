@@ -1,0 +1,57 @@
+\chapter{Introduction}
+\label{chap:introduction}
+
+\section{Background and Motivation}
+\label{sec:motivation}
+
+Low-cost sensors are now embedded in buildings, vehicles, wearables and
+industrial equipment. Turning their raw signals into useful decisions typically
+relies on supervised deep learning \parencite{lecun2015deep}, which in turn
+requires large labelled data sets. In many practical deployments, however,
+labels are scarce, the data distribution drifts over time and the available
+computing resources are limited.
+
+Self-supervised learning offers a way to exploit unlabelled data
+\parencite{chen2020simple}, but its robustness to the kinds of distribution
+shift encountered in sensing applications is not yet well understood. This
+research aims to close that gap.
+
+\section{Problem Statement}
+\label{sec:problem}
+
+Let $\mathcal{D}_s = \{(\bm{x}_i, y_i)\}_{i=1}^{n}$ denote a small labelled source
+data set and $\mathcal{U} = \{\bm{x}_j\}_{j=1}^{m}$, $m \gg n$, a large pool of
+unlabelled samples. The goal is to learn an encoder $f_{\theta}$ and a classifier
+$g_{\phi}$ that minimise the expected risk on a \emph{shifted} target
+distribution $P_t$:
+\begin{equation}
+  \min_{\theta,\phi} \; \mathbb{E}_{(\bm{x},y) \sim P_t}
+  \bigl[ \ell\bigl(g_{\phi}(f_{\theta}(\bm{x})), y\bigr) \bigr].
+  \label{eq:target-risk}
+\end{equation}
+
+\section{Research Objectives}
+\label{sec:objectives}
+
+\begin{enumerate}[label=\textbf{O\arabic*.}, leftmargin=*]
+  \item To characterise how common distribution shifts in sensing data affect
+        self-supervised representations.
+  \item To develop a training objective that explicitly improves robustness to
+        these shifts (\cref{chap:methodology}).
+  \item To validate the approach on at least two real-world sensing data sets and
+        an embedded hardware platform.
+\end{enumerate}
+
+\section{Expected Contributions}
+\label{sec:contributions}
+
+\begin{itemize}
+  \item A taxonomy and benchmark of distribution shifts in low-resource sensing.
+  \item A robust self-supervised objective with theoretical justification.
+  \item An open-source implementation and evaluation on embedded hardware.
+\end{itemize}
+
+\section{Report Organisation}
+\Cref{chap:literature} reviews related work, \cref{chap:methodology} describes the
+proposed methodology, \cref{chap:results} presents preliminary results and
+\cref{chap:plan} sets out the research plan and timeline.

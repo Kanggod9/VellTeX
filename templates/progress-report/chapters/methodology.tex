@@ -1,0 +1,89 @@
+\chapter{Research Methodology}
+\label{chap:methodology}
+
+\section{Overview}
+\label{sec:method-overview}
+
+The proposed framework, shown in \cref{fig:framework}, consists of a shared
+encoder trained with a self-supervised objective on unlabelled data, followed by
+a lightweight classifier fine-tuned on the few available labels.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.9cm and 1.1cm,
+      >={Stealth[length=2.5mm]},
+      block/.style={draw=primary, thick, rounded corners=3pt, fill=lightbg,
+                    minimum width=2.5cm, minimum height=1cm, align=center, font=\small\sffamily},
+      data/.style={draw=accent!80!black, thick, fill=accent!15, cylinder, shape border rotate=90,
+                   aspect=0.25, minimum width=1.8cm, minimum height=1.2cm, align=center, font=\small\sffamily}]
+    \node[data] (unl) {Unlabelled\\data $\mathcal{U}$};
+    \node[block, right=of unl] (aug) {Shift-aware\\augmentation};
+    \node[block, right=of aug] (enc) {Encoder\\$f_\theta$};
+    \node[block, right=of enc] (loss) {Robust\\SSL loss};
+    \node[data, below=of unl] (lab) {Labelled\\data $\mathcal{D}_s$};
+    \node[block, below=of enc] (clf) {Classifier\\$g_\phi$};
+    \node[block, right=of clf] (pred) {Prediction\\$\hat{y}$};
+    \draw[->, thick, primary] (unl) -- (aug);
+    \draw[->, thick, primary] (aug) -- (enc);
+    \draw[->, thick, primary] (enc) -- (loss);
+    \draw[->, thick, primary] (lab) -- node[above, font=\scriptsize\sffamily] {fine-tune} (lab -| clf.west);
+    \draw[->, thick, primary] (enc) -- (clf);
+    \draw[->, thick, primary] (clf) -- (pred);
+    \draw[->, dashed, accent!80!black] (loss.north) -- ++(0,0.5) -| node[pos=0.25, above, font=\scriptsize\sffamily] {update $\theta$} (enc.north);
+  \end{tikzpicture}
+  \caption{Proposed framework. Dashed arrows indicate gradient updates.}
+  \label{fig:framework}
+\end{figure}
+
+\section{Robust Self-Supervised Objective}
+\label{sec:objective}
+
+\begin{definition}[Shift family]
+  \label{def:shift}
+  A \emph{shift family} $\mathcal{T}$ is a set of transformations
+  $t : \mathcal{X} \to \mathcal{X}$ modelling plausible changes in sensor
+  placement, calibration and noise.
+\end{definition}
+
+Building on \cref{eq:infonce}, we propose to optimise the worst case over the
+shift family:
+\begin{equation}
+  \mathcal{L}_{\text{robust}}(\theta) =
+  \mathbb{E}_{\bm{x} \sim \mathcal{U}}
+  \Bigl[ \max_{t \in \mathcal{T}} \; \ell\bigl(f_\theta(\bm{x}), f_\theta(t(\bm{x}))\bigr) \Bigr]
+  + \lambda \lVert \theta \rVert_2^2 .
+  \label{eq:robust}
+\end{equation}
+
+\begin{hypothesis}
+  \label{hyp:main}
+  Representations trained with \cref{eq:robust} reduce the gap between source
+  and target risk in \cref{eq:target-risk} compared with standard contrastive
+  training.
+\end{hypothesis}
+
+\section{Data Sets and Evaluation Protocol}
+\label{sec:datasets}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Data sets planned for evaluation.}
+  \label{tab:datasets}
+  \begin{tabular}{llrrc}
+    \toprule
+    \textbf{Data set} & \textbf{Modality} & \textbf{Samples} & \textbf{Classes} & \textbf{Shift type} \\
+    \midrule
+    Data set A        & Accelerometer     & 48\,000          & 6                & Device placement \\
+    Data set B        & Acoustic          & 21\,500          & 10               & Background noise \\
+    Data set C (own)  & Vibration         & \textit{TBD}     & 4                & Sensor ageing    \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Performance will be measured with accuracy and macro-F1 under label budgets of
+1, 5 and 10\,\% (\cref{tab:datasets}), averaged over five random seeds.
+
+\section{Ethical Considerations}
+Describe data protection, informed consent for any human-subject data and the
+approval status from the institutional review board.

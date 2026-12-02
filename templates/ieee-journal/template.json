@@ -1,0 +1,10 @@
+{
+  "id": "ieee-journal",
+  "name": "IEEE Journal / Transactions Article",
+  "category": "Journal & Conference",
+  "description": "A two-column IEEE Transactions article using IEEEtran (journal mode) with running headers, drop-cap introduction, author biographies and IEEE references.",
+  "engine": "pdflatex",
+  "mainFile": "main.tex",
+  "bibTool": "bibtex",
+  "tags": ["ieee", "journal", "transactions", "two-column", "IEEEtran"]
+}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="VellTeX">
+  <defs>
+    <linearGradient id="vt-bg" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#3ddc84"/>
+      <stop offset="0.55" stop-color="#1fa868"/>
+      <stop offset="1" stop-color="#0d6e4f"/>
+    </linearGradient>
+    <linearGradient id="vt-ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e3f7ec"/>
+    </linearGradient>
+  </defs>
+  <!-- tile -->
+  <rect x="48" y="48" width="928" height="928" rx="212" fill="url(#vt-bg)"/>
+  <!-- faint ruled lines: a sheet of vellum -->
+  <g stroke="#ffffff" stroke-opacity="0.10" stroke-width="10" stroke-linecap="round">
+    <line x1="190" y1="868" x2="834" y2="868"/>
+    <line x1="190" y1="160" x2="834" y2="160"/>
+  </g>
+  <!-- calligraphic V (thick left stroke, thin right stroke) whose point is a pen nib -->
+  <path fill="url(#vt-ink)" d="
+    M 186 214 H 452 V 262 H 404
+    L 546 650
+    L 662 262 H 618 V 214 H 846 V 262 H 790
+    L 566 846 H 478
+    L 262 262 H 186 Z"/>
+  <!-- nib: breather hole and slit -->
+  <circle cx="523" cy="716" r="25" fill="#137a55"/>
+  <rect x="517" y="736" width="12" height="114" rx="6" fill="#137a55"/>
+</svg>

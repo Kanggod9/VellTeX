@@ -1,0 +1,23 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+texlive/
+tools/pandoc/
+bench/out/
+bench/results/*.tmp
+*.log
+.velltex-build/
+src-tauri/target-*/
+bench/corpus/
+!src-tauri/crates/texlog/tests/fixtures/**
+
+# Safety nets
+.env
+.env.*
+*.vt-tmp
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
