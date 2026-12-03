@@ -19,6 +19,11 @@
 * Only programs running as you on your computer can connect (local connection plus a secret token), and
   the switch in Settings turns it off completely.
 
+**Fixes**
+
+* Double-clicking the PDF now jumps to the right file also when the project folder is reached through a
+  symbolic link (on macOS such files were reported as "outside the project").
+
 ### Downloads
 
 | System | File |
