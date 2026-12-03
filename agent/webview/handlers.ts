@@ -20,6 +20,13 @@ export type Handler = (args: Args) => Promise<unknown>;
 
 const BINARY = /\.(pdf|png|jpe?g|gif|bmp|tiff?|eps|ps|svg|zip|gz|tgz|docx?|xlsx?|pptx?|ttf|otf|woff2?|dvi|xdv|fmt|synctex)$/i;
 
+// read_file returns at most this much per call, so one call cannot fill an agent's context; longer
+// reads come back in parts (truncated + nextStartLine). The per-line cap only catches generated or
+// minified lines: LaTeX paragraphs written on one line stay whole, so edit_file can still match them.
+const READ_MAX_LINES = 2000;
+const READ_MAX_CHARS = 100_000;
+const READ_MAX_LINE_CHARS = 20_000;
+
 // ------------------------------------------------------------------ helpers
 
 function project() {
@@ -391,14 +398,39 @@ export const handlers: Record<string, Handler> = {
     const lines = text.split("\n");
     const a = Math.max(1, Number(startLine) || 1);
     const b = Math.min(lines.length, Number(endLine) || lines.length);
-    let slice = lines.slice(a - 1, b);
-    if (lineNumbers) slice = slice.map((l, i) => `${a + i}\t${l}`);
+    const out: string[] = [];
+    let chars = 0;
+    let shortened = 0;
+    for (let n = a; n <= b && out.length < READ_MAX_LINES; n++) {
+      let l = lines[n - 1];
+      if (l.length > READ_MAX_LINE_CHARS) {
+        l = l.slice(0, READ_MAX_LINE_CHARS) + "…";
+        shortened++;
+      }
+      if (lineNumbers) l = `${n}\t${l}`;
+      // Always return at least one line, so a read never comes back empty.
+      if (out.length > 0 && chars + l.length + 1 > READ_MAX_CHARS) break;
+      out.push(l);
+      chars += l.length + 1;
+    }
+    const last = out.length ? a + out.length - 1 : b;
+    const truncated = last < b;
+    const notes: string[] = [];
+    if (truncated)
+      notes.push(
+        `Read limit reached (${READ_MAX_LINES} lines or ${READ_MAX_CHARS} characters per call): showing lines ${a}-${last} of ${lines.length}. ` +
+          `Continue with startLine ${last + 1}${b < lines.length ? ` and endLine ${b}` : ""}, or use search to find a section.`,
+      );
+    if (shortened) notes.push(`${shortened} line(s) longer than ${READ_MAX_LINE_CHARS} characters were cut (marked …).`);
     return {
       file: f,
       totalLines: lines.length,
-      ...(a !== 1 || b !== lines.length ? { startLine: a, endLine: b } : {}),
+      ...(a !== 1 || last !== lines.length ? { startLine: a, endLine: last } : {}),
+      ...(truncated ? { truncated: true, nextStartLine: last + 1 } : {}),
+      ...(shortened ? { shortenedLines: shortened } : {}),
+      ...(notes.length ? { note: notes.join(" ") } : {}),
       unsaved: isDirty(f) || undefined,
-      _text: slice.join("\n"),
+      _text: out.join("\n"),
     };
   },
 

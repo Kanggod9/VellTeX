@@ -113,6 +113,22 @@ try {
   check(!w2.isError && w2.json?.created, "write_file creates part.tex", w2.text);
   const r = await tool("read_file", { file: "main.tex", startLine: 4, endLine: 5, lineNumbers: true });
   check(r.text.includes("4\t\\section{Intro}") && r.json?.totalLines === 11, "read_file range with line numbers", r.text);
+  // Long reads come back in parts: at most 2000 lines or 100000 characters per call.
+  const long = Array.from({ length: 2500 }, (_, i) => `% line ${i + 1}`).join("\n") + "\n";
+  check(!(await tool("write_file", { file: "long.tex", content: long })).isError, "write_file long.tex (2500 lines)");
+  const p1 = await tool("read_file", { file: "long.tex" });
+  check(
+    p1.json?.truncated === true && p1.json?.endLine === 2000 && p1.json?.nextStartLine === 2001 && p1.raw.split("\n").length === 2000,
+    "read_file stops at 2000 lines and says where to continue",
+    p1.json,
+  );
+  const p2 = await tool("read_file", { file: "long.tex", startLine: p1.json?.nextStartLine });
+  check(!p2.json?.truncated && p2.raw.startsWith("% line 2001") && p2.raw.includes("% line 2500"), "read_file continues from nextStartLine", p2.json);
+  await tool("write_file", { file: "wide.tex", content: Array.from({ length: 300 }, () => "x".repeat(999)).join("\n") });
+  const p3 = await tool("read_file", { file: "wide.tex" });
+  check(p3.json?.truncated === true && p3.json?.endLine === 100 && p3.raw.length <= 100_000, "read_file stops at 100000 characters", p3.json);
+  const small = await tool("read_file", { file: "part.tex" });
+  check(small.json && small.json.truncated === undefined && small.json.note === undefined, "short reads carry no truncation fields", small.json);
   const amb = await tool("edit_file", { file: "main.tex", edits: [{ oldText: "e", newText: "E" }] });
   check(amb.isError && /occurs/.test(amb.text), "edit_file refuses ambiguous oldText", amb.text);
   const e = await tool("edit_file", { file: "main.tex", edits: [{ oldText: "with a equation", newText: "with an equation" }] });

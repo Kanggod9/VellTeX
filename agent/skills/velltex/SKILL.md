@@ -13,7 +13,8 @@ VellTeX is a local LaTeX editor. Its tools act in the window the user is looking
    text. "This", "here", "the selection" mean what it reports. If no project is open, use `list_projects` and
    `open_project` (or `create_project` with a template from `list_templates`).
 2. **Read before editing.** `read_file` (with `startLine`/`endLine` for long files; `lineNumbers: true` when you
-   will cite lines). It returns the editor's content, including unsaved edits.
+   will cite lines). It returns the editor's content, including unsaved edits. A read returns at most 2000 lines;
+   if the result says `truncated`, continue from `nextStartLine`.
 3. **Edit with `edit_file`.** Exact-text replacement; each `oldText` must be unique, so include a few words of
    context. Several edits in one call become one undo step. Use `write_file` only for new files or full rewrites.
    Paths are project-relative (`chapters/intro.tex`).
