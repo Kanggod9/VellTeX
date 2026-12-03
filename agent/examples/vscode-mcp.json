@@ -1,0 +1,10 @@
+{
+  "//": "VS Code / GitHub Copilot: .vscode/mcp.json in a workspace, or the user configuration (command \"MCP: Open User Configuration\").",
+  "servers": {
+    "velltex": {
+      "type": "stdio",
+      "command": "/Applications/VellTeX.app/Contents/MacOS/velltex",
+      "args": ["mcp", "--toolsets", "core,editor,pdf,check"]
+    }
+  }
+}

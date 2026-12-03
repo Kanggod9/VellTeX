@@ -3,6 +3,8 @@ import { useStore } from "./store";
 import Dashboard from "./components/Dashboard";
 import EditorLayout from "./components/EditorLayout";
 import Dialogs from "./components/Dialogs";
+import { startAgentBridge } from "../agent/webview/bridge";
+import { AgentActivity } from "../agent/webview/AgentUi";
 
 function useTheme() {
   const theme = useStore((s) => s.settings.theme);
@@ -39,11 +41,17 @@ export default function App() {
     };
   }, [init]);
 
+  // Tool calls from AI agents (agent/README.md), once settings are loaded.
+  useEffect(() => {
+    if (loaded) startAgentBridge().catch((e) => console.error("agent bridge", e));
+  }, [loaded]);
+
   if (!loaded) return <div className="pdf-empty"><span className="spinner" /></div>;
   return (
     <>
       {view === "dashboard" ? <Dashboard /> : <EditorLayout dark={dark} />}
       <Dialogs />
+      <AgentActivity />
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>

@@ -1,0 +1,9 @@
+{
+  "//": "Cursor (~/.cursor/mcp.json), Claude Desktop (claude_desktop_config.json), Gemini CLI (~/.gemini/settings.json), Windsurf, Cline and other hosts that use the mcpServers format. Replace the command with your VellTeX executable (Settings → AI agents shows it).",
+  "mcpServers": {
+    "velltex": {
+      "command": "C:\Users\you\AppData\Local\VellTeX\velltex.exe",
+      "args": ["mcp"]
+    }
+  }
+}

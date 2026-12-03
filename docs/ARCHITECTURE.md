@@ -22,6 +22,7 @@ VellTeX is a local, Overleaf-compatible LaTeX editor.
 /src-tauri/crates/lint     crate `vt-lint`    (instant structure/spelling/grammar lint)
 /src-tauri/crates/docx     crate `vt-docx`    (built-in Word .docx <-> LaTeX converter)
 /templates/<id>/       built-in project templates (template.json + files)
+/agent                 AI-agent interface: tool catalogue, crate `vt-agent` (MCP server, CLI, in-app API), webview handlers (see agent/README.md)
 /bench                 benchmark corpus, scripts, results
 /docs                  documentation
 /texlive               optional portable TeX Live for development (git-ignored)

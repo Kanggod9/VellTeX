@@ -1,0 +1,18 @@
+[package]
+name = "vt-agent"
+version = "0.1.2"
+edition = "2021"
+description = "VellTeX agent interface: local control API inside the app, MCP server (stdio) and CLI"
+license = "MIT"
+# The crate lives in /agent but builds in the app's Cargo workspace (src-tauri).
+workspace = "../../src-tauri"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+parking_lot = "0.12"
+once_cell = "1"
+dirs = "6"
+getrandom = "0.3"
+

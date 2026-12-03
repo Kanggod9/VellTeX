@@ -44,6 +44,8 @@ export interface Settings {
   docx: { converter: "auto" | "pandoc" | "builtin"; pandocPath: string };
   /** `texliveDir` / `pandocDir`: install folders chosen in the setup dialog ("" = the default). */
   setup: { prompted: boolean; texliveDir: string; pandocDir: string };
+  /** Local control API for AI agents (agent/README.md). */
+  agent: { enabled: boolean };
 }
 
 export const defaultSettings: Settings = {
@@ -88,6 +90,7 @@ export const defaultSettings: Settings = {
   tex: { binDir: "" },
   docx: { converter: "auto", pandocPath: "" },
   setup: { prompted: false, texliveDir: "", pandocDir: "" },
+  agent: { enabled: true },
 };
 
 /** Spell-check languages: `en` accepts US and UK spellings alike. */

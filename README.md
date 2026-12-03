@@ -60,6 +60,10 @@ Your own computer compiles, so there are no compile-time limits, and your docume
 * **AI assistant** (optional): Anthropic Claude, Google Gemini, or a local model through Ollama. It can
   explain an error and **apply the fix**, or improve grammar and tone, shorten text, or turn text into a
   table or equation. API keys are stored in your system's keychain.
+* **Control by AI agents** (optional, local): Claude Code, Codex, Cursor, Gemini CLI, VS Code Copilot and other
+  MCP clients can open projects, edit (as undoable changes), compile, read errors and look at the PDF in your
+  VellTeX window; agents without MCP use the `velltex agent` CLI or a local HTTP API. Set it up in
+  **Settings → AI agents** — see [agent/README.md](agent/README.md).
 
 ## Download
 

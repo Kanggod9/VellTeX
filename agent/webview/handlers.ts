@@ -1,0 +1,864 @@
+// Implementations of the agent tools (agent/protocol/tools.json) inside the VellTeX window.
+//
+// Everything goes through the same paths as the user's own actions: edits to open files are
+// CodeMirror transactions (undoable, autosaved, kept in local history), compiles run through the
+// store's runCompile (the PDF and log views update), navigation moves the real editor and PDF view.
+import { EditorSelection, type ChangeSpec } from "@codemirror/state";
+import * as pdfjs from "pdfjs-dist";
+import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { api, type CompileResult, type FileNode, type LogEntry, type LogLevel } from "../../src/api";
+import { useStore } from "../../src/store";
+import { docs, currentText, isDirty, flushDoc } from "../../src/docs";
+import { getActiveView, getActiveViewFile, viewForFile } from "../../src/editor/commands";
+import { effectiveDialect } from "../../src/settings";
+
+pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+type Args = Record<string, any>;
+export type Handler = (args: Args) => Promise<unknown>;
+
+const BINARY = /\.(pdf|png|jpe?g|gif|bmp|tiff?|eps|ps|svg|zip|gz|tgz|docx?|xlsx?|pptx?|ttf|otf|woff2?|dvi|xdv|fmt|synctex)$/i;
+
+// ------------------------------------------------------------------ helpers
+
+function project() {
+  const p = useStore.getState().project;
+  if (!p) throw new Error("No project is open. Call list_projects and open_project (or create_project) first.");
+  return p;
+}
+
+/** Normalize a project-relative path given by an agent. */
+function rel(file: unknown, what = "file"): string {
+  if (typeof file !== "string" || !file.trim()) throw new Error(`${what} is required (a project-relative path such as main.tex)`);
+  let f = file.trim().replace(/\\/g, "/");
+  const root = useStore.getState().project?.path.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (root && f.toLowerCase().startsWith(root.toLowerCase() + "/")) f = f.slice(root.length + 1); // absolute path inside the project
+  f = f.replace(/^(\.\/)+/, "");
+  if (/^([a-zA-Z]:|\/)/.test(f)) throw new Error(`${file} is outside the open project; use a project-relative path`);
+  if (f.split("/").includes("..")) throw new Error(`${file}: '..' is not allowed`);
+  return f;
+}
+
+function isAbsolute(p: unknown): boolean {
+  return typeof p === "string" && /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p);
+}
+
+function absPath(p: unknown, what: string): string {
+  if (!isAbsolute(p)) throw new Error(`${what} must be an absolute path`);
+  return p as string;
+}
+
+async function textOf(file: string): Promise<string> {
+  const open = currentText(file);
+  if (open !== null) return open;
+  return api.readText(project().path, file);
+}
+
+async function exists(file: string): Promise<boolean> {
+  if (docs.has(file)) return true;
+  try {
+    await api.readText(project().path, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function flatten(n: FileNode | null, out: FileNode[] = []): FileNode[] {
+  if (!n) return out;
+  for (const c of n.children ?? []) {
+    if (c.isDir) flatten(c, out);
+    else out.push(c);
+  }
+  return out;
+}
+
+/** 1-based line number of a UTF-16 offset. */
+function lineAt(text: string, pos: number): number {
+  let n = 1;
+  for (let i = text.indexOf("\n"); i !== -1 && i < pos; i = text.indexOf("\n", i + 1)) n++;
+  return n;
+}
+
+function lineCol(text: string, pos: number): { line: number; column: number } {
+  const line = lineAt(text, pos);
+  const start = text.lastIndexOf("\n", pos - 1) + 1;
+  return { line, column: pos - start + 1 };
+}
+
+/** Smallest single change turning `a` into `b` (keeps the cursor and scroll position stable). */
+function minimalChange(a: string, b: string): { from: number; to: number; insert: string } {
+  let p = 0;
+  const max = Math.min(a.length, b.length);
+  while (p < max && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  let s = 0;
+  while (s < max - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
+  return { from: p, to: a.length - s, insert: b.slice(p, b.length - s) };
+}
+
+function applyChangesToString(text: string, changes: { from: number; to: number; insert: string }[]): string {
+  const sorted = [...changes].sort((x, y) => y.from - x.from);
+  let t = text;
+  for (const c of sorted) t = t.slice(0, c.from) + c.insert + t.slice(c.to);
+  return t;
+}
+
+/**
+ * Apply changes (positions in the current text) to a file: into the editor when it is open (one
+ * undoable transaction), else on disk. Saves immediately so compiles and other tools see it.
+ */
+async function applyChanges(file: string, changes: { from: number; to: number; insert: string }[], before: string): Promise<string> {
+  const p = project();
+  const after = applyChangesToString(before, changes);
+  const d = docs.get(file);
+  if (d) {
+    const view = getActiveView();
+    const spec: ChangeSpec[] = changes.map((c) => ({ from: c.from, to: c.to, insert: c.insert }));
+    if (view && getActiveViewFile() === file) {
+      view.dispatch({ changes: spec, userEvent: "input.agent", scrollIntoView: false });
+    } else if (d.state) {
+      d.state = d.state.update({ changes: spec, userEvent: "input.agent" }).state;
+    } else {
+      d.text = after;
+    }
+    await flushDoc(p.path, file);
+    useStore.getState().markDirty();
+  } else {
+    const isNew = !(await exists(file));
+    await api.writeText(p.path, file, after);
+    if (isNew) await useStore.getState().refreshTree();
+  }
+  useStore.getState().scheduleAutoCompile();
+  return after;
+}
+
+async function until(cond: () => boolean, timeoutMs: number) {
+  const end = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+function hintText(e: LogEntry): string | undefined {
+  if (!e.hint) return undefined;
+  const fix = e.hint.suggestions[0] ?? e.hint.explanation;
+  return `${e.hint.title}: ${fix}`;
+}
+
+const LEVEL_ORDER: Record<string, number> = { error: 0, warning: 1, typesetting: 2, info: 3 };
+
+function compileSummary(r: CompileResult, maxEntries = 30, stale = false) {
+  const entries = [...r.entries].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]).slice(0, maxEntries);
+  const missing = r.entries.filter((e) => e.missingFile).map((e) => e.missingFile);
+  return {
+    status: r.status,
+    engine: r.engine,
+    mainFile: r.mainFile,
+    durationMs: r.durationMs,
+    passes: r.passes.map((x) => `${x.label} ${x.ms}ms`).join(", "),
+    errors: r.errors,
+    warnings: r.warnings,
+    badBoxes: r.typesetting,
+    pdf: r.pdf,
+    pages: r.pageCountHint,
+    ...(stale ? { note: "The PDF shown is from an earlier successful compile." } : {}),
+    ...(missing.length ? { missingFiles: [...new Set(missing)], fix: "Find the package with find_package and install it with install_packages." } : {}),
+    entries: entries.map((e) => ({
+      level: e.level,
+      file: e.file,
+      line: e.line,
+      message: e.message,
+      hint: hintText(e),
+    })),
+    ...(r.entries.length > entries.length ? { more: `${r.entries.length - entries.length} more entries: use get_diagnostics.` } : {}),
+  };
+}
+
+// PDF document cache (one per compiled PDF version).
+let pdfCache: { version: number; doc: PDFDocumentProxy; task: { destroy(): Promise<void> } } | null = null;
+async function pdfDoc(): Promise<PDFDocumentProxy> {
+  const c = useStore.getState().compile;
+  if (!c.pdfData) throw new Error("There is no PDF yet. Call compile first.");
+  if (pdfCache?.version === c.pdfVersion) return pdfCache.doc;
+  const task = pdfjs.getDocument({ data: new Uint8Array(c.pdfData.slice(0)) });
+  const doc = await task.promise;
+  pdfCache?.task.destroy().catch(() => {});
+  pdfCache = { version: c.pdfVersion, doc, task };
+  return doc;
+}
+
+function lastResult(): CompileResult {
+  const r = useStore.getState().compile.result;
+  if (!r) throw new Error("Nothing has been compiled yet. Call compile first.");
+  return r;
+}
+
+function lintOptions() {
+  const s = useStore.getState().settings.lint;
+  const meta = useStore.getState().project?.meta;
+  return {
+    structure: s.structure,
+    spelling: s.spelling,
+    grammar: s.grammar,
+    dialect: effectiveDialect(meta, s.dialect),
+    userWords: [...s.userWords, ...(meta?.dictionary ?? [])],
+    disabledRules: s.disabledRules,
+  };
+}
+
+function iso(ms: number | null | undefined) {
+  return ms ? new Date(ms).toISOString() : null;
+}
+
+// ------------------------------------------------------------------ tools
+
+export const handlers: Record<string, Handler> = {
+  async get_state() {
+    const s = useStore.getState();
+    const view = getActiveView();
+    const vf = getActiveViewFile();
+    let cursor: unknown = null;
+    if (view && vf) {
+      const st = view.state;
+      const sel = st.selection.main;
+      const head = st.doc.lineAt(sel.head);
+      const text = st.sliceDoc(sel.from, sel.to);
+      cursor = {
+        file: vf,
+        line: head.number,
+        column: sel.head - head.from + 1,
+        selection: sel.empty
+          ? null
+          : {
+              fromLine: st.doc.lineAt(sel.from).number,
+              toLine: st.doc.lineAt(sel.to).number,
+              text: text.length > 8000 ? text.slice(0, 8000) + "\n[…truncated]" : text,
+            },
+      };
+    }
+    const c = s.compile;
+    return {
+      app: { version: s.env?.appVersion ?? null, os: (s.env as any)?.os ?? null },
+      tex: s.env ? (s.env.tex ? { name: s.env.tex.name, version: s.env.tex.versionLine } : null) : "checking",
+      view: s.view,
+      project: s.project
+        ? {
+            name: s.project.meta.name,
+            path: s.project.path,
+            mainFile: s.project.meta.mainFile,
+            engine: s.project.meta.engine,
+            bibTool: s.project.meta.bibTool || "auto",
+            git: s.project.isGit,
+            cloud: s.project.cloud,
+          }
+        : null,
+      openFiles: s.openFiles,
+      activeFile: s.activeFile,
+      cursor,
+      unsavedFiles: [...docs.keys()].filter(isDirty),
+      compile: s.project
+        ? {
+            running: c.running,
+            stage: c.stage || null,
+            lastStatus: c.result?.status ?? null,
+            errors: c.result?.errors ?? null,
+            warnings: c.result?.warnings ?? null,
+            pdf: c.pdfPath,
+            autoCompile: s.settings.compile.autoCompile,
+          }
+        : null,
+      ui: { sidePanel: s.sidePanel, rightView: s.rightView, layout: s.settings.layout.mode, dialogOpen: s.dialog?.kind ?? null },
+    };
+  },
+
+  async list_projects({ query }) {
+    const all = await api.listProjects();
+    const q = typeof query === "string" ? query.toLowerCase() : "";
+    return all
+      .filter((p) => !q || p.meta.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
+      .map((p) => ({
+        name: p.meta.name,
+        path: p.path,
+        mainFile: p.meta.mainFile,
+        engine: p.meta.engine,
+        lastOpened: iso(p.meta.lastOpened),
+        exists: p.exists,
+        archived: p.meta.archived || undefined,
+      }));
+  },
+
+  async open_project({ path }) {
+    if (typeof path !== "string" || !path.trim()) throw new Error("path is required");
+    let target = path.trim();
+    if (!isAbsolute(target)) {
+      const all = await api.listProjects();
+      const lc = target.toLowerCase();
+      const hit = all.find((p) => p.meta.name.toLowerCase() === lc) ?? all.find((p) => p.meta.name.toLowerCase().includes(lc));
+      if (!hit) throw new Error(`No project named ${JSON.stringify(target)}. Give the absolute folder path, or see list_projects.`);
+      target = hit.path;
+    }
+    // openProject reports failures as a toast; detect them by checking what is open afterwards.
+    const errs: string[] = [];
+    const unsub = useStore.subscribe((s, prev) => {
+      for (const t of s.toasts) if (t.kind === "error" && !prev.toasts.includes(t)) errs.push(t.text);
+    });
+    try {
+      await useStore.getState().openProject(target);
+    } finally {
+      unsub();
+    }
+    const p = useStore.getState().project;
+    const same = p && p.path.replace(/[\\/]+$/, "").toLowerCase() === target.replace(/[\\/]+$/, "").toLowerCase();
+    if (!same) throw new Error(errs[0] ?? `Could not open ${target}`);
+    const files = flatten(useStore.getState().tree).map((f) => f.path);
+    return {
+      opened: p!.meta.name,
+      path: p!.path,
+      mainFile: p!.meta.mainFile,
+      engine: p!.meta.engine,
+      files: files.length > 200 ? [...files.slice(0, 200), `… ${files.length - 200} more (list_files)`] : files,
+      note: "A compile has started; call compile to wait for its result.",
+    };
+  },
+
+  async create_project({ name, template, location }) {
+    if (typeof name !== "string" || !name.trim()) throw new Error("name is required");
+    if (location !== undefined) absPath(location, "location");
+    const info = await api.createProject(name.trim(), template || undefined, location || undefined);
+    return handlers.open_project({ path: info.path });
+  },
+
+  async list_templates() {
+    const t = await api.listTemplates();
+    return t.map((x) => ({ id: x.id, name: x.name, category: x.category, engine: x.engine, description: x.description, user: x.user || undefined }));
+  },
+
+  async close_project() {
+    if (!useStore.getState().project) return { closed: false, note: "No project was open." };
+    await useStore.getState().closeProject();
+    return { closed: true };
+  },
+
+  async project_settings(a) {
+    const p = project();
+    const patch: Record<string, unknown> = {};
+    if (a.mainFile !== undefined) {
+      const f = rel(a.mainFile, "mainFile");
+      if (!(await exists(f))) throw new Error(`${f} does not exist`);
+      patch.mainFile = f;
+    }
+    if (a.engine !== undefined) patch.engine = a.engine;
+    if (a.bibTool !== undefined) patch.bibTool = a.bibTool === "auto" ? "" : a.bibTool;
+    if (a.shellEscape !== undefined) patch.shellEscape = !!a.shellEscape;
+    if (a.spellLanguage !== undefined) {
+      patch.spellLanguage = a.spellLanguage;
+      patch.spellLanguageChosen = true;
+    }
+    if (Array.isArray(a.addWords) && a.addWords.length) {
+      patch.dictionary = [...new Set([...(p.meta.dictionary ?? []), ...a.addWords.map(String)])];
+    }
+    if (Object.keys(patch).length) await useStore.getState().updateMeta(patch as any);
+    const m = useStore.getState().project!.meta;
+    return {
+      name: m.name,
+      mainFile: m.mainFile,
+      engine: m.engine,
+      bibTool: m.bibTool || "auto",
+      shellEscape: m.shellEscape,
+      spellLanguage: m.spellLanguageChosen ? m.spellLanguage : `${useStore.getState().settings.lint.dialect} (app setting)`,
+      dictionary: m.dictionary,
+      changed: Object.keys(patch),
+    };
+  },
+
+  async list_files({ pattern }) {
+    const p = project();
+    const tree = await api.fileTree(p.path);
+    let files = flatten(tree);
+    if (typeof pattern === "string" && pattern) {
+      const q = pattern.toLowerCase().replace(/\\/g, "/");
+      files = files.filter((f) => (q.startsWith(".") ? f.path.toLowerCase().endsWith(q) : f.path.toLowerCase().includes(q)));
+    }
+    return { root: p.path, count: files.length, files: files.map((f) => ({ path: f.path, size: f.size, unsaved: isDirty(f.path) || undefined })) };
+  },
+
+  async read_file({ file, startLine, endLine, lineNumbers }) {
+    const f = rel(file);
+    if (BINARY.test(f)) throw new Error(`${f} is a binary file. Use pdf_page_image / pdf_text for the PDF.`);
+    const text = await textOf(f);
+    const lines = text.split("\n");
+    const a = Math.max(1, Number(startLine) || 1);
+    const b = Math.min(lines.length, Number(endLine) || lines.length);
+    let slice = lines.slice(a - 1, b);
+    if (lineNumbers) slice = slice.map((l, i) => `${a + i}\t${l}`);
+    return {
+      file: f,
+      totalLines: lines.length,
+      ...(a !== 1 || b !== lines.length ? { startLine: a, endLine: b } : {}),
+      unsaved: isDirty(f) || undefined,
+      _text: slice.join("\n"),
+    };
+  },
+
+  async write_file({ file, content, open }) {
+    const f = rel(file);
+    if (typeof content !== "string") throw new Error("content must be a string");
+    if (BINARY.test(f)) throw new Error(`${f}: only text files can be written`);
+    const existed = await exists(f);
+    const before = existed ? await textOf(f) : "";
+    if (existed && before === content) return { file: f, changed: false };
+    const ch = minimalChange(before, content);
+    await applyChanges(f, [ch], before);
+    if (open) await useStore.getState().openFile(f, lineAt(content, ch.from));
+    return { file: f, created: !existed, lines: content.split("\n").length, changedLines: existed ? [lineAt(content, ch.from), lineAt(content, ch.from + ch.insert.length)] : undefined };
+  },
+
+  async edit_file({ file, edits, open }) {
+    const f = rel(file);
+    if (!Array.isArray(edits) || !edits.length) throw new Error("edits must be a non-empty array of {oldText, newText}");
+    const before = await textOf(f);
+    const changes: { from: number; to: number; insert: string }[] = [];
+    edits.forEach((e: any, i: number) => {
+      const old = e?.oldText;
+      const neu = e?.newText;
+      if (typeof old !== "string" || !old) throw new Error(`edits[${i}].oldText must be a non-empty string`);
+      if (typeof neu !== "string") throw new Error(`edits[${i}].newText must be a string`);
+      const hits: number[] = [];
+      for (let k = before.indexOf(old); k !== -1; k = before.indexOf(old, k + old.length)) hits.push(k);
+      if (!hits.length) {
+        const loose = before.replace(/\r\n/g, "\n").indexOf(old.replace(/\r\n/g, "\n"));
+        throw new Error(`edits[${i}]: oldText not found in ${f}${loose !== -1 ? " (line endings differ)" : ""}. Read the file again; it may have changed.`);
+      }
+      if (hits.length > 1 && !e.replaceAll) {
+        throw new Error(`edits[${i}]: oldText occurs ${hits.length} times in ${f} (lines ${hits.slice(0, 5).map((h) => lineAt(before, h)).join(", ")}). Add surrounding text to make it unique, or set replaceAll.`);
+      }
+      for (const h of hits) changes.push({ from: h, to: h + old.length, insert: neu });
+    });
+    changes.sort((x, y) => x.from - y.from);
+    for (let i = 1; i < changes.length; i++) {
+      if (changes[i].from < changes[i - 1].to) throw new Error("Two edits overlap; combine them into one edit.");
+    }
+    const after = await applyChanges(f, changes, before);
+    // Changed line ranges in the new text.
+    let shift = 0;
+    const ranges = changes.map((c) => {
+      const start = c.from + shift;
+      shift += c.insert.length - (c.to - c.from);
+      return [lineAt(after, start), lineAt(after, start + c.insert.length)];
+    });
+    if (open) {
+      await useStore.getState().openFile(f, ranges[0][0]);
+    }
+    return { file: f, replacements: changes.length, changedLines: ranges, totalLines: after.split("\n").length };
+  },
+
+  async rename_file({ from, to }) {
+    const p = project();
+    const a = rel(from, "from");
+    const b = rel(to, "to");
+    const st = useStore.getState();
+    // Save open documents first so no later autosave recreates the old path.
+    await st.saveAll();
+    const affected = st.openFiles.filter((f) => f === a || f.startsWith(a + "/"));
+    for (const f of affected) st.closeFile(f);
+    await api.renamePath(p.path, a, b);
+    await st.refreshTree();
+    for (const f of affected) await st.openFile(b + f.slice(a.length));
+    if (p.meta.mainFile === a) await st.updateMeta({ mainFile: b });
+    return { renamed: a, to: b, mainFileUpdated: p.meta.mainFile === a || undefined };
+  },
+
+  async delete_file({ file }) {
+    const p = project();
+    const f = rel(file);
+    if (f === p.meta.mainFile) throw new Error(`${f} is the project's main file; change mainFile with project_settings first.`);
+    const st = useStore.getState();
+    await st.saveAll();
+    for (const o of st.openFiles.filter((x) => x === f || x.startsWith(f + "/"))) st.closeFile(o);
+    await api.deletePath(p.path, f);
+    await st.refreshTree();
+    return { deleted: f, recoverable: "from the system trash" };
+  },
+
+  async search({ query, regex, caseSensitive, wholeWord, limit }) {
+    const p = project();
+    if (typeof query !== "string" || !query) throw new Error("query is required");
+    await useStore.getState().saveAll();
+    const hits = await api.searchProject(p.path, query, !!regex, !!caseSensitive, !!wholeWord);
+    const n = Math.max(1, Number(limit) || 200);
+    return { total: hits.length, hits: hits.slice(0, n).map((h) => ({ file: h.file, line: h.line, text: h.text.length > 300 ? h.text.slice(0, 300) + "…" : h.text })) };
+  },
+
+  async compile({ wait, clean, draft, maxEntries }) {
+    project();
+    const st = useStore.getState();
+    const started = Date.now();
+    const run = st.runCompile({ ...(clean ? { clean: true } : {}), ...(draft ? { draft: true } : {}) });
+    if (wait === false) return { started: true, note: "Call get_state or compile again to see the result." };
+    await run;
+    await until(() => !useStore.getState().compile.running, 900_000);
+    const c = useStore.getState().compile;
+    if (!c.result || c.lastStart < started - 50) throw new Error("The compile did not produce a result (cancelled or replaced). Try again.");
+    const stale = (c.result.status === "failure" || c.result.status === "timeout") && !!c.pdfData;
+    return compileSummary(c.result, maxEntries ?? 30, stale);
+  },
+
+  async stop_compile() {
+    project();
+    const running = useStore.getState().compile.running;
+    await useStore.getState().stopCompile();
+    return { stopped: running };
+  },
+
+  async get_diagnostics({ levels, file, limit }) {
+    const r = lastResult();
+    const want: LogLevel[] = Array.isArray(levels) && levels.length ? levels : ["error", "warning"];
+    const f = file ? rel(file).toLowerCase() : null;
+    const list = r.entries
+      .filter((e) => want.includes(e.level) && (!f || e.file?.toLowerCase() === f))
+      .sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]);
+    const n = Math.max(1, Number(limit) || 100);
+    return {
+      status: r.status,
+      total: list.length,
+      entries: list.slice(0, n).map((e) => ({
+        level: e.level,
+        file: e.file,
+        line: e.line,
+        message: e.message,
+        source: e.source,
+        package: e.package ?? undefined,
+        missingFile: e.missingFile ?? undefined,
+        context: e.content.length > 1500 ? e.content.slice(0, 1500) + "…" : e.content,
+        explanation: e.hint ? { title: e.hint.title, explanation: e.hint.explanation, fixes: e.hint.suggestions, url: e.hint.url ?? undefined } : undefined,
+      })),
+    };
+  },
+
+  async get_log({ which, grep, tail }) {
+    const r = lastResult();
+    const src = which === "bib" ? r.bibLog ?? "" : which === "console" ? r.consoleTail : r.rawLog;
+    if (!src) return { _text: `(no ${which ?? "latex"} log)` };
+    let lines = src.split(/\r?\n/);
+    if (typeof grep === "string" && grep) {
+      const q = grep.toLowerCase();
+      const keep = new Set<number>();
+      lines.forEach((l, i) => {
+        if (l.toLowerCase().includes(q)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 2); k++) keep.add(k);
+      });
+      const idx = [...keep].sort((a, b) => a - b);
+      const out: string[] = [];
+      idx.forEach((k, j) => {
+        if (j > 0 && k !== idx[j - 1] + 1) out.push("--");
+        out.push(lines[k]);
+      });
+      lines = out;
+    }
+    const t = Math.max(1, Number(tail) || (grep ? 100000 : 200));
+    const total = lines.length;
+    if (total > t) lines = lines.slice(-t);
+    return { lines: lines.length, ...(total > t ? { omitted: total - t } : {}), _text: lines.join("\n") };
+  },
+
+  async open_file({ file, line, column }) {
+    project();
+    const f = rel(file);
+    if (!BINARY.test(f)) await textOf(f); // throws if it does not exist
+    await useStore.getState().openFile(f, line ? Number(line) : undefined, column ? Number(column) - 1 : undefined);
+    if (!BINARY.test(f)) await viewForFile(f, 5000);
+    return { opened: f, line: line ?? undefined };
+  },
+
+  async insert_text({ text, keepSelection }) {
+    if (typeof text !== "string") throw new Error("text must be a string");
+    const view = getActiveView();
+    const f = getActiveViewFile();
+    if (!view || !f) throw new Error("No file is open in the editor. Use open_file first.");
+    const r = view.state.selection.main;
+    const from = keepSelection ? r.to : r.from;
+    view.dispatch({ changes: { from, to: r.to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.agent", scrollIntoView: true });
+    await flushDoc(project().path, f);
+    return { file: f, line: view.state.doc.lineAt(from).number, inserted: text.length };
+  },
+
+  async select_text({ file, startLine, endLine, startColumn, endColumn }) {
+    project();
+    const f = rel(file);
+    await textOf(f);
+    await useStore.getState().openFile(f);
+    const view = await viewForFile(f, 5000);
+    if (!view) throw new Error(`Could not show ${f} in the editor`);
+    const doc = view.state.doc;
+    const l1 = doc.line(Math.min(Math.max(1, Number(startLine)), doc.lines));
+    const l2 = doc.line(Math.min(Math.max(l1.number, Number(endLine) || l1.number), doc.lines));
+    const from = Math.min(l1.to, l1.from + Math.max(0, (Number(startColumn) || 1) - 1));
+    const to = endColumn ? Math.min(l2.to, l2.from + Number(endColumn) - 1) : l2.to;
+    view.dispatch({ selection: EditorSelection.single(from, Math.max(from, to)), scrollIntoView: true });
+    view.focus();
+    return { file: f, fromLine: l1.number, toLine: l2.number, text: view.state.sliceDoc(from, to).slice(0, 4000) };
+  },
+
+  async pdf_info() {
+    const c = useStore.getState().compile;
+    const doc = await pdfDoc();
+    const sizes: string[] = [];
+    for (let i = 1; i <= Math.min(doc.numPages, 3); i++) {
+      const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+      sizes.push(`${Math.round(vp.width)}×${Math.round(vp.height)} pt`);
+    }
+    const r = c.result;
+    return {
+      path: c.pdfPath,
+      pages: doc.numPages,
+      pageSize: [...new Set(sizes)].join(", "),
+      stale: !!r && (r.status === "failure" || r.status === "timeout"),
+      compiledAt: iso(c.lastStart),
+    };
+  },
+
+  async pdf_page_image({ page, width, region }) {
+    const doc = await pdfDoc();
+    const n = Number(page);
+    if (!(n >= 1 && n <= doc.numPages)) throw new Error(`page must be between 1 and ${doc.numPages}`);
+    const pg = await doc.getPage(n);
+    const base = pg.getViewport({ scale: 1 });
+    const W = Math.min(2400, Math.max(200, Number(width) || 1000));
+    const rg = region && typeof region === "object" ? { x: Number(region.x) || 0, y: Number(region.y) || 0, w: Number(region.w) || base.width, h: Number(region.h) || base.height } : null;
+    const scale = W / (rg ? rg.w : base.width);
+    const vp = rg ? pg.getViewport({ scale, offsetX: -rg.x * scale, offsetY: -rg.y * scale }) : pg.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(rg ? rg.w * scale : vp.width);
+    canvas.height = Math.min(6000, Math.round(rg ? rg.h * scale : vp.height));
+    await pg.render({ canvas, viewport: vp, background: "#ffffff" } as any).promise;
+    const data = canvas.toDataURL("image/png").split(",")[1];
+    return { _image: { data, mimeType: "image/png" }, page: n, pages: doc.numPages, width: canvas.width, height: canvas.height };
+  },
+
+  async pdf_text({ fromPage, toPage }) {
+    const doc = await pdfDoc();
+    const a = Math.max(1, Number(fromPage) || 1);
+    const b = Math.min(doc.numPages, Number(toPage) || a + 4);
+    if (a > doc.numPages) throw new Error(`The PDF has ${doc.numPages} pages`);
+    const parts: string[] = [];
+    for (let i = a; i <= b; i++) {
+      const tc = await (await doc.getPage(i)).getTextContent();
+      let s = "";
+      for (const it of tc.items as any[]) {
+        if (typeof it.str !== "string") continue;
+        s += it.str + (it.hasEOL ? "\n" : "");
+      }
+      parts.push(`=== Page ${i} ===\n${s.trim()}`);
+    }
+    return { pages: doc.numPages, fromPage: a, toPage: b, _text: parts.join("\n\n") };
+  },
+
+  async sync_to_pdf({ file, line, show }) {
+    const p = project();
+    const r = lastResult();
+    if (!r.synctex) throw new Error("No SyncTeX data; compile first.");
+    const f = rel(file);
+    const rects = await api.synctexForward(p.path, r.synctex, r.texCwd, f, Number(line));
+    if (!rects.length) throw new Error(`${f}:${line} does not appear in the PDF (not compiled, or excluded).`);
+    if (show !== false) useStore.setState({ syncTarget: { rects, tick: Date.now() }, rightView: "pdf" });
+    return { page: rects[0].page, rects: rects.map((x) => ({ page: x.page, x: Math.round(x.x * 10) / 10, y: Math.round(x.y * 10) / 10, w: Math.round(x.w * 10) / 10, h: Math.round(x.h * 10) / 10 })) };
+  },
+
+  async sync_to_source({ page, x, y, open }) {
+    const p = project();
+    const r = lastResult();
+    if (!r.synctex) throw new Error("No SyncTeX data; compile first.");
+    const loc = await api.synctexInverse(p.path, r.synctex, r.texCwd, Number(page), Number(x), Number(y));
+    if (!loc) throw new Error("No source found at that point.");
+    if (open && loc.inProject) await useStore.getState().openFile(loc.file, loc.line);
+    return { file: loc.file, line: loc.line, column: loc.column ?? undefined, inProject: loc.inProject };
+  },
+
+  async check_file({ file, kinds, limit }) {
+    const p = project();
+    const f = file ? rel(file) : useStore.getState().activeFile;
+    if (!f) throw new Error("file is required (no file is active)");
+    if (!/\.(tex|ltx)$/i.test(f)) throw new Error("Checks run on .tex files");
+    const text = await textOf(f);
+    const diags = await api.lint(text, { ...lintOptions(), structure: true, spelling: true, grammar: true }, p.path);
+    const want: string[] | null = Array.isArray(kinds) && kinds.length ? kinds : null;
+    const list = diags.filter((d) => !want || want.includes(d.kind));
+    const n = Math.max(1, Number(limit) || 200);
+    return {
+      file: f,
+      total: list.length,
+      byKind: list.reduce<Record<string, number>>((m, d) => ((m[d.kind] = (m[d.kind] ?? 0) + 1), m), {}),
+      findings: list.slice(0, n).map((d) => {
+        const lc = lineCol(text, d.from);
+        return { ...lc, kind: d.kind, rule: d.rule, severity: d.severity, text: text.slice(d.from, d.to).slice(0, 120), message: d.message, suggestions: d.suggestions.length ? d.suggestions : undefined };
+      }),
+    };
+  },
+
+  async word_count() {
+    const p = project();
+    await useStore.getState().saveAll();
+    return api.wordCount(p.path, p.meta.mainFile);
+  },
+
+  async overleaf_check() {
+    const p = project();
+    await useStore.getState().saveAll();
+    return api.compatCheck(p.path);
+  },
+
+  async history_list({ file, limit }) {
+    const p = project();
+    const list = await api.historyList(p.path, file ? rel(file) : undefined);
+    const n = Math.max(1, Number(limit) || 30);
+    return { total: list.length, versions: list.slice(0, n).map((h) => ({ time: iso(h.ts), file: h.file, hash: h.hash, label: h.label, added: h.added, removed: h.removed, size: h.size })) };
+  },
+
+  async history_read({ hash }) {
+    if (typeof hash !== "string" || !hash) throw new Error("hash is required (from history_list)");
+    return { _text: await api.historyGet(project().path, hash) };
+  },
+
+  async history_checkpoint({ label }) {
+    const p = project();
+    if (typeof label !== "string" || !label.trim()) throw new Error("label is required");
+    await useStore.getState().saveAll();
+    const n = await api.historyLabel(p.path, label.trim());
+    return { label: label.trim(), files: n };
+  },
+
+  async git_status() {
+    const p = project();
+    const st = await api.gitStatus(p.path);
+    const log = st.isRepo ? await api.gitLog(p.path).catch(() => []) : [];
+    return { ...st, recentCommits: log.slice(0, 10) };
+  },
+
+  async git({ action, message }) {
+    const p = project();
+    if (!["commit", "pull", "push", "fetch", "init"].includes(action)) throw new Error("action must be commit, pull, push, fetch or init");
+    await useStore.getState().saveAll();
+    const out = await api.gitAction(p.path, action, action === "commit" ? message : undefined);
+    await useStore.getState().refreshTree();
+    return { action, output: out.length > 4000 ? "…" + out.slice(-4000) : out };
+  },
+
+  async search_papers({ query }) {
+    if (typeof query !== "string" || !query.trim()) throw new Error("query is required");
+    return api.papersSearch(query.trim());
+  },
+
+  async add_citation({ doi, arxiv, bibFile }) {
+    project();
+    if (!doi && !arxiv) throw new Error("Give doi or arxiv");
+    const bib = (await api.paperBibtex(doi || null, arxiv || null)).trim();
+    const key = /@\w+\s*\{\s*([^,\s]+)\s*,/.exec(bib)?.[1];
+    if (!key) throw new Error("The BibTeX returned has no citation key");
+    let target = bibFile ? rel(bibFile, "bibFile") : flatten(useStore.getState().tree).find((f) => /\.bib$/i.test(f.path))?.path ?? "refs.bib";
+    if (!/\.bib$/i.test(target)) target += ".bib";
+    const had = await exists(target);
+    const before = had ? await textOf(target) : "";
+    const already = new RegExp(`@\\w+\\s*\\{\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*,`).test(before);
+    if (!already) {
+      const sep = before && !before.endsWith("\n") ? "\n\n" : before ? "\n" : "";
+      await applyChanges(target, [{ from: before.length, to: before.length, insert: sep + bib + "\n" }], before);
+    }
+    return {
+      key,
+      bibFile: target,
+      added: !already,
+      cite: `\\cite{${key}}`,
+      ...(had ? {} : { note: `Created ${target}. Make sure the document loads it (\\bibliography{${target.replace(/\.bib$/i, "")}} or \\addbibresource{${target}}).` }),
+      bibtex: bib,
+    };
+  },
+
+  async export({ format, dest }) {
+    const p = project();
+    const out = absPath(dest, "dest");
+    const st = useStore.getState();
+    if (format === "pdf") {
+      if (!st.compile.pdfPath) throw new Error("There is no PDF yet. Call compile first.");
+      await api.copyFileOut(st.compile.pdfPath, out);
+      return { exported: out };
+    }
+    await st.saveAll();
+    if (format === "docx") {
+      const rep = await api.docxExport(p.path, out);
+      return { exported: out, converter: rep.converter, warnings: rep.warnings };
+    }
+    if (format === "zip") {
+      const n = await api.exportZip(p.path, out, st.compile.pdfPath);
+      return { exported: out, files: n };
+    }
+    throw new Error("format must be pdf, docx or zip");
+  },
+
+  async import({ kind, paths, targetDir, intoProject }) {
+    if (!Array.isArray(paths) || !paths.length) throw new Error("paths must list at least one absolute path");
+    paths.forEach((x: unknown, i: number) => absPath(x, `paths[${i}]`));
+    const st = useStore.getState();
+    if (kind === "files") {
+      const p = project();
+      const dir = targetDir ? rel(targetDir, "targetDir") : "";
+      const added = await api.importPaths(p.path, dir, paths);
+      await st.refreshTree();
+      return { added };
+    }
+    if (kind === "docx" && intoProject) {
+      const p = project();
+      const r = await api.docxImportInto(p.path, paths[0]);
+      await st.refreshTree();
+      return { file: r.file, converter: r.report.converter, warnings: r.report.warnings, note: `Add \\input{${r.file.replace(/\.tex$/, "")}} where it belongs.` };
+    }
+    let info;
+    let warnings: string[] = [];
+    if (kind === "docx") {
+      const r = await api.docxImport(paths[0]);
+      info = r.project;
+      warnings = r.report.warnings;
+    } else if (kind === "zip") info = await api.importZip(paths[0]);
+    else if (kind === "folder") info = await api.importFolder(paths[0]);
+    else throw new Error("kind must be files, docx, zip or folder");
+    const opened = await handlers.open_project({ path: info.path });
+    return { ...(opened as object), ...(warnings.length ? { warnings } : {}) };
+  },
+
+  async find_package({ query }) {
+    if (typeof query !== "string" || !query.trim()) throw new Error("query is required");
+    const q = query.trim();
+    if (/\.(sty|cls|def|cfg|clo|fd|bst|bbx|cbx|lbx|tex|otf|ttf|pfb|map)$/i.test(q)) {
+      return { file: q, providedBy: await api.pkgProvides(q) };
+    }
+    const r = await api.pkgSearch(q);
+    return { total: r.length, packages: r.slice(0, 40) };
+  },
+
+  async install_packages({ names }) {
+    if (!Array.isArray(names) || !names.length) throw new Error("names must list packages");
+    const out = await api.pkgInstall(names.map(String));
+    return { installed: names, output: out.length > 4000 ? "…" + out.slice(-4000) : out, note: "Call compile again." };
+  },
+
+  async get_settings() {
+    return useStore.getState().settings;
+  },
+
+  async update_settings({ patch }) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("patch must be an object");
+    if ("agent" in patch) throw new Error("Agent access settings can only be changed by the user in Settings → AI agents.");
+    if ("ai" in patch && patch.ai && typeof patch.ai === "object" && "apiKey" in patch.ai) throw new Error("API keys cannot be set through settings.");
+    await useStore.getState().setSettings(patch);
+    return useStore.getState().settings;
+  },
+
+  async show({ message, kind, sidePanel, rightView, layout }) {
+    const st = useStore.getState();
+    if (typeof message === "string" && message.trim()) st.toast(message.trim().slice(0, 500), kind === "error" || kind === "success" ? kind : "info");
+    if (sidePanel) useStore.setState({ sidePanel: sidePanel === "none" ? null : sidePanel });
+    if (rightView) st.setRightView(rightView);
+    if (layout) await st.setSettings({ layout: { mode: layout } });
+    return { shown: true };
+  },
+};

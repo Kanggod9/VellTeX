@@ -48,3 +48,83 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --workspace
+
+      # The MCP server and CLI run inside the VellTeX executable before any window opens, so this works
+      # on headless runners. VELLTEX_MCP_NO_LAUNCH keeps the tool call from starting the app.
+      - name: Agent interface smoke test (MCP over stdio, CLI)
+        working-directory: src-tauri
+        shell: bash
+        env:
+          VELLTEX_MCP_NO_LAUNCH: "1"
+        run: |
+          cargo build --bin velltex
+          export VELLTEX_AGENT_DIR="$RUNNER_TEMP/vt-agent-smoke"
+          out=$(printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_state","arguments":{}}}' \
+            | target/debug/velltex mcp)
+          echo "$out" | cut -c1-200
+          echo "$out" | grep -q '"protocolVersion":"2025-06-18"'
+          echo "$out" | grep -q '"name":"pdf_page_image"'
+          echo "$out" | grep -q '"isError":true'
+          target/debug/velltex agent tools | grep -q pdf_page_image
+
+  # A full agent session (create project, edit, compile, PDF, SyncTeX, history, editor) against a real
+  # VellTeX window: Linux under a virtual display, macOS in the runner's desktop session.
+  agent-e2e:
+    name: Agent end-to-end (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux dependencies (build, virtual display, TeX)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config \
+            xvfb texlive-latex-base texlive-latex-recommended
+
+      - name: Install TeX (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask basictex
+          echo "/Library/TeX/texbin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: agent-e2e
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Build VellTeX (debug, with the UI embedded)
+        run: npx tauri build --debug --no-bundle
+
+      - name: Run the agent end-to-end test
+        shell: bash
+        env:
+          VELLTEX_AGENT_DIR: ${{ runner.temp }}/vt-agent
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          exe=src-tauri/target/debug/velltex
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1600x1000x24" node agent/test/e2e.mjs "$exe"
+          else
+            node agent/test/e2e.mjs "$exe"
+          fi

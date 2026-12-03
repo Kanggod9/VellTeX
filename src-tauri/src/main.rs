@@ -4,9 +4,15 @@
 use velltex_core::commands::*;
 use velltex_core::state::AppState;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn main() {
+    // `velltex mcp` (MCP server on stdio) and `velltex agent …` (CLI) run without a window.
+    let args: Vec<String> = std::env::args().collect();
+    vt_agent::set_app_version(env!("CARGO_PKG_VERSION"));
+    if let Some(code) = vt_agent::cli::dispatch(&args) {
+        std::process::exit(code);
+    }
     // macOS apps started from Finder/Dock get a minimal PATH: add Homebrew, /usr/local/bin, TeX's texbin.
     velltex_core::util::fix_gui_path();
     let state = Arc::new(AppState::new());
@@ -89,9 +95,20 @@ fn main() {
             velltex_core::setup::setup_install_pandoc,
             velltex_core::setup::setup_install_texlive,
             velltex_core::setup::setup_cancel,
+            agent_respond,
+            agent_ready,
+            agent_info,
+            agent_set_enabled,
         ])
         .setup(move |app| {
             *state.resource_dir.write() = app.path().resource_dir().ok();
+            // Local control API for AI agents (agent/README.md); on unless turned off in Settings.
+            let agent_on = state.settings.get().pointer("/agent/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let handle = app.handle().clone();
+            vt_agent::relay::init(
+                Box::new(move |req| handle.emit_to("main", "agent-request", req).map_err(|e| e.to_string())),
+                agent_on,
+            );
             // Warm up slow-to-initialise pieces off the UI thread.
             let s = state.clone();
             std::thread::spawn(move || {
@@ -119,6 +136,35 @@ fn main() {
             builder.build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running VellTeX");
+        .build(tauri::generate_context!())
+        .expect("error while running VellTeX")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                vt_agent::relay::shutdown();
+            }
+        });
+}
+
+// ------------------------------------------------------------------ AI-agent API (agent/bridge/src/relay.rs)
+
+/// The webview's answer to an `agent-request` event.
+#[tauri::command]
+fn agent_respond(id: u64, ok: bool, result: Option<serde_json::Value>, error: Option<String>) {
+    vt_agent::relay::respond(id, ok, result, error);
+}
+
+/// The webview's agent handlers are listening.
+#[tauri::command]
+fn agent_ready() {
+    vt_agent::relay::ready();
+}
+
+#[tauri::command]
+fn agent_info() -> vt_agent::relay::AgentInfo {
+    vt_agent::relay::info()
+}
+
+#[tauri::command]
+fn agent_set_enabled(enabled: bool) -> Result<vt_agent::relay::AgentInfo, String> {
+    vt_agent::relay::set_enabled(enabled)
 }

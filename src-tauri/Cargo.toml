@@ -1,10 +1,10 @@
 [workspace]
-members = [".", "crates/texlog", "crates/lint", "crates/docx"]
+members = [".", "crates/texlog", "crates/lint", "crates/docx", "../agent/bridge"]
 resolver = "2"
 
 [package]
 name = "velltex"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "VellTeX - a fast, local, Overleaf-compatible LaTeX editor"
 default-run = "velltex"
@@ -44,6 +44,7 @@ dirs = "6"
 vt-texlog = { path = "crates/texlog" }
 vt-lint = { path = "crates/lint" }
 vt-docx = { path = "crates/docx" }
+vt-agent = { path = "../agent/bridge" }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 notify = "9.0.0"
 similar = "3.2.1"

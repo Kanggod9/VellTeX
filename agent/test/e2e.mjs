@@ -1,0 +1,214 @@
+// End-to-end test of the agent interface: speaks MCP over stdio to `<velltex> mcp` and runs a full
+// editing session on a temporary project in the running VellTeX (it starts VellTeX if needed).
+//
+//   node agent/test/e2e.mjs <path-to-velltex-executable> [--keep] [--no-tex]
+//
+// Set VELLTEX_AGENT_DIR to the same folder for the app and this test to keep it away from your own
+// VellTeX window. The compile and PDF steps need a TeX distribution with amsmath (--no-tex skips
+// them). Exits 1 if any check fails.
+import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import readline from "node:readline";
+
+const exe = process.argv[2];
+const keep = process.argv.includes("--keep");
+const withTex = !process.argv.includes("--no-tex");
+if (!exe) {
+  console.error("usage: node agent/test/e2e.mjs <velltex executable> [--keep]");
+  process.exit(2);
+}
+
+const child = spawn(exe, ["mcp"], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
+const rl = readline.createInterface({ input: child.stdout });
+const waiting = new Map();
+let nextId = 1;
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  const w = waiting.get(msg.id);
+  if (w) {
+    waiting.delete(msg.id);
+    w(msg);
+  }
+});
+function rpc(method, params) {
+  const id = nextId++;
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${method} timed out`)), 600_000);
+    waiting.set(id, (m) => {
+      clearTimeout(t);
+      resolve(m);
+    });
+  });
+}
+
+let failures = 0;
+function check(cond, what, extra) {
+  if (cond) console.log(`  ok   ${what}`);
+  else {
+    failures++;
+    console.log(`  FAIL ${what}${extra !== undefined ? `\n       ${typeof extra === "string" ? extra : JSON.stringify(extra).slice(0, 800)}` : ""}`);
+  }
+}
+
+/** Call a tool; returns { json, text, image, isError }. */
+async function tool(name, args = {}) {
+  const r = await rpc("tools/call", { name, arguments: args });
+  if (r.error) return { isError: true, text: r.error.message };
+  const c = r.result.content;
+  const texts = c.filter((x) => x.type === "text").map((x) => x.text);
+  let json = null;
+  try {
+    json = JSON.parse(texts[0]);
+  } catch {}
+  return { json, text: texts.join("\n"), raw: texts[texts.length - 1] ?? "", image: c.find((x) => x.type === "image"), isError: !!r.result.isError };
+}
+
+const t0 = Date.now();
+try {
+  console.log("protocol");
+  const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
+  check(init.result?.protocolVersion === "2025-06-18", "initialize negotiates the client's version", init);
+  check(init.result?.serverInfo?.name === "velltex", "server info");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  const list = await rpc("tools/list", {});
+  const names = list.result.tools.map((t) => t.name);
+  check(names.length >= 30 && names.includes("compile") && names.includes("pdf_page_image"), `tools/list (${names.length} tools)`);
+  check((await rpc("ping", {})).result !== undefined, "ping");
+  check((await rpc("nope/nothing", {})).error?.code === -32601, "unknown method → -32601");
+
+  console.log("project");
+  const st0 = await tool("get_state");
+  check(!st0.isError && st0.json?.app, "get_state (starts or finds VellTeX)", st0.text);
+  const base = mkdtempSync(join(tmpdir(), "vt-agent-e2e-"));
+  const name = `agent-e2e-${Date.now()}`;
+  const created = await tool("create_project", { name, template: "article", location: base });
+  check(!created.isError && created.json?.opened === name, "create_project opens it", created.text);
+  const st = await tool("get_state");
+  check(st.json?.project?.name === name && st.json?.activeFile === "main.tex", "state shows the project and main.tex", st.json);
+
+  console.log("files");
+  const bad = await tool("read_file", { file: "../outside.tex" });
+  check(bad.isError, "paths outside the project are refused");
+  const missingArg = await tool("read_file", {});
+  check(missingArg.isError && /file/.test(missingArg.text), "missing required argument is reported", missingArg.text);
+  const body = [
+    "\\documentclass{article}",
+    "\\usepackage{amsmath}",
+    "\\begin{document}",
+    "\\section{Intro}\\label{sec:intro}",
+    "This is a short test document with a equation.",
+    "\\begin{equation} E = mc^2 \\label{eq:e} \\end{equation}",
+    "See Section~\\ref{sec:intro} and Eq.~\\eqref{eq:e}.",
+    "", // part.tex starts its own paragraph, so SyncTeX maps its line back to part.tex
+    "\\input{part}",
+    "\\end{document}",
+    "",
+  ].join("\n");
+  const w = await tool("write_file", { file: "main.tex", content: body });
+  check(!w.isError, "write_file main.tex (open in the editor)", w.text);
+  const w2 = await tool("write_file", { file: "part.tex", content: "Second part with \\undefinedmacro here.\n" });
+  check(!w2.isError && w2.json?.created, "write_file creates part.tex", w2.text);
+  const r = await tool("read_file", { file: "main.tex", startLine: 4, endLine: 5, lineNumbers: true });
+  check(r.text.includes("4\t\\section{Intro}") && r.json?.totalLines === 11, "read_file range with line numbers", r.text);
+  const amb = await tool("edit_file", { file: "main.tex", edits: [{ oldText: "e", newText: "E" }] });
+  check(amb.isError && /occurs/.test(amb.text), "edit_file refuses ambiguous oldText", amb.text);
+  const e = await tool("edit_file", { file: "main.tex", edits: [{ oldText: "with a equation", newText: "with an equation" }] });
+  check(!e.isError && e.json?.changedLines?.[0]?.[0] === 5, "edit_file reports the changed line", e.text);
+  const files = await tool("list_files", { pattern: ".tex" });
+  check(files.json?.files?.some((f) => f.path === "part.tex"), "list_files", files.json);
+  const s = await tool("search", { query: "undefinedmacro" });
+  check(s.json?.hits?.[0]?.file === "part.tex" && s.json.hits[0].line === 1, "search", s.json);
+
+  if (withTex) {
+  console.log("compile");
+  const c1 = await tool("compile", {});
+  check(!c1.isError && c1.json?.errors >= 1, `compile reports the error (${c1.json?.status}, ${c1.json?.durationMs} ms)`, c1.text);
+  const err = c1.json?.entries?.find((x) => x.level === "error");
+  check(err?.file === "part.tex" && err?.line === 1 && /Undefined control sequence/i.test(err.message), "error has file:line and message", err);
+  check(!!err?.hint, "error has a suggested fix", err);
+  const d = await tool("get_diagnostics", { levels: ["error"] });
+  check(d.json?.entries?.[0]?.context?.includes("undefinedmacro"), "get_diagnostics has TeX context", d.json);
+  const lg = await tool("get_log", { grep: "undefined control" });
+  check(/Undefined control sequence/i.test(lg.text), "get_log grep", lg.text.slice(0, 300));
+  await tool("edit_file", { file: "part.tex", edits: [{ oldText: "\\undefinedmacro", newText: "\\emph{emphasis}" }] });
+  const c2 = await tool("compile", {});
+  check(c2.json?.status === "success" && c2.json?.errors === 0 && c2.json?.pdf, `recompile succeeds (${c2.json?.durationMs} ms)`, c2.text);
+
+  console.log("pdf");
+  const info = await tool("pdf_info");
+  check(info.json?.pages >= 1, "pdf_info", info.json);
+  const img = await tool("pdf_page_image", { page: 1, width: 600 });
+  const png = img.image && Buffer.from(img.image.data, "base64");
+  check(png && png.subarray(1, 4).toString() === "PNG" && img.image.mimeType === "image/png", `pdf_page_image returns a PNG (${png?.length} bytes)`);
+  if (keep && png) writeFileSync(join(base, "page1.png"), png);
+  const txt = await tool("pdf_text", { fromPage: 1 });
+  check(/Intro/.test(txt.text) && /emphasis/.test(txt.text) && !/\?\?/.test(txt.text), "pdf_text shows resolved references", txt.text.slice(0, 400));
+  const sy = await tool("sync_to_pdf", { file: "part.tex", line: 1 });
+  check(sy.json?.page === 1 && sy.json?.rects?.length >= 1, "sync_to_pdf", sy.json);
+  if (sy.json?.rects?.[0]) {
+    const rc = sy.json.rects[0];
+    const back = await tool("sync_to_source", { page: rc.page, x: rc.x + 2, y: rc.y + rc.h / 2 });
+    check(back.json?.file === "part.tex" && back.json?.line === 1, "sync_to_source round trip", back.json);
+    const crop = await tool("pdf_page_image", { page: rc.page, width: 400, region: { x: rc.x, y: rc.y - 4, w: Math.max(rc.w, 100), h: rc.h + 8 } });
+    check(!!crop.image, "pdf_page_image region crop");
+  }
+  } else console.log("compile, pdf: skipped (--no-tex)");
+
+  console.log("checks, history, editor, refs");
+  await tool("write_file", { file: "spell.tex", content: "This sentense has a speling mistake and and a repeated word.\n" });
+  const chk = await tool("check_file", { file: "spell.tex" });
+  check(chk.json?.findings?.some((f) => f.kind === "spelling" && f.text === "sentense"), "check_file finds spelling", chk.json);
+  const wc = await tool("word_count");
+  check(wc.json?.words > 5, "word_count", wc.json);
+  const cp = await tool("history_checkpoint", { label: "e2e checkpoint" });
+  check(!cp.isError, "history_checkpoint", cp.text);
+  const hl = await tool("history_list", { file: "main.tex" });
+  check(hl.json?.versions?.length >= 1, "history_list", hl.json);
+  if (hl.json?.versions?.[0]) {
+    const hv = await tool("history_read", { hash: hl.json.versions[0].hash });
+    check(hv.text.includes("\\documentclass"), "history_read");
+  }
+  const op = await tool("open_file", { file: "main.tex", line: 5 });
+  check(!op.isError, "open_file", op.text);
+  const sel = await tool("select_text", { file: "main.tex", startLine: 5 });
+  check(sel.json?.text?.startsWith("This is a short test"), "select_text", sel.json);
+  const st2 = await tool("get_state");
+  check(st2.json?.cursor?.selection?.text?.startsWith("This is a short test"), "get_state reports the selection", st2.json?.cursor);
+  const ins = await tool("insert_text", { text: "This line was rewritten by the agent." });
+  check(!ins.isError, "insert_text replaces the selection", ins.text);
+  const after = await tool("read_file", { file: "main.tex", startLine: 5, endLine: 5 });
+  check(after.raw.trim() === "This line was rewritten by the agent.", "editor change is saved", after.raw);
+  const ps = await tool("project_settings", { addWords: ["Speling"] });
+  check(ps.json?.dictionary?.includes("Speling"), "project_settings addWords", ps.json);
+  const sh = await tool("show", { message: "Agent end-to-end test running", rightView: "pdf" });
+  check(!sh.isError, "show notification");
+  const us = await tool("update_settings", { patch: { agent: { enabled: false } } });
+  check(us.isError, "agent settings cannot be changed by an agent");
+  if (withTex) {
+    const ex = await tool("export", { format: "pdf", dest: join(base, "out.pdf") });
+    check(!ex.isError && existsSync(join(base, "out.pdf")), "export pdf", ex.text);
+  }
+
+  console.log("cleanup");
+  const cl = await tool("close_project");
+  check(cl.json?.closed === true, "close_project");
+  if (!keep) {
+    // Remove the test project from VellTeX's list (the folder itself is in the temp dir).
+    try {
+      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (e) {
+      console.log(`  note: could not remove ${base} (${e.code}); delete it later`);
+    }
+  } else console.log(`  kept ${base}`);
+} catch (e) {
+  failures++;
+  console.error("  FAIL", e);
+} finally {
+  child.stdin.end();
+  child.kill();
+}
+console.log(failures ? `\n${failures} failure(s)` : `\nall passed in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+process.exit(failures ? 1 : 0);

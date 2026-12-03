@@ -1,0 +1,231 @@
+//! MCP server over stdio (`velltex mcp`): newline-delimited JSON-RPC 2.0. It lists the tools of
+//! `agent/protocol/tools.json` and forwards calls to the running VellTeX, starting it on the first
+//! call if needed (listing tools never starts the app, so hosts that start every MCP server at
+//! launch do not open a window).
+
+use crate::client::{self, Conn};
+use crate::tools;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+
+pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const INSTRUCTIONS: &str = "VellTeX is a local LaTeX editor running on the user's computer; these tools act in its window, \
+which the user may be watching. Start with get_state: it reports the open project, the active file, the cursor and the \
+user's selection (\"this paragraph\" usually means that selection). Edit with edit_file (exact text replacement) or \
+write_file: edits to open files go into the editor as undoable changes and are saved and kept in local history. Then \
+call compile: it returns errors and warnings with file:line and a suggested fix. Look at the typeset result with \
+pdf_page_image or pdf_text, and map between source and PDF with sync_to_pdf / sync_to_source. Before large changes, \
+call history_checkpoint so the user can go back. Paths are project-relative (e.g. chapters/intro.tex).";
+
+pub struct Options {
+    pub groups: Option<Vec<String>>,
+    pub launch: bool,
+}
+
+impl Options {
+    pub fn from_args(args: &[String]) -> Options {
+        let mut groups = std::env::var("VELLTEX_MCP_TOOLSETS").ok();
+        let mut launch = std::env::var("VELLTEX_MCP_NO_LAUNCH").map(|v| v != "1").unwrap_or(true);
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--toolsets" | "--tools" => {
+                    groups = args.get(i + 1).cloned();
+                    i += 1;
+                }
+                s if s.starts_with("--toolsets=") => groups = Some(s["--toolsets=".len()..].to_string()),
+                "--no-launch" => launch = false,
+                _ => {}
+            }
+            i += 1;
+        }
+        let groups = groups.map(|g| g.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>()).filter(|g| !g.is_empty());
+        Options { groups, launch }
+    }
+}
+
+struct Server {
+    opts: Options,
+    conn: Mutex<Option<Conn>>,
+    out: Mutex<std::io::Stdout>,
+    /// Tool calls still running (answered from their own threads).
+    in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl Server {
+    fn send(&self, v: &Value) {
+        let mut line = serde_json::to_string(v).unwrap_or_default();
+        line.push('\n');
+        let mut out = self.out.lock();
+        let _ = out.write_all(line.as_bytes());
+        let _ = out.flush();
+    }
+
+    fn reply(&self, id: &Value, result: Value) {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    fn error(&self, id: &Value, code: i64, message: &str) {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
+    }
+
+    fn allowed(&self, name: &str) -> bool {
+        tools::selected(self.opts.groups.as_deref()).iter().any(|t| t["name"] == name)
+    }
+
+    fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
+        // Reuse the connection; on a transport error (VellTeX restarted), reconnect once.
+        for attempt in 0..2 {
+            let mut guard = self.conn.lock();
+            if guard.is_none() {
+                *guard = Some(client::connect(self.opts.launch).map_err(|e| e.to_string())?);
+            }
+            let c = guard.as_ref().unwrap();
+            let inst = Conn { inst: c.inst.clone() };
+            drop(guard); // don't hold the lock during a long call (compile)
+            match inst.call(name, args) {
+                Ok(outcome) => return outcome,
+                Err(e) => {
+                    *self.conn.lock() = None;
+                    if attempt == 1 {
+                        return Err(format!("lost the connection to VellTeX: {e}"));
+                    }
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    fn handle(self: &Arc<Self>, msg: Value) {
+        let id = msg.get("id").cloned();
+        let method = msg["method"].as_str().unwrap_or("").to_string();
+        let Some(id) = id else { return }; // notifications (initialized, cancelled…) need no answer
+        if method.is_empty() {
+            return; // a response to something we never sent
+        }
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match method.as_str() {
+            "initialize" => {
+                let asked = params["protocolVersion"].as_str().unwrap_or("");
+                let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { SUPPORTED_VERSIONS[0] };
+                self.reply(
+                    &id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": { "name": "velltex", "title": "VellTeX", "version": crate::app_version() },
+                        "instructions": INSTRUCTIONS,
+                    }),
+                );
+            }
+            "ping" => self.reply(&id, json!({})),
+            "tools/list" => {
+                let list: Vec<Value> = tools::selected(self.opts.groups.as_deref()).into_iter().map(tools::to_mcp).collect();
+                self.reply(&id, json!({ "tools": list }));
+            }
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or("").to_string();
+                if !self.allowed(&name) {
+                    self.error(&id, -32602, &format!("Unknown tool: {name}"));
+                    return;
+                }
+                let args = match params.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(a) => a.clone(),
+                };
+                let me = self.clone();
+                let handle = std::thread::spawn(move || {
+                    let result = match me.call_tool(&name, &args) {
+                        Ok(v) => to_content(v),
+                        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                    };
+                    me.reply(&id, result);
+                });
+                let mut running = self.in_flight.lock();
+                running.retain(|h| !h.is_finished());
+                running.push(handle);
+            }
+            "resources/list" => self.reply(&id, json!({ "resources": [] })),
+            "resources/templates/list" => self.reply(&id, json!({ "resourceTemplates": [] })),
+            "prompts/list" => self.reply(&id, json!({ "prompts": [] })),
+            _ => self.error(&id, -32601, &format!("Method not found: {method}")),
+        }
+    }
+}
+
+/// Convert a handler result into MCP content: `_image` → image block, `_text` → raw text block,
+/// remaining fields → a JSON text block.
+pub fn to_content(v: Value) -> Value {
+    let mut content = Vec::new();
+    match v {
+        Value::String(s) => content.push(json!({ "type": "text", "text": s })),
+        Value::Object(mut o) => {
+            if let Some(img) = o.remove("_image") {
+                content.push(json!({ "type": "image", "data": img["data"], "mimeType": img["mimeType"].as_str().unwrap_or("image/png") }));
+            }
+            let text = o.remove("_text");
+            if !o.is_empty() {
+                content.push(json!({ "type": "text", "text": serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default() }));
+            }
+            if let Some(Value::String(t)) = text {
+                content.push(json!({ "type": "text", "text": t }));
+            }
+        }
+        Value::Null => content.push(json!({ "type": "text", "text": "Done." })),
+        other => content.push(json!({ "type": "text", "text": serde_json::to_string_pretty(&other).unwrap_or_default() })),
+    }
+    if content.is_empty() {
+        content.push(json!({ "type": "text", "text": "Done." }));
+    }
+    json!({ "content": content })
+}
+
+pub fn run(opts: Options) -> i32 {
+    let server = Arc::new(Server { opts, conn: Mutex::new(None), out: Mutex::new(std::io::stdout()), in_flight: Mutex::new(Vec::new()) });
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Array(batch)) => batch.into_iter().for_each(|m| server.handle(m)),
+            Ok(msg @ Value::Object(_)) => server.handle(msg),
+            _ => server.error(&Value::Null, -32700, "Parse error"),
+        }
+    }
+    // Input closed: answer the calls still running before exiting.
+    let running: Vec<_> = std::mem::take(&mut *server.in_flight.lock());
+    for h in running {
+        let _ = h.join();
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_conversion() {
+        let c = to_content(json!({ "_image": { "data": "AAA", "mimeType": "image/png" }, "page": 2 }));
+        assert_eq!(c["content"][0]["type"], "image");
+        assert_eq!(c["content"][1]["type"], "text");
+        let c = to_content(json!({ "_text": "\\section{A}", "file": "main.tex" }));
+        assert_eq!(c["content"].as_array().unwrap().len(), 2);
+        assert_eq!(c["content"][1]["text"], "\\section{A}");
+        let c = to_content(Value::Null);
+        assert_eq!(c["content"][0]["text"], "Done.");
+    }
+
+    #[test]
+    fn options() {
+        let o = Options::from_args(&["--toolsets".into(), "core, pdf".into(), "--no-launch".into()]);
+        assert_eq!(o.groups.unwrap(), vec!["core", "pdf"]);
+        assert!(!o.launch);
+    }
+}

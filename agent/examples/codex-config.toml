@@ -1,0 +1,6 @@
+# OpenAI Codex CLI / IDE extension: ~/.codex/config.toml
+[mcp_servers.velltex]
+command = "/usr/bin/velltex"          # your VellTeX executable (Settings → AI agents shows it)
+args = ["mcp"]
+startup_timeout_sec = 20
+tool_timeout_sec = 900                # compiles and package installs can take minutes

@@ -10,6 +10,7 @@ import { index } from "../editor/projectIndex";
 import SetupDialog, { useSetupAutoPrompt } from "./SetupDialog";
 import { EXE, KEYCHAIN, joinPath, kbd, IS_MAC } from "../platform";
 import { SPELL_DIALECTS, dialectLabel } from "../settings";
+import { AgentSettings } from "../../agent/webview/AgentUi";
 
 export default function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -178,7 +179,7 @@ function SettingsDialog({ tab, onClose }: { tab?: string; onClose: () => void })
   const set = s.setSettings;
   const tabs: [string, string][] = [
     ["general", "General"], ["editor", "Editor"], ["compile", "Compiler"], ["lint", "Spelling & checks"], ["pdf", "PDF viewer"],
-    ["ai", "AI assistant"], ["docx", "Word (.docx)"], ["tex", "TeX distribution"], ...(s.project ? [["project", "This project"]] as [string, string][] : []),
+    ["ai", "AI assistant"], ["agents", "AI agents"], ["docx", "Word (.docx)"], ["tex", "TeX distribution"], ...(s.project ? [["project", "This project"]] as [string, string][] : []),
   ];
   return (
     <Dialog title="Settings" onClose={onClose} size="wide">
@@ -186,6 +187,7 @@ function SettingsDialog({ tab, onClose }: { tab?: string; onClose: () => void })
         <div className="snav">{tabs.map(([k, l]) => <div key={k} className={t === k ? "on" : ""} onClick={() => setT(k)}>{l}</div>)}</div>
         <div className="sbody">
           {t === "general" && <GeneralSettings />}
+          {t === "agents" && <AgentSettings />}
           {t === "editor" && (
             <div className="form-grid">
               <label>Theme</label>
