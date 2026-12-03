@@ -12,6 +12,15 @@ use crate::{client, configs, discovery, mcp, tools};
 use serde_json::{json, Value};
 use std::io::Read;
 
+/// Like `println!`, but a closed pipe (`velltex agent tools | head`) ends the output quietly instead
+/// of panicking.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+
 const HELP: &str = "VellTeX agent interface
 
   velltex mcp [--toolsets core,editor,pdf,check,history,git,refs,io,packages,settings] [--no-launch]
@@ -57,14 +66,14 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
     match args.first().map(String::as_str) {
         Some("tools") => {
             if flag(args, "--json") {
-                println!("{}", serde_json::to_string_pretty(&*tools::CATALOG)?);
+                out!("{}", serde_json::to_string_pretty(&*tools::CATALOG)?);
             } else {
                 let mut group = "";
                 for t in tools::all() {
                     let g = t["group"].as_str().unwrap_or("");
                     if g != group {
                         group = g;
-                        println!("\n[{g}] {}", tools::CATALOG["groups"][g].as_str().unwrap_or(""));
+                        out!("\n[{g}] {}", tools::CATALOG["groups"][g].as_str().unwrap_or(""));
                     }
                     let props: Vec<String> = t["inputSchema"]["properties"]
                         .as_object()
@@ -73,7 +82,7 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
                             m.keys().map(|k| if req.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()
                         })
                         .unwrap_or_default();
-                    println!("  {:<20} {}", t["name"].as_str().unwrap_or(""), props.join(", "));
+                    out!("  {:<20} {}", t["name"].as_str().unwrap_or(""), props.join(", "));
                 }
             }
             Ok(0)
@@ -82,9 +91,9 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             match client::find() {
                 Some(c) => {
                     let h = c.hello(std::time::Duration::from_secs(3))?;
-                    println!("{}", serde_json::to_string_pretty(&json!({ "running": true, "port": c.inst.port, "pid": c.inst.pid, "version": h["version"], "ready": h["ready"], "exe": c.inst.exe }))?);
+                    out!("{}", serde_json::to_string_pretty(&json!({ "running": true, "port": c.inst.port, "pid": c.inst.pid, "version": h["version"], "ready": h["ready"], "exe": c.inst.exe }))?);
                 }
-                None => println!("{}", serde_json::to_string_pretty(&json!({ "running": false, "message": client::NOT_RUNNING, "discoveryDir": discovery::dir() }))?),
+                None => out!("{}", serde_json::to_string_pretty(&json!({ "running": false, "message": client::NOT_RUNNING, "discoveryDir": discovery::dir() }))?),
             }
             Ok(0)
         }
@@ -114,8 +123,8 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
                         *img = json!({ "savedTo": path });
                     }
                     match v {
-                        Value::String(s) => println!("{s}"),
-                        other => println!("{}", serde_json::to_string_pretty(&other)?),
+                        Value::String(s) => out!("{s}"),
+                        other => out!("{}", serde_json::to_string_pretty(&other)?),
                     }
                     Ok(0)
                 }
@@ -130,12 +139,12 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             let all = configs::snippets(&exe);
             let want = args.get(1);
             for s in all.iter().filter(|s| want.map(|w| w == s.id).unwrap_or(true)) {
-                println!("# {} ({}) — {}\n{}\n", s.name, s.id, s.location, s.text);
+                out!("# {} ({}) — {}\n{}\n", s.name, s.id, s.location, s.text);
             }
             Ok(0)
         }
         _ => {
-            println!("{HELP}");
+            out!("{HELP}");
             Ok(if args.is_empty() || flag(args, "--help") || flag(args, "help") { 0 } else { 2 })
         }
     }
