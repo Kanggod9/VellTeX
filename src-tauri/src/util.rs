@@ -139,6 +139,17 @@ pub fn resolve_in(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Project-relative path with forward slashes (case-insensitive on Windows).
+/// `file` as a project-relative path when it lies inside `root`, also when the two are spelled through
+/// different symlinks (macOS: `/var/folders/…` vs `/private/var/folders/…`, which TeX and SyncTeX
+/// may report).
+pub fn project_relative(root: &Path, file: &Path) -> Option<String> {
+    if is_within_dir(root, file, false) {
+        return Some(rel_path(root, file));
+    }
+    let (cr, cf) = (std::fs::canonicalize(root).ok()?, std::fs::canonicalize(file).ok()?);
+    is_within_dir(&cr, &cf, false).then(|| rel_path(&cr, &cf))
+}
+
 pub fn rel_path(root: &Path, p: &Path) -> String {
     if let Ok(r) = p.strip_prefix(root) {
         return r.to_string_lossy().replace('\\', "/");
@@ -456,6 +467,22 @@ pub fn is_text_file(p: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn project_relative_through_symlink() {
+        let real = std::env::temp_dir().join(format!("vt_test_real_{}", now_ms()));
+        std::fs::create_dir_all(real.join("ch")).unwrap();
+        std::fs::write(real.join("ch/a.tex"), "x").unwrap();
+        let link = std::env::temp_dir().join(format!("vt_test_link_{}", now_ms()));
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Project opened through the link, file reported by its real path (and the other way round).
+        assert_eq!(super::project_relative(&link, &real.join("ch/a.tex")).as_deref(), Some("ch/a.tex"));
+        assert_eq!(super::project_relative(&real, &link.join("ch/a.tex")).as_deref(), Some("ch/a.tex"));
+        assert_eq!(super::project_relative(&link.join("ch"), &real.join("other.tex")), None);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&real);
+    }
+
     use super::*;
     #[test]
     fn resolve_rejects_escape() {

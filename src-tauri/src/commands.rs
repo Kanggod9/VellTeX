@@ -657,12 +657,9 @@ pub async fn synctex_inverse(state: St<'_>, path: String, synctex: String, tex_c
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<Option<InverseResult>> {
         let st = synctex_for(&s, &synctex, Path::new(&tex_cwd))?;
         Ok(st.inverse(page, x, y).map(|loc| {
-            let in_project = crate::util::is_within_dir(&r, &loc.file, false);
-            let file = if in_project {
-                crate::util::rel_path(&r, &loc.file)
-            } else {
-                loc.file.to_string_lossy().to_string()
-            };
+            let rel = crate::util::project_relative(&r, &loc.file);
+            let in_project = rel.is_some();
+            let file = rel.unwrap_or_else(|| loc.file.to_string_lossy().to_string());
             InverseResult { file, line: loc.line, column: loc.column, in_project }
         }))
     })
