@@ -1,28 +1,17 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.2
+### What's new in 0.1.3
 
-**Let AI agents work in VellTeX**
+**AI agents**
 
-* Agents such as **Claude Code, OpenAI Codex, Cursor, Gemini CLI, VS Code Copilot** and other
-  [MCP](https://modelcontextprotocol.io) clients can now control VellTeX: open or create projects, read and
-  edit files, compile, read errors with their explanations, look at PDF pages, jump between source and PDF,
-  check spelling and grammar, add citations, use History and Git, and export.
-* The agent works in your window: its edits to open files can be undone with Ctrl+Z and are kept in History,
-  compiles update the PDF, and it can see the file, line and text you have selected ("fix this paragraph").
-  A small indicator shows what the agent is doing.
-* Set it up in **Settings → AI agents**, which shows a ready-to-copy configuration for each agent. Every
-  agent uses the same server, the VellTeX program itself: `velltex mcp`. If VellTeX is not running, the
-  agent's first action starts it.
-* Agents without MCP can use the command line (`velltex agent call compile`) or a local HTTP API; see
-  [agent/README.md](https://github.com/Kanggod9/VellTeX/blob/main/agent/README.md).
-* Only programs running as you on your computer can connect (local connection plus a secret token), and
-  the switch in Settings turns it off completely.
+* Agents now read long files in parts: one read returns at most 2,000 lines or 100,000 characters and tells
+  the agent where to continue. Very large files, such as long bibliographies or generated tables, no longer
+  flood the agent's context, so it keeps track of your task. Short files are read exactly as before.
+* Very long single lines (generated or minified content) are shortened when read; a LaTeX paragraph written
+  on one line is kept whole, so the agent can still edit it.
 
-**Fixes**
-
-* Double-clicking the PDF now jumps to the right file also when the project folder is reached through a
-  symbolic link (on macOS such files were reported as "outside the project").
+AI agents can control VellTeX since 0.1.2: set it up in **Settings → AI agents**, and see
+[agent/README.md](https://github.com/Kanggod9/VellTeX/blob/main/agent/README.md).
 
 ### Downloads
 
