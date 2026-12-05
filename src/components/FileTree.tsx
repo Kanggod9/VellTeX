@@ -86,7 +86,7 @@ export function FileTree() {
     const wasActive = st.activeFile && (st.activeFile === from || st.activeFile.startsWith(from + "/"))
       ? to + st.activeFile.slice(from.length)
       : null;
-    for (const f of affected) st.closeFile(f);
+    for (const f of affected) await st.closeFile(f);
     if (main === from || main.startsWith(from + "/")) {
       await st.updateMeta({ mainFile: to + main.slice(from.length) });
     }
@@ -164,7 +164,7 @@ export function FileTree() {
           // and no pending save can recreate it afterwards.
           await flushUnder(n.path);
           const st = useStore.getState();
-          for (const f of st.openFiles) if (f === n.path || f.startsWith(n.path + "/")) st.closeFile(f);
+          for (const f of st.openFiles) if (f === n.path || f.startsWith(n.path + "/")) await st.closeFile(f);
           await api.deletePath(P, n.path);
           await refreshTree();
         } catch (e) { toast(errMsg(e), "error"); }

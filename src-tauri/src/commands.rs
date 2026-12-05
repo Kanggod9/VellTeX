@@ -453,15 +453,9 @@ fn is_build_output(p: &Path) -> bool {
 pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options: build::CompileOptions) -> CmdResult<build::CompileResult> {
     let r = root(&path)?;
     let s = state.inner().clone();
-    let distro = tokio::task::spawn_blocking({
-        let s = s.clone();
-        move || s.distro()
-    })
-    .await?
-    .ok_or_else(|| anyhow::anyhow!("No TeX distribution found. Open Settings → TeX distribution to install or locate one."))?;
     let key = crate::util::path_key(&r);
 
-    // Cancel the running compile for this project; newest request wins.
+    // Register before any await so slow TeX discovery cannot cancel a newer request.
     let seq = s.compile_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (tx, rx) = watch::channel(false);
     if let Some((_, old)) = s.compiles.lock().insert(key.clone(), (seq, tx)) {
@@ -478,7 +472,18 @@ pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options
         let _ = app2.emit("compile-progress", serde_json::json!({ "project": proj, "stage": p.stage, "pass": p.pass }));
     };
     let mut fmt_job = None;
-    let result = build::compile(&distro, &r, &options, rx, &progress, &mut fmt_job).await;
+    let result = async {
+        let distro = tokio::task::spawn_blocking({
+            let s = s.clone();
+            move || s.distro()
+        })
+        .await?;
+        if *rx.borrow() {
+            return Ok(cancelled_result(&options));
+        }
+        let distro = distro.ok_or_else(|| anyhow::anyhow!("No TeX distribution found. Open Settings → TeX distribution to install or locate one."))?;
+        build::compile(&distro, &r, &options, rx, &progress, &mut fmt_job).await
+    }.await;
     {
         let mut m = s.compiles.lock();
         if m.get(&key).map(|(q, _)| *q == seq).unwrap_or(false) {

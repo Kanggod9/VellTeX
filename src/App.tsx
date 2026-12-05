@@ -25,6 +25,7 @@ function useTheme() {
 export default function App() {
   const init = useStore((s) => s.init);
   const view = useStore((s) => s.view);
+  const projectPath = useStore((s) => s.project?.path);
   const loaded = useStore((s) => s.settingsLoaded);
   const toasts = useStore((s) => s.toasts);
   const dark = useTheme();
@@ -49,7 +50,7 @@ export default function App() {
   if (!loaded) return <div className="pdf-empty"><span className="spinner" /></div>;
   return (
     <>
-      {view === "dashboard" ? <Dashboard /> : <EditorLayout dark={dark} />}
+      {view === "dashboard" ? <Dashboard /> : <EditorLayout key={projectPath} dark={dark} />}
       <Dialogs />
       <AgentActivity />
       <div className="toasts">

@@ -12,7 +12,9 @@ export default function SearchPanel() {
   const [cs, setCs] = useState(false);
   const [re, setRe] = useState(false);
   const [ww, setWw] = useState(false);
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [result, setResult] = useState<{ criteria: string; hits: SearchHit[] } | null>(null);
+  const criteria = JSON.stringify([project?.path, q, re, cs, ww]);
+  const hits = result?.criteria === criteria ? result.hits : null;
   const [busy, setBusy] = useState(false);
 
   const run = async () => {
@@ -20,12 +22,15 @@ export default function SearchPanel() {
     setBusy(true);
     try {
       await flushAll(project.path);
-      setHits(await api.searchProject(project.path, q, re, cs, ww));
+      setResult({ criteria, hits: await api.searchProject(project.path, q, re, cs, ww) });
     } catch (e) { toast(errMsg(e), "error"); } finally { setBusy(false); }
   };
   const grouped = useMemo(() => {
     const m = new Map<string, SearchHit[]>();
-    for (const h of hits ?? []) m.set(h.file, [...(m.get(h.file) ?? []), h]);
+    for (const h of hits ?? []) {
+      if (!m.has(h.file)) m.set(h.file, []);
+      m.get(h.file)!.push(h);
+    }
     return [...m.entries()];
   }, [hits]);
 
@@ -49,9 +54,10 @@ export default function SearchPanel() {
             <input className="input grow" placeholder="Replace with…" value={rep} onChange={(e) => setRep(e.target.value)} />
             <button className="btn small" disabled={!q || !hits?.length} onClick={() => setDialog({
               kind: "confirm", title: "Replace in all files?", okText: "Replace all",
-              message: `Replace ${hits?.length ?? 0} occurrence(s) of "${q}" with "${rep}" in ${grouped.length} file(s)? Previous versions stay in History.`,
+              message: `Replace every occurrence of "${q}" with "${rep}" in the project? Previous versions stay in History.`,
               onOk: async () => {
                 try {
+                  await flushAll(project!.path);
                   const n = await api.replaceProject(project!.path, q, rep, re, cs, ww);
                   for (const f of docs.keys()) await reloadDocFromDisk(project!.path, f);
                   toast(`Replaced ${n} occurrence(s).`, "success");
@@ -70,9 +76,9 @@ export default function SearchPanel() {
             {list.map((h, i) => (
               <div key={i} className="search-hit" onClick={() => openFile(h.file, h.line, h.from)} title={`${h.file}:${h.line}`}>
                 <span className="faint">{h.line}: </span>
-                {h.text.slice(Math.max(0, h.from - 30), h.from)}
-                <mark>{h.text.slice(h.from, h.to)}</mark>
-                {h.text.slice(h.to, h.to + 60)}
+                {h.text.slice(0, h.from - h.previewFrom)}
+                <mark>{h.text.slice(h.from - h.previewFrom, h.to - h.previewFrom)}</mark>
+                {h.text.slice(h.to - h.previewFrom, h.to - h.previewFrom + 60)}
               </div>
             ))}
           </div>

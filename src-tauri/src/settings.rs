@@ -30,9 +30,12 @@ impl SettingsStore {
     /// Deep-merge `patch` into the settings and persist.
     pub fn patch(&self, patch: Value) -> anyhow::Result<Value> {
         let mut v = self.value.write();
-        merge(&mut v, patch);
-        let text = serde_json::to_string_pretty(&*v)?;
+        anyhow::ensure!(patch.is_object(), "settings patch must be an object");
+        let mut next = v.clone();
+        merge(&mut next, patch);
+        let text = serde_json::to_string_pretty(&next)?;
         crate::util::write_atomic(&self.path, text.as_bytes())?;
+        *v = next;
         Ok(v.clone())
     }
 
@@ -89,6 +92,23 @@ impl SettingsStore {
         // Arrays are replaced, not merged.
         self.patch(serde_json::json!({ "recentProjects": list }))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_patch_preserves_the_last_committed_settings() {
+        let initial = serde_json::json!({"theme": "dark"});
+        // A regular file cannot be the parent of settings.json.
+        let store = SettingsStore {
+            path: std::env::current_exe().unwrap().join("settings.json"),
+            value: RwLock::new(initial.clone()),
+        };
+        assert!(store.patch(serde_json::json!({"theme": "light"})).is_err());
+        assert_eq!(store.get(), initial);
+        assert!(store.patch(Value::Null).is_err());
     }
 }
 

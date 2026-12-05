@@ -31,6 +31,9 @@ pub type CmdResult<T> = Result<T, Error>;
 /// Windows `%APPDATA%\VellTeX`, macOS `~/Library/Application Support/VellTeX`,
 /// Linux `$XDG_CONFIG_HOME/VellTeX` (`~/.config/VellTeX`).
 pub fn config_dir() -> PathBuf {
+    if let Some(root) = std::env::var_os("VELLTEX_TEST_PROFILE") {
+        return PathBuf::from(root).join("config");
+    }
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("VellTeX")
 }
 
@@ -39,6 +42,9 @@ pub fn config_dir() -> PathBuf {
 /// [`config_dir`]; the two never use the same names inside it), Linux `$XDG_DATA_HOME/VellTeX`
 /// (`~/.local/share/VellTeX`).
 pub fn local_dir() -> PathBuf {
+    if let Some(root) = std::env::var_os("VELLTEX_TEST_PROFILE") {
+        return PathBuf::from(root).join("data");
+    }
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("VellTeX")
 }
 

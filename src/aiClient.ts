@@ -27,19 +27,32 @@ export function aiConfig() {
 
 export async function askAI(system: string, messages: ChatMessage[], onDelta: (text: string) => void, signal?: { cancel?: () => void }): Promise<AiDone> {
   const requestId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const un = await listen<{ requestId: string; text: string }>("ai-delta", (e) => {
-    if (e.payload.requestId === requestId) onDelta(e.payload.text);
-  });
-  if (signal) signal.cancel = () => { api.aiCancel(requestId); };
+  let cancelled = false;
+  let started = false;
+  const cancel = () => {
+    cancelled = true;
+    if (started) void api.aiCancel(requestId).catch(console.error);
+  };
+  if (signal) signal.cancel = cancel;
+  let unlisten: (() => void) | undefined;
   try {
+    unlisten = await listen<{ requestId: string; text: string }>("ai-delta", (e) => {
+      if (!cancelled && e.payload.requestId === requestId) onDelta(e.payload.text);
+    });
+    if (cancelled) return { requestId, text: "", stopReason: "cancelled", model: null, error: null };
+    started = true;
     return await api.aiChat(requestId, aiConfig(), system, messages);
   } finally {
-    un();
+    if (signal?.cancel === cancel) delete signal.cancel;
+    unlisten?.();
   }
 }
 
 /** Extract the first ```latex fenced block from a reply. */
 export function extractLatexBlock(text: string): string | null {
-  const m = /```(?:latex|tex)?\s*\n([\s\S]*?)```/.exec(text);
-  return m ? m[1].replace(/\n$/, "") : null;
+  const fences = /^ {0,3}(`{3,})([^`\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1`*[ \t]*\r?$/gm;
+  for (const match of text.matchAll(fences)) {
+    if (/^(?:latex|tex)?$/i.test(match[2].trim())) return match[3].replace(/\r?\n$/, "");
+  }
+  return null;
 }

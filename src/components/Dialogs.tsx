@@ -353,6 +353,7 @@ function AiSettings() {
   const a = s.settings.ai;
   const [key, setKey] = useState("");
   const [has, setHas] = useState<boolean | null>(null);
+  const [keyChanges, setKeyChanges] = useState(0);
   const cloud = a.provider === "anthropic" || a.provider === "gemini";
   useEffect(() => {
     let alive = true;
@@ -364,7 +365,7 @@ function AiSettings() {
         .catch(() => { if (alive) setHas(false); });
     }
     return () => { alive = false; };
-  }, [a.provider, cloud]);
+  }, [a.provider, cloud, keyChanges]);
   const models = AI_MODELS[a.provider];
   const validGeminiModel = a.provider === "gemini" && models?.some(([id]) => id === a.model) ? a.model : (DEFAULT_MODEL.gemini);
   const selectedModel = a.provider === "gemini" ? validGeminiModel : a.model;
@@ -429,16 +430,16 @@ function AiSettings() {
           )}
           <label>API key</label>
           <div className="row">
-            <input className="input grow" type="password" placeholder={has ? `•••••••• (saved in ${KEYCHAIN})` : a.provider === "gemini" ? "AIza…" : "sk-ant-…"} value={key} onChange={(e) => setKey(e.target.value)} />
+            <input className="input grow" type="password" placeholder={has ? "•••••••• (key available)" : a.provider === "gemini" ? "AIza…" : "sk-ant-…"} value={key} onChange={(e) => setKey(e.target.value)} />
             <button
               className="btn"
               onClick={() =>
                 api.aiSetKey(a.provider, trimmedKey)
                   .then(() => {
                     setKey("");
-                    setHas(!!trimmedKey);
+                    setKeyChanges(n => n + 1);
                     window.dispatchEvent(new Event("vt-ai-key-changed"));
-                    s.toast(trimmedKey ? "API key saved securely." : "API key removed.", "success");
+                    s.toast(trimmedKey ? "API key saved securely." : "Stored API key removed.", "success");
                   })
                   .catch((err) => s.toast(errMsg(err), "error"))
               }
@@ -659,7 +660,7 @@ function CompatDialog({ onClose }: { onClose: () => void }) {
       <>
         <button className="btn" onClick={async () => {
           const dest = await saveDialog({ defaultPath: `${project?.meta.name}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
-          if (dest && project) api.exportZip(project.path, dest).then((n) => toast(`Saved ${n} files.`, "success"));
+          if (dest && project) useStore.getState().saveAll().then(() => api.exportZip(project.path, dest)).then((n) => toast(`Saved ${n} files.`, "success")).catch(e => toast(errMsg(e), "error"));
         }}><FileArchive size={14} /> Download Overleaf zip</button>
         <button className="btn primary" onClick={onClose}>Done</button>
       </>
@@ -701,7 +702,7 @@ function ShareDialog({ onClose }: { onClose: () => void }) {
                 kind: "confirm", title: `Copy project to ${c.provider}?`, okText: "Copy",
                 message: `A copy of "${p.meta.name}" will be created in ${joinPath(c.path, "VellTeX Projects")} and opened. The original stays where it is.`,
                 onOk: async () => {
-                  try { const np = await api.moveProjectTo(p.path, joinPath(c.path, "VellTeX Projects"), true); await s.closeProject(); s.openProject(np.path); } catch (e) { s.toast(errMsg(e), "error"); }
+                  try { await s.saveAll(); const np = await api.moveProjectTo(p.path, joinPath(c.path, "VellTeX Projects"), true); await s.closeProject(); s.openProject(np.path); } catch (e) { s.toast(errMsg(e), "error"); }
                 },
               })}>Copy to {c.provider}</button>
             ))}

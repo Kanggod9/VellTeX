@@ -6,7 +6,7 @@ import {
   api, errMsg, type CompileOptions, type CompileResult, type EnvInfo, type FileNode, type ProjectInfo,
 } from "./api";
 import { defaultSettings, withDefaults, type Settings } from "./settings";
-import { docs, flushDoc, flushAll, isDirty, closeDoc, reloadDocFromDisk } from "./docs";
+import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk } from "./docs";
 import { clearIndex } from "./editor/projectIndex";
 
 function setWindowTitle(title: string) {
@@ -87,11 +87,11 @@ interface Store {
   refreshTree: () => Promise<void>;
   updateMeta: (patch: Partial<ProjectInfo["meta"]>) => Promise<void>;
   openFile: (file: string, line?: number, col?: number) => Promise<void>;
-  closeFile: (file: string) => void;
+  closeFile: (file: string) => Promise<void>;
   markDirty: () => void;
   saveAll: () => Promise<void>;
 
-  runCompile: (opts?: Partial<CompileOptions> & { auto?: boolean }) => Promise<void>;
+  runCompile: (opts?: Partial<CompileOptions> & { auto?: boolean }) => Promise<CompileResult | undefined>;
   scheduleAutoCompile: () => void;
   stopCompile: () => Promise<void>;
   syncToPdf: (file: string, line: number) => Promise<void>;
@@ -101,6 +101,15 @@ let toastId = 1;
 let autoTimer: number | undefined;
 let listenersReady = false;
 let compileSeq = 0;
+
+// The backend watches one project at a time. A second open/close must wait until the
+// previous transition has committed its documents and finished changing the watcher.
+let transition = Promise.resolve();
+function changeProject(action: () => Promise<void>) {
+  const next = transition.then(action);
+  transition = next.catch(() => {});
+  return next;
+}
 
 export const useStore = create<Store>((set, get) => ({
   env: null,
@@ -131,6 +140,13 @@ export const useStore = create<Store>((set, get) => ({
     api.warmLinter().catch(() => {});
     if (!listenersReady) {
       listenersReady = true;
+      await getCurrentWindow().onCloseRequested(async event => {
+        try {
+          await get().saveAll();
+        } catch {
+          event.preventDefault();
+        }
+      });
       await listen<{ project: string; stage: string }>("compile-progress", (e) => {
         if (e.payload.project === get().project?.path) set((s) => ({ compile: { ...s.compile, stage: e.payload.stage } }));
       });
@@ -144,8 +160,7 @@ export const useStore = create<Store>((set, get) => ({
             if (isDirty(f)) {
               get().toast(`${f} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.`, "error");
             } else {
-              await reloadDocFromDisk(p.path, f);
-              reloaded = true;
+              if (await reloadDocFromDisk(p.path, f)) reloaded = true;
             }
           }
         }
@@ -175,17 +190,28 @@ export const useStore = create<Store>((set, get) => ({
   setRightView: (v) => set({ rightView: v }),
   setIncludeOnly: (files) => set({ includeOnly: files && files.length ? files : null }),
 
-  openProject: async (path) => {
+  openProject: (path) => changeProject(async () => {
     try {
-      window.clearTimeout(autoTimer);
       const prev = get().project;
-      if (prev && prev.path !== path) {
+      if (prev?.path === path) return;
+      window.clearTimeout(autoTimer);
+      if (prev) {
         await get().saveAll();
         await api.cancelCompile(prev.path).catch(() => {});
         await api.closeProject(prev.path).catch(() => {});
       }
-      const info = await api.openProject(path);
-      for (const f of [...docs.keys()]) closeDoc(f);
+      let info: ProjectInfo;
+      try {
+        info = await api.openProject(path);
+        // The old editor is still interactive while the new folder is opening.
+        if (prev) await get().saveAll();
+      } catch (error) {
+        if (prev) await api.openProject(prev.path);
+        throw error;
+      }
+      window.clearTimeout(autoTimer);
+      ++compileSeq;
+      closeAllDocs();
       clearIndex();
       set({
         project: info, view: "editor", openFiles: [], activeFile: null, tree: null, showHistory: false,
@@ -194,23 +220,25 @@ export const useStore = create<Store>((set, get) => ({
       });
       setWindowTitle(`${info.meta.name} — VellTeX`);
       await get().refreshTree();
+      if (get().project?.path !== info.path) return;
       await get().openFile(info.meta.mainFile);
       get().runCompile();
       api.cloudStatus(info.path).then((c) =>
-        set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
+        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
       ).catch(() => {});
     } catch (e) {
       get().toast(errMsg(e), "error");
     }
-  },
+  }),
 
-  closeProject: async () => {
+  closeProject: () => changeProject(async () => {
     window.clearTimeout(autoTimer);
     await get().saveAll();
     await get().stopCompile();
     const p = get().project;
-    if (p) await api.closeProject(p.path).catch(() => {});
-    for (const f of [...docs.keys()]) closeDoc(f);
+    await get().saveAll();
+    window.clearTimeout(autoTimer);
+    closeAllDocs();
     clearIndex();
     setWindowTitle("VellTeX");
     set({
@@ -218,13 +246,15 @@ export const useStore = create<Store>((set, get) => ({
       showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
       compile: { running: false, stage: "", result: null, pdfData: null, pdfPath: null, pdfVersion: 0, pending: false, lastStart: 0, preambleCache: "off", compiledDirtyTick: -1 },
     });
-  },
+    if (p) await api.closeProject(p.path);
+  }),
 
   refreshTree: async () => {
     const p = get().project;
     if (!p) return;
     try {
-      set({ tree: await api.fileTree(p.path) });
+      const tree = await api.fileTree(p.path);
+      if (get().project?.path === p.path) set({ tree });
     } catch (e) {
       get().toast(errMsg(e), "error");
     }
@@ -234,7 +264,7 @@ export const useStore = create<Store>((set, get) => ({
     const p = get().project;
     if (!p) return;
     const info = await api.updateProjectMeta(p.path, { ...p.meta, ...patch });
-    set({ project: info });
+    if (get().project?.path === p.path) set({ project: info });
   },
 
   openFile: async (file, line, col) => {
@@ -248,9 +278,20 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  closeFile: (file) => {
+  closeFile: async (file) => {
     const p = get().project;
-    if (p && isDirty(file)) flushDoc(p.path, file).catch(() => {});
+    const doc = docs.get(file);
+    if (p && doc) {
+      do {
+        try {
+          await flushDoc(p.path, file);
+        } catch (e) {
+          get().toast(`Save failed: ${errMsg(e)}`, "error");
+          throw e;
+        }
+        if (docs.get(file) !== doc || get().project?.path !== p.path) return;
+      } while (isDirty(file));
+    }
     closeDoc(file);
     set((s) => {
       const openFiles = s.openFiles.filter((f) => f !== file);
@@ -265,10 +306,12 @@ export const useStore = create<Store>((set, get) => ({
     const p = get().project;
     if (!p) return;
     try {
+      const dirty = anyDirty();
       await flushAll(p.path);
-      set((s) => ({ dirtyTick: s.dirtyTick + 1 }));
+      if (dirty) set((s) => ({ dirtyTick: s.dirtyTick + 1 }));
     } catch (e) {
       get().toast(`Save failed: ${errMsg(e)}`, "error");
+      throw e;
     }
   },
 
@@ -283,7 +326,16 @@ export const useStore = create<Store>((set, get) => ({
       }
       // Explicit recompile while one is running: newest request wins (backend cancels the old one).
     }
-    await get().saveAll();
+    const my = ++compileSeq;
+    window.clearTimeout(autoTimer);
+    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Saving…", lastStart: Date.now() } }));
+    try {
+      await get().saveAll();
+    } catch {
+      if (my === compileSeq) set((s) => ({ compile: { ...s.compile, running: false, pending: false, stage: "" } }));
+      return;
+    }
+    if (my !== compileSeq || get().project?.path !== project.path) return;
     const compiledTick = get().dirtyTick;
     const meta = project.meta;
     const options: CompileOptions = {
@@ -301,8 +353,7 @@ export const useStore = create<Store>((set, get) => ({
       ...opts,
     };
     delete (options as any).auto;
-    const my = ++compileSeq;
-    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Starting…", lastStart: Date.now() } }));
+    set((s) => ({ compile: { ...s.compile, pending: false, stage: "Starting…" } }));
     try {
       const result = await api.compile(project.path, options);
       if (get().project?.path !== project.path || my !== compileSeq) return;
@@ -314,9 +365,14 @@ export const useStore = create<Store>((set, get) => ({
       let pdfPath = get().compile.pdfPath;
       let pdfVersion = get().compile.pdfVersion;
       if (result.pdf) {
-        pdfData = await api.readPdf(result.pdf);
-        pdfPath = result.pdf;
-        pdfVersion += 1;
+        try {
+          pdfData = await api.readPdf(result.pdf);
+          pdfPath = result.pdf;
+          pdfVersion += 1;
+        } catch (error) {
+          if (my === compileSeq) get().toast(errMsg(error), "error");
+        }
+        if (my !== compileSeq || get().project?.path !== project.path) return;
       }
       set((s) => ({
         compile: { ...s.compile, running: false, stage: "", result, pdfData, pdfPath, pdfVersion, preambleCache: result.preambleCache, compiledDirtyTick: compiledTick },
@@ -330,9 +386,12 @@ export const useStore = create<Store>((set, get) => ({
         // forward sync is triggered by the editor (it knows the cursor line)
         window.dispatchEvent(new CustomEvent("vt-sync-forward"));
       }
+      return result;
     } catch (e) {
-      if (my === compileSeq) set((s) => ({ compile: { ...s.compile, running: false, stage: "" } }));
+      if (my !== compileSeq) return;
+      set((s) => ({ compile: { ...s.compile, running: false, stage: "" } }));
       get().toast(errMsg(e), "error");
+      return undefined;
     } finally {
       if (my === compileSeq && get().compile.pending) {
         set((s) => ({ compile: { ...s.compile, pending: false } }));
@@ -350,8 +409,13 @@ export const useStore = create<Store>((set, get) => ({
   stopCompile: async () => {
     const p = get().project;
     if (!p) return;
-    await api.cancelCompile(p.path);
-    set((s) => ({ compile: { ...s.compile, running: false, stage: "", pending: false } }));
+    window.clearTimeout(autoTimer);
+    const stopping = ++compileSeq;
+    try {
+      await api.cancelCompile(p.path);
+    } finally {
+      if (stopping === compileSeq) set((s) => ({ compile: { ...s.compile, running: false, stage: "", pending: false } }));
+    }
   },
 
   syncToPdf: async (file, line) => {

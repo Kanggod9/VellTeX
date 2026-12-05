@@ -34,6 +34,8 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -42,12 +44,19 @@ jobs:
       - name: Install npm packages
         run: npm ci
 
-      - name: Typecheck and build the frontend
+      - name: Frontend regression tests
+        run: npm test
+
+      - name: Strict typecheck and production build
         run: npm run build
+
+      - name: Rust correctness and suspicious-code lints
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -D clippy::suspicious
 
       - name: Rust tests
         working-directory: src-tauri
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       # The MCP server and CLI run inside the VellTeX executable before any window opens, so this works
       # on headless runners. VELLTEX_MCP_NO_LAUNCH keeps the tool call from starting the app.
@@ -115,10 +124,14 @@ jobs:
       - name: Build VellTeX (debug, with the UI embedded)
         run: npx tauri build --debug --no-bundle
 
+      - name: Verify compiler exit codes and JSON output
+        run: npm run test:cli
+
       - name: Run the agent end-to-end test
         shell: bash
         env:
           VELLTEX_AGENT_DIR: ${{ runner.temp }}/vt-agent
+          VELLTEX_TEST_PROFILE: ${{ runner.temp }}/vt-profile
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |

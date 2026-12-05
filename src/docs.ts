@@ -3,6 +3,7 @@ import type { EditorState } from "@codemirror/state";
 import { api } from "./api";
 
 export interface Doc {
+  project: string;
   file: string;
   state: EditorState | null; // null until the editor creates it
   text: string; // initial / last-loaded text
@@ -12,6 +13,7 @@ export interface Doc {
 }
 
 export const docs = new Map<string, Doc>();
+const loading = new Map<string, { project: string; promise: Promise<Doc> }>();
 const listeners = new Set<(file: string) => void>();
 
 export function onDocReplaced(fn: (file: string) => void) {
@@ -21,11 +23,18 @@ export function onDocReplaced(fn: (file: string) => void) {
 
 export async function loadDoc(project: string, file: string): Promise<Doc> {
   const existing = docs.get(file);
-  if (existing) return existing;
-  const text = await api.readText(project, file);
-  const d: Doc = { file, state: null, text, savedText: text, loadedAt: Date.now() };
-  docs.set(file, d);
-  return d;
+  if (existing?.project === project) return existing;
+  const pending = loading.get(file);
+  if (pending?.project === project) return pending.promise;
+  const promise = api.readText(project, file).then(text => {
+    const doc: Doc = { project, file, state: null, text, savedText: text, loadedAt: Date.now() };
+    if (loading.get(file)?.promise === promise) docs.set(file, doc);
+    return doc;
+  }).finally(() => {
+    if (loading.get(file)?.promise === promise) loading.delete(file);
+  });
+  loading.set(file, { project, promise });
+  return promise;
 }
 
 export function currentText(file: string): string | null {
@@ -52,18 +61,18 @@ export function flushDoc(project: string, file: string): Promise<void> {
   // Capture the document now: the caller may close it (closeDoc) before the queued write runs,
   // e.g. closing a tab right after typing. The write must still happen.
   const captured = docs.get(file);
-  if (captured) window.clearTimeout(captured.saveTimer);
+  if (!captured || captured.project !== project) return Promise.resolve();
+  window.clearTimeout(captured.saveTimer);
   const prev = inFlight.get(file) ?? Promise.resolve();
   const next = prev
     .catch(() => {})
     .then(async () => {
-      const d = docs.get(file) ?? captured;
-      if (!d) return;
+      const d = captured;
       window.clearTimeout(d.saveTimer);
       const t = d.state ? d.state.doc.toString() : d.text;
       if (t === d.savedText) return;
       await api.writeText(project, file, t);
-      if (docs.get(file) === d) d.savedText = t;
+      d.savedText = t;
     });
   const tracked = next.finally(() => {
     if (inFlight.get(file) === tracked) inFlight.delete(file);
@@ -73,7 +82,9 @@ export function flushDoc(project: string, file: string): Promise<void> {
 }
 
 export async function flushAll(project: string): Promise<void> {
-  await Promise.all([...docs.keys()].map((f) => flushDoc(project, f)));
+  do {
+    await Promise.all([...docs.keys()].map((f) => flushDoc(project, f)));
+  } while ([...docs.values()].some(d => d.project === project && isDirty(d.file)));
 }
 
 export function scheduleSave(project: string, file: string, ms: number, after?: () => void) {
@@ -86,9 +97,15 @@ export function scheduleSave(project: string, file: string, ms: number, after?: 
 }
 
 export function closeDoc(file: string) {
+  loading.delete(file);
   const d = docs.get(file);
   if (d) window.clearTimeout(d.saveTimer);
   docs.delete(file);
+}
+
+export function closeAllDocs() {
+  loading.clear();
+  for (const file of docs.keys()) closeDoc(file);
 }
 
 /** Replace an open document's content in-place and notify the active editor view. */
@@ -105,8 +122,10 @@ export function replaceDocText(file: string, text: string) {
 /** Replace a clean document's content with what is on disk (external change). */
 export async function reloadDocFromDisk(project: string, file: string) {
   const d = docs.get(file);
-  if (!d) return;
+  if (!d || d.project !== project || isDirty(file)) return false;
+  const before = d.savedText;
   const text = await api.readText(project, file);
-  if (text === d.savedText) return;
+  if (docs.get(file) !== d || isDirty(file) || d.savedText !== before || text === before) return false;
   replaceDocText(file, text);
+  return true;
 }

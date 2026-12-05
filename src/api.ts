@@ -93,7 +93,7 @@ export interface WordCount {
   words: number; headerWords: number; captionWords: number; headers: number; floats: number;
   mathInline: number; mathDisplay: number; characters: number; sections: SectionCount[]; files: string[];
 }
-export interface SearchHit { file: string; line: number; from: number; to: number; text: string }
+export interface SearchHit { file: string; line: number; from: number; to: number; previewFrom: number; text: string }
 export interface HistoryEntry { ts: number; file: string; hash: string; size: number; label?: string; added: number; removed: number }
 export interface DiffLine { kind: "eq" | "add" | "del"; oldLine: number | null; newLine: number | null; text: string }
 export interface GitFile { path: string; status: string; conflicted: boolean }

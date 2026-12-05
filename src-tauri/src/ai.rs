@@ -70,7 +70,7 @@ pub fn set_key(provider: &str, key: &str) -> anyhow::Result<()> {
     let trimmed = key.trim();
     let e = keyring::Entry::new(KEYRING_SERVICE, provider)?;
     if trimmed.is_empty() {
-        let _ = e.delete_credential();
+        remove_key(&e)?;
     } else {
         if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
             anyhow::bail!("API key must contain only visible ASCII characters (no spaces or line breaks).");
@@ -78,6 +78,13 @@ pub fn set_key(provider: &str, key: &str) -> anyhow::Result<()> {
         e.set_password(trimmed)?;
     }
     Ok(())
+}
+
+fn remove_key(entry: &keyring::Entry) -> keyring::Result<()> {
+    match entry.delete_credential() {
+        Err(keyring::Error::NoEntry) => Ok(()),
+        result => result,
+    }
 }
 
 pub fn get_key(provider: &str) -> Option<String> {
@@ -205,11 +212,18 @@ where
     F: FnMut(&str) -> anyhow::Result<()>,
 {
     let text = String::from_utf8_lossy(raw);
-    for line in text.lines() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(data) = line.strip_prefix("data:") {
-            on_event(data.trim())?;
+    let mut fields = text.lines().filter_map(|line| {
+        if line == "data" { return Some(""); }
+        let value = line.strip_prefix("data:")?;
+        Some(value.strip_prefix(' ').unwrap_or(value))
+    });
+    if let Some(first) = fields.next() {
+        let mut data = first.to_owned();
+        for field in fields {
+            data.push('\n');
+            data.push_str(field);
         }
+        on_event(&data)?;
     }
     Ok(())
 }
@@ -816,6 +830,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removing_a_key_is_idempotent_but_reports_store_failures() {
+        use keyring::mock::MockCredential;
+        let entry = keyring::Entry::new_with_credential(Box::new(MockCredential::default()));
+        entry.set_password("test-only").unwrap();
+        let mock = entry.get_credential().downcast_ref::<MockCredential>().unwrap();
+        mock.set_error(keyring::Error::PlatformFailure(std::io::Error::other("store unavailable").into()));
+        assert!(remove_key(&entry).is_err());
+        assert_eq!(entry.get_password().unwrap(), "test-only");
+        remove_key(&entry).unwrap();
+        remove_key(&entry).unwrap();
+    }
+
+    #[test]
     fn gemini_model_ids_are_validated() {
         assert_eq!(gemini_model("gemini-4-neon").unwrap(), "gemini-4-neon");
         assert_eq!(gemini_model("gemini-4-carbon").unwrap(), "gemini-4-carbon");
@@ -905,6 +932,16 @@ mod tests {
         assert_eq!(find_sse_boundary(b"data: a\n\ndata: b"), Some((7, 2)));
         assert_eq!(find_sse_boundary(b"data: a\r\n\r\ndata: b"), Some((7, 4)));
         assert_eq!(find_sse_boundary(b"data: a\r\n"), None);
+    }
+
+    #[test]
+    fn multiline_sse_delivers_one_complete_provider_payload() {
+        let mut events = Vec::new();
+        dispatch_sse_event(b": keepalive\r\ndata: {\r\ndata:  \"text\":\"latex\"}", &mut |data| {
+            events.push(serde_json::from_str::<serde_json::Value>(data)?);
+            Ok(())
+        }).unwrap();
+        assert_eq!(events, vec![serde_json::json!({"text": "latex"})]);
     }
 
     #[test]
