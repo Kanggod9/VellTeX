@@ -140,14 +140,6 @@ async function applyChanges(file: string, changes: { from: number; to: number; i
   return after;
 }
 
-async function until(cond: () => boolean, timeoutMs: number) {
-  const end = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
 function hintText(e: LogEntry): string | undefined {
   if (!e.hint) return undefined;
   const fix = e.hint.suggestions[0] ?? e.hint.explanation;
@@ -526,15 +518,12 @@ export const handlers: Record<string, Handler> = {
   async compile({ wait, clean, draft, maxEntries }) {
     project();
     const st = useStore.getState();
-    const started = Date.now();
     const run = st.runCompile({ ...(clean ? { clean: true } : {}), ...(draft ? { draft: true } : {}) });
     if (wait === false) return { started: true, note: "Call get_state or compile again to see the result." };
-    await run;
-    await until(() => !useStore.getState().compile.running, 900_000);
-    const c = useStore.getState().compile;
-    if (!c.result || c.lastStart < started - 50) throw new Error("The compile did not produce a result (cancelled or replaced). Try again.");
-    const stale = (c.result.status === "failure" || c.result.status === "timeout") && !!c.pdfData;
-    return compileSummary(c.result, maxEntries ?? 30, stale);
+    const result = await run;
+    if (!result) throw new Error("The compile did not produce a result. Check the editor for errors or cancellation.");
+    const stale = (result.status === "failure" || result.status === "timeout") && !!useStore.getState().compile.pdfData;
+    return compileSummary(result, maxEntries ?? 30, stale);
   },
 
   async stop_compile() {

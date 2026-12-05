@@ -188,6 +188,41 @@ test("a PDF read completing after Stop cannot publish its result", async () => {
   assert.equal(state().compile.pdfPath, null);
 });
 
+test("an automatic compile cannot replace an explicit compile while it saves", async () => {
+  const saving = Promise.withResolvers(), saved = Promise.withResolvers();
+  const modes = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "read_text") return "original";
+    if (cmd === "write_text") { saving.resolve(); return saved.promise; }
+    if (cmd === "compile") {
+      modes.push(args.options.clean);
+      return { status: "failure", entries: [], rawLog: "undefined macro" };
+    }
+    throw Error(cmd);
+  });
+  (await documents.loadDoc("A", file)).text = "edited";
+  const explicit = state().runCompile({ clean: true });
+  await saving.promise;
+  const automatic = state().runCompile({ auto: true });
+  saved.resolve();
+  const [result] = await Promise.all([explicit, automatic]);
+  assert.equal(result?.rawLog, "undefined macro");
+  assert.equal(modes[0], true);
+});
+
+test("a preview read error preserves the TeX diagnostics and log", async () => {
+  const failure = { status: "error", entries: [{ level: "error", line: 1 }], rawLog: "undefined macro", pdf: "partial.pdf" };
+  mockIPC(cmd => {
+    if (cmd === "compile") return failure;
+    if (cmd === "read_pdf") throw Error("PDF unavailable");
+    throw Error(cmd);
+  });
+  assert.deepEqual(await state().runCompile(), failure);
+  assert.deepEqual(state().compile.result, failure);
+  assert.equal(state().compile.pdfPath, null);
+  assert.ok(state().toasts.some(t => t.text.includes("PDF unavailable")));
+});
+
 test("project indexing keeps bibliography fields inside their entry", () => {
   const long = "x".repeat(3200);
   const [first, second] = parseBib("refs.bib", `@book{a,title={First}}\n@article(b,abstract={${long}},author="Ada",year={2025})`);

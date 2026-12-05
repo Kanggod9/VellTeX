@@ -91,7 +91,7 @@ interface Store {
   markDirty: () => void;
   saveAll: () => Promise<void>;
 
-  runCompile: (opts?: Partial<CompileOptions> & { auto?: boolean }) => Promise<void>;
+  runCompile: (opts?: Partial<CompileOptions> & { auto?: boolean }) => Promise<CompileResult | undefined>;
   scheduleAutoCompile: () => void;
   stopCompile: () => Promise<void>;
   syncToPdf: (file: string, line: number) => Promise<void>;
@@ -327,6 +327,8 @@ export const useStore = create<Store>((set, get) => ({
       // Explicit recompile while one is running: newest request wins (backend cancels the old one).
     }
     const my = ++compileSeq;
+    window.clearTimeout(autoTimer);
+    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Saving…", lastStart: Date.now() } }));
     try {
       await get().saveAll();
     } catch {
@@ -351,7 +353,7 @@ export const useStore = create<Store>((set, get) => ({
       ...opts,
     };
     delete (options as any).auto;
-    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Starting…", lastStart: Date.now() } }));
+    set((s) => ({ compile: { ...s.compile, pending: false, stage: "Starting…" } }));
     try {
       const result = await api.compile(project.path, options);
       if (get().project?.path !== project.path || my !== compileSeq) return;
@@ -363,10 +365,14 @@ export const useStore = create<Store>((set, get) => ({
       let pdfPath = get().compile.pdfPath;
       let pdfVersion = get().compile.pdfVersion;
       if (result.pdf) {
-        pdfData = await api.readPdf(result.pdf);
+        try {
+          pdfData = await api.readPdf(result.pdf);
+          pdfPath = result.pdf;
+          pdfVersion += 1;
+        } catch (error) {
+          if (my === compileSeq) get().toast(errMsg(error), "error");
+        }
         if (my !== compileSeq || get().project?.path !== project.path) return;
-        pdfPath = result.pdf;
-        pdfVersion += 1;
       }
       set((s) => ({
         compile: { ...s.compile, running: false, stage: "", result, pdfData, pdfPath, pdfVersion, preambleCache: result.preambleCache, compiledDirtyTick: compiledTick },
@@ -380,10 +386,12 @@ export const useStore = create<Store>((set, get) => ({
         // forward sync is triggered by the editor (it knows the cursor line)
         window.dispatchEvent(new CustomEvent("vt-sync-forward"));
       }
+      return result;
     } catch (e) {
       if (my !== compileSeq) return;
       set((s) => ({ compile: { ...s.compile, running: false, stage: "" } }));
       get().toast(errMsg(e), "error");
+      return undefined;
     } finally {
       if (my === compileSeq && get().compile.pending) {
         set((s) => ({ compile: { ...s.compile, pending: false } }));
@@ -401,6 +409,7 @@ export const useStore = create<Store>((set, get) => ({
   stopCompile: async () => {
     const p = get().project;
     if (!p) return;
+    window.clearTimeout(autoTimer);
     const stopping = ++compileSeq;
     try {
       await api.cancelCompile(p.path);
