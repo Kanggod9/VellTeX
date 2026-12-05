@@ -53,7 +53,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       });
     },
     onCompile: () => useStore.getState().runCompile(),
-    onSave: () => useStore.getState().saveAll().then(() => useStore.getState().runCompile()),
+    onSave: () => useStore.getState().runCompile(),
     onSyncForward: () => syncForward(),
     onCursor: () => {
       const v = viewRef.current;
@@ -202,6 +202,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     useStore.getState().syncToPdf(f, currentLine(v.state));
   }
 
+  const closeTab = (file: string) => s.closeFile(file).catch(() => {}); // closeFile shows the save error
   const v = () => viewRef.current!;
   const isBinary = activeFile ? BINARY_EXT.test(activeFile) : false;
   const visual = settings.editor.visual;
@@ -210,10 +211,10 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     <div className="editor-pane">
       <div className="tabs">
         {openFiles.map((f) => (
-          <div key={f} className={`tab ${f === activeFile ? "active" : ""}`} onClick={() => s.openFile(f)} title={f} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); s.closeFile(f); } }}>
+          <div key={f} className={`tab ${f === activeFile ? "active" : ""}`} onClick={() => s.openFile(f)} title={f} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(f); } }}>
             <span className="tname">{f.split("/").pop()}</span>
             {isDirty(f) ? <span className="dirty" title="Unsaved (autosaves in a moment)" /> : null}
-            <span className="x" onClick={(e) => { e.stopPropagation(); s.closeFile(f); }}><X size={13} /></span>
+            <span className="x" onClick={(e) => { e.stopPropagation(); closeTab(f); }}><X size={13} /></span>
           </div>
         ))}
       </div>

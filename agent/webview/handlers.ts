@@ -494,7 +494,7 @@ export const handlers: Record<string, Handler> = {
     // Save open documents first so no later autosave recreates the old path.
     await st.saveAll();
     const affected = st.openFiles.filter((f) => f === a || f.startsWith(a + "/"));
-    for (const f of affected) st.closeFile(f);
+    for (const f of affected) await st.closeFile(f);
     await api.renamePath(p.path, a, b);
     await st.refreshTree();
     for (const f of affected) await st.openFile(b + f.slice(a.length));
@@ -508,7 +508,7 @@ export const handlers: Record<string, Handler> = {
     if (f === p.meta.mainFile) throw new Error(`${f} is the project's main file; change mainFile with project_settings first.`);
     const st = useStore.getState();
     await st.saveAll();
-    for (const o of st.openFiles.filter((x) => x === f || x.startsWith(f + "/"))) st.closeFile(o);
+    for (const o of st.openFiles.filter((x) => x === f || x.startsWith(f + "/"))) await st.closeFile(o);
     await api.deletePath(p.path, f);
     await st.refreshTree();
     return { deleted: f, recoverable: "from the system trash" };

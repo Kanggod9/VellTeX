@@ -93,8 +93,9 @@ async fn main() -> anyhow::Result<()> {
             }
             if let Some(job) = fmt {
                 let ms = build::build_preamble_format(job).await;
-                println!("  preamble format: {:?}", ms.map_err(|e| e.to_string()));
+                eprintln!("  preamble format: {:?}", ms.map_err(|e| e.to_string()));
             }
+            anyhow::ensure!(r.status == "success", "compile ended with status {}", r.status);
         }
         "bench" => {
             let runs: usize = arg(&args, "--runs").and_then(|s| s.parse().ok()).unwrap_or(5);

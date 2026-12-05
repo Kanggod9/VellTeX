@@ -3,7 +3,7 @@ import { Sparkles, Send, Square, Trash2, Wand2, KeyRound, ClipboardPaste } from 
 import { useStore } from "../store";
 import { api, type ChatMessage } from "../api";
 import { askAI, extractLatexBlock, SYSTEM_LATEX } from "../aiClient";
-import { getActiveView } from "../editor/commands";
+import { getActiveView, getActiveViewFile } from "../editor/commands";
 import { currentText } from "../docs";
 import { KEYCHAIN } from "../platform";
 
@@ -17,21 +17,20 @@ const QUICK = [
 ];
 
 // Conversations survive switching side panels (the panel unmounts), one per project.
-const chatCache = new Map<string, ChatMessage[]>();
+type Selection = { file: string; from: number; to: number; text: string };
+type Turn = ChatMessage & { selection?: Selection | null };
+const chatCache = new Map<string, Turn[]>();
 
 export default function AiPanel() {
   const { settings, setDialog, project, activeFile } = useStore();
   const chatKey = project?.path ?? "";
-  const [msgs, setMsgs] = useState<ChatMessage[]>(() => chatCache.get(chatKey) ?? []);
+  const [msgs, setMsgs] = useState<Turn[]>(() => chatCache.get(chatKey) ?? []);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [useFile, setUseFile] = useState(true);
   const cancel = useRef<{ cancel?: () => void }>({});
   const listRef = useRef<HTMLDivElement>(null);
-  const selRef = useRef<{ from: number; to: number; text: string } | null>(null);
-
-  const chatKeyRef = useRef(chatKey);
 
   useEffect(() => {
     let alive = true;
@@ -53,19 +52,8 @@ export default function AiPanel() {
   }, [settings.ai.provider]);
 
   useEffect(() => {
-    if (chatKeyRef.current !== chatKey) {
-      cancel.current.cancel?.();
-      chatKeyRef.current = chatKey;
-      setBusy(false);
-      setMsgs(chatCache.get(chatKey) ?? []);
-    }
-  }, [chatKey]);
-
-  useEffect(() => {
     listRef.current?.scrollTo({ top: 1e9 });
-    if (chatKeyRef.current === chatKey) {
-      chatCache.set(chatKey, msgs);
-    }
+    chatCache.set(chatKey, msgs);
   }, [msgs, chatKey]);
   // Leaving the panel stops a running answer (no hidden stream keeps using tokens); the partial
   // answer stays in the conversation.
@@ -73,16 +61,14 @@ export default function AiPanel() {
 
   const selection = () => {
     const v = getActiveView();
-    if (!v) return null;
+    if (!v || !activeFile || getActiveViewFile() !== activeFile) return null;
     const r = v.state.selection.main;
-    return r.empty ? null : { from: r.from, to: r.to, text: v.state.sliceDoc(r.from, r.to) };
+    return r.empty ? null : { file: activeFile, from: r.from, to: r.to, text: v.state.sliceDoc(r.from, r.to) };
   };
 
   const send = async (text: string) => {
     if (!text.trim() || busy) return;
-    const sentKey = chatKey;
     const sel = selection();
-    selRef.current = sel;
     let ctx = "";
     if (sel) ctx += `Selected LaTeX (from ${activeFile}):\n\`\`\`latex\n${sel.text}\n\`\`\`\n\n`;
     else if (useFile && activeFile) {
@@ -92,20 +78,18 @@ export default function AiPanel() {
     const userMsg: ChatMessage = { role: "user", content: text };
     const cleanPrev = msgs.filter((m) => !(m.role === "assistant" && (!m.content.trim() || m.content.startsWith("⚠ "))));
     const history = [...msgs, userMsg];
-    setMsgs([...history, { role: "assistant", content: "" }]);
+    setMsgs([...history, { role: "assistant", content: "", selection: sel }]);
     setInput("");
     setBusy(true);
-    const apiMsgs: ChatMessage[] = [...cleanPrev, { role: "user", content: ctx + text }];
+    const apiMsgs: ChatMessage[] = [...cleanPrev.map(({ role, content }) => ({ role, content })), { role: "user", content: ctx + text }];
     const done = await askAI(SYSTEM_LATEX + `\nProject: ${project?.meta.name}, compiler ${project?.meta.engine}.`, apiMsgs, (d) => {
-      if (chatKeyRef.current !== sentKey) return;
       setMsgs((m) => {
         if (!m.length) return m;
         const c = [...m];
-        c[c.length - 1] = { role: "assistant", content: c[c.length - 1].content + d };
+        c[c.length - 1] = { ...c[c.length - 1], content: c[c.length - 1].content + d };
         return c;
       });
     }, cancel.current).catch((e) => ({ error: String(e), text: "", stopReason: null, requestId: "", model: null }));
-    if (chatKeyRef.current !== sentKey) return;
     if (done.error) {
       setMsgs((m) => {
         if (!m.length) return m;
@@ -120,7 +104,7 @@ export default function AiPanel() {
         if (last.role !== "assistant" || last.content) return m;
         if (done.text) {
           const c = [...m];
-          c[c.length - 1] = { role: "assistant", content: done.text };
+          c[c.length - 1] = { ...last, content: done.text };
           return c;
         }
         // Cancelled before any text arrived: drop the empty assistant bubble.
@@ -130,12 +114,16 @@ export default function AiPanel() {
     setBusy(false);
   };
 
-  const apply = (text: string) => {
+  const apply = (turn: Turn) => {
     const v = getActiveView();
-    const code = extractLatexBlock(text) ?? text;
-    if (!v) return;
-    const sel = selRef.current;
-    const r = sel && v.state.sliceDoc(sel.from, sel.to) === sel.text ? sel : v.state.selection.main;
+    const code = extractLatexBlock(turn.content);
+    if (!v || !activeFile || activeFile !== getActiveViewFile() || code === null) return;
+    const sel = turn.selection;
+    if (sel && (sel.file !== activeFile || sel.to > v.state.doc.length || v.state.sliceDoc(sel.from, sel.to) !== sel.text)) {
+      useStore.getState().toast(`The original selection in ${sel.file} is unavailable. Copy the suggestion to apply it manually.`);
+      return;
+    }
+    const r = sel ?? v.state.selection.main;
     v.dispatch({ changes: { from: r.from, to: r.to, insert: code }, scrollIntoView: true });
     v.focus();
   };
@@ -170,7 +158,7 @@ export default function AiPanel() {
             <MessageBody text={m.content || (busy && i === msgs.length - 1 ? "…" : "")} />
             {m.role === "assistant" && m.content && !busy && extractLatexBlock(m.content) && (
               <div className="row" style={{ marginTop: 6 }}>
-                <button className="btn small" onClick={() => apply(m.content)}><ClipboardPaste size={12} /> {selRef.current ? "Replace selection" : "Insert at cursor"}</button>
+                <button className="btn small" onClick={() => apply(m)}><ClipboardPaste size={12} /> {m.selection ? "Replace selection" : "Insert at cursor"}</button>
                 <button className="btn small ghost" onClick={() => navigator.clipboard.writeText(extractLatexBlock(m.content) ?? "")}>Copy</button>
               </div>
             )}

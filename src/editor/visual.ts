@@ -8,7 +8,7 @@ import { katexMacros } from "./projectIndex";
 
 class MathWidget extends WidgetType {
   constructor(readonly tex: string) { super(); }
-  eq(o: MathWidget) { return o.tex === this.tex; }
+  override eq(o: MathWidget) { return o.tex === this.tex; }
   toDOM() {
     const s = document.createElement("span");
     s.className = "cm-vis-math";
@@ -19,12 +19,12 @@ class MathWidget extends WidgetType {
     }
     return s;
   }
-  ignoreEvent() { return false; }
+  override ignoreEvent() { return false; }
 }
 
 class BulletWidget extends WidgetType {
   constructor(readonly label: string) { super(); }
-  eq(o: BulletWidget) { return o.label === this.label; }
+  override eq(o: BulletWidget) { return o.label === this.label; }
   toDOM() {
     const s = document.createElement("span");
     s.className = "cm-vis-bullet";

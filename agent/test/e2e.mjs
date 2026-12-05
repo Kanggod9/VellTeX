@@ -20,27 +20,40 @@ if (!exe) {
   process.exit(2);
 }
 
-const child = spawn(exe, ["mcp"], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
+const child = spawn(exe, ["mcp"], { stdio: ["pipe", "pipe", "inherit"], env: process.env, windowsHide: true });
 const rl = readline.createInterface({ input: child.stdout });
 const waiting = new Map();
 let nextId = 1;
+let transportError;
+function disconnect(error) {
+  transportError = error;
+  for (const request of waiting.values()) request.reject(error);
+  waiting.clear();
+}
+child.on("error", disconnect);
+child.on("close", (code, signal) => disconnect(new Error(`MCP exited (${signal ?? code})`)));
+child.stdin.on("error", disconnect);
 rl.on("line", (line) => {
   const msg = JSON.parse(line);
   const w = waiting.get(msg.id);
   if (w) {
     waiting.delete(msg.id);
-    w(msg);
+    w.resolve(msg);
   }
 });
 function rpc(method, params) {
   const id = nextId++;
-  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  if (transportError) return Promise.reject(transportError);
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`${method} timed out`)), 600_000);
-    waiting.set(id, (m) => {
-      clearTimeout(t);
-      resolve(m);
+    const t = setTimeout(() => {
+      waiting.delete(id);
+      reject(new Error(`${method} timed out`));
+    }, 600_000);
+    waiting.set(id, {
+      resolve(msg) { clearTimeout(t); resolve(msg); },
+      reject(error) { clearTimeout(t); reject(error); },
     });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   });
 }
 

@@ -50,9 +50,12 @@ for (const [cmd, a, b] of steps) {
         try { await find(a); break; } catch (e) { if (Date.now() > end) throw e; await new Promise((r) => setTimeout(r, 200)); }
       }
     } else if (cmd === "eval") console.log(JSON.stringify(await page.evaluate(a)));
+    else throw new Error(`Unknown UI step: ${cmd}`);
     console.error(`ok: ${cmd} ${a ?? ""}`);
   } catch (e) {
+    process.exitCode = 1;
     console.error(`FAIL: ${cmd} ${a ?? ""}: ${e.message}`);
+    break;
   }
 }
 await browser.disconnect();

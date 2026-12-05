@@ -125,6 +125,12 @@ velltex-cli docx-import <file.docx> <new-folder>       # Word → LaTeX
 velltex-cli docx-export <project-folder> <out.docx>    # LaTeX → Word
 ```
 
+### Running the checks
+
+`npm run check` runs strict TypeScript checks, frontend regressions, the production build, Rust Clippy correctness and suspicious-code checks, and the Rust workspace tests. The native checks require the desktop build dependencies listed above. `npm test` runs the frontend tests with mocked desktop IPC.
+
+With full TeX Live on PATH, `npm run test:templates` compiles each bundled template, runs its declared bibliography tool, and checks the final PDF and references. Set `TEX_BIN` to use a portable TeX installation. `npm run test:cli` builds the debug CLI and checks its JSON output and exit codes for both valid and invalid LaTeX. The desktop end-to-end test in `agent/test/e2e.mjs` exercises a running app through the agent interface. CI runs it on Linux and macOS.
+
 ### Repository layout
 
 ```

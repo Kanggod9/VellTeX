@@ -30,21 +30,21 @@ function flatten(n: FileNode, out: string[]) {
 
 const LABEL_RE = /\\label\{([^}]+)\}/g;
 const MACRO_RE = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator)\*?\s*\{?\\([a-zA-Z@]+)\}?\s*(?:\[(\d)\])?(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g;
-const DEF_RE = /\\def\\([a-zA-Z@]+)(#\d)*\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
+const DEF_RE = /\\def\\([a-zA-Z@]+)((?:#\d)*)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
 
 function parseTexFile(file: string, text: string): { labels: LabelEntry[]; macros: MacroEntry[] } {
   const labels: LabelEntry[] = [];
   const macros: MacroEntry[] = [];
-  const lines = text.split("\n");
-  lines.forEach((l, i) => {
-    const code = l.replace(/(^|[^\\])%.*$/, "$1");
+  const lines = text.split("\n").map(line => line.replace(/(^|[^\\])((?:\\\\)*)%.*$/, "$1$2"));
+  lines.forEach((code, i) => {
     let m: RegExpExecArray | null;
     LABEL_RE.lastIndex = 0;
     while ((m = LABEL_RE.exec(code))) {
-      labels.push({ label: m[1], file, line: i + 1, context: l.trim().slice(0, 80) });
+      labels.push({ label: m[1], file, line: i + 1, context: code.trim().slice(0, 80) });
     }
   });
   let m: RegExpExecArray | null;
+  text = lines.join("\n");
   MACRO_RE.lastIndex = 0;
   while ((m = MACRO_RE.exec(text))) macros.push({ name: m[1], args: m[2] ? Number(m[2]) : 0, body: m[3] });
   DEF_RE.lastIndex = 0;
@@ -88,17 +88,29 @@ export function clearIndex() {
 
 export function parseBib(file: string, text: string): BibEntry[] {
   const out: BibEntry[] = [];
-  const re = /@(\w+)\s*[{(]\s*([^,\s]+)\s*,/g;
+  const re = /@(\w+)\s*([{(])\s*([^,\s]+)\s*,/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     const type = m[1].toLowerCase();
     if (type === "comment" || type === "string" || type === "preamble") continue;
-    const body = text.slice(m.index, m.index + 3000);
+    const start = re.lastIndex;
+    const closing = m[2] === "(" ? ")" : "}";
+    let depth = 0, quoted = false, end = start;
+    for (; end < text.length; end++) {
+      const ch = text[end];
+      if (ch === "\\") { end++; continue; }
+      if (!depth && ch === '"') quoted = !quoted;
+      if (!depth && !quoted && ch === closing) break;
+      if (ch === "{") depth++;
+      if (ch === "}" && depth) depth--;
+    }
+    const body = text.slice(start, end);
+    re.lastIndex = end + 1;
     const field = (name: string) => {
       const f = new RegExp(`\\b${name}\\s*=\\s*[{"]((?:[^{}"]|\\{[^{}]*\\})*)[}"]`, "i").exec(body);
       return f ? f[1].replace(/[{}]/g, "").replace(/\s+/g, " ").trim() : "";
     };
-    out.push({ key: m[2], type, title: field("title"), author: field("author"), year: field("year") || field("date").slice(0, 4), file });
+    out.push({ key: m[3], type, title: field("title"), author: field("author"), year: field("year") || field("date").slice(0, 4), file });
   }
   return out;
 }
@@ -149,7 +161,6 @@ export async function rebuildIndex(project: string, tree: FileNode | null) {
       if (open !== null) return [f, open] as const;
       try {
         const t = await api.readText(project, f);
-        cache.set(f, t);
         return [f, t] as const;
       } catch {
         return [f, cache.get(f) ?? ""] as const;
@@ -163,6 +174,7 @@ export async function rebuildIndex(project: string, tree: FileNode | null) {
   for (const [f, t0] of texts) {
     // Open documents may have been edited while files were being read: index their current text.
     const t = currentText(f) ?? t0;
+    cache.set(f, t);
     if (/\.bib$/i.test(f)) parsedBib.set(f, parseBib(f, t));
     else parsedTex.set(f, parseTexFile(f, t));
   }

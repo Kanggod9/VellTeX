@@ -41,7 +41,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
       if (e.defaultPrevented) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === "Enter") { e.preventDefault(); s.runCompile(); }
-      else if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); s.saveAll().then(() => s.runCompile()); }
+      else if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); s.runCompile(); }
       else if (mod && e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); s.setSidePanel("search"); }
       else if (mod && e.key === ",") { e.preventDefault(); s.setDialog({ kind: "settings" }); }
       else if (mod && e.key === ".") { e.preventDefault(); s.stopCompile(); }
@@ -55,13 +55,14 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     if (!project) return;
     const t = window.setInterval(() => {
       api.cloudStatus(project.path).then((c) =>
-        useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
+        useStore.getState().project?.path === project.path && useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
       ).catch(() => {});
     }, 60_000);
     return () => window.clearInterval(t);
   }, [project?.path]);
 
   if (!project) return null;
+  const backToProjects = () => s.closeProject().catch(e => s.toast(errMsg(e), "error"));
   const v = () => getActiveView();
   const setLayout = (m: "split" | "editor" | "pdf") => s.setSettings({ layout: { mode: m } });
 
@@ -90,7 +91,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     } },
     { label: "Download source (Overleaf zip)…", onClick: async () => {
       const dest = await saveDialog({ defaultPath: `${project.meta.name}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
-      if (dest) api.exportZip(project.path, dest).then((n) => s.toast(`Saved ${n} files. Upload on Overleaf via New Project → Upload Project.`, "success")).catch((e) => s.toast(errMsg(e), "error"));
+      if (dest) s.saveAll().then(() => api.exportZip(project.path, dest)).then((n) => s.toast(`Saved ${n} files. Upload on Overleaf via New Project → Upload Project.`, "success")).catch((e) => s.toast(errMsg(e), "error"));
     } },
     { label: "Download as Word (.docx)…", onClick: async () => {
       const dest = await pickSavePath({ defaultPath: `${project.meta.name}.docx`, filters: [{ name: "Word document", extensions: ["docx"] }] });
@@ -98,10 +99,10 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
       try {
         // Reference numbers come from the last compile's .aux files: recompile if missing or edited since last compile.
         const st = useStore.getState();
-        if (!st.compile.result || st.compile.result.status === "cancelled" || st.dirtyTick !== st.compile.compiledDirtyTick) {
+        const needsCompile = !st.compile.result || st.compile.result.status === "cancelled" || st.dirtyTick !== st.compile.compiledDirtyTick;
+        await st.saveAll();
+        if (needsCompile) {
           await st.runCompile();
-        } else {
-          await st.saveAll();
         }
         s.toast("Exporting to Word…");
         const report = await api.docxExport(project.path, dest);
@@ -112,13 +113,13 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
       } catch (e) { s.toast(errMsg(e), "error"); }
     } },
     { label: "Check Overleaf compatibility…", onClick: () => s.setDialog({ kind: "compat" }) },
-    { label: "Save as template…", onClick: () => s.setDialog({ kind: "prompt", title: "Save as template", label: "Template name", value: project.meta.name, onOk: (name) => api.saveAsTemplate(project.path, name, "My templates", "").then(() => s.toast("Template saved.", "success")).catch((e) => s.toast(errMsg(e), "error")) }) },
+    { label: "Save as template…", onClick: () => s.setDialog({ kind: "prompt", title: "Save as template", label: "Template name", value: project.meta.name, onOk: (name) => s.saveAll().then(() => api.saveAsTemplate(project.path, name, "My templates", "")).then(() => s.toast("Template saved.", "success")).catch((e) => s.toast(errMsg(e), "error")) }) },
     { divider: true },
     { label: "Word count", onClick: () => s.setDialog({ kind: "wordcount" }) },
     { label: "Show project folder", onClick: () => openPath(project.path) },
     { label: "Project settings…", onClick: () => s.setDialog({ kind: "settings", tab: "project" }) },
     { divider: true },
-    { label: "Back to projects", onClick: () => s.closeProject() },
+    { label: "Back to projects", onClick: backToProjects },
   ];
   const editMenu: MenuItem[] = [
     { label: "Undo", keys: "Ctrl+Z", onClick: () => { const x = v(); if (x) undo(x); } },
@@ -187,7 +188,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
   return (
     <div className="app">
       <div className="topbar">
-        <div className="logo" onClick={() => s.closeProject()} title="Back to projects">
+        <div className="logo" onClick={backToProjects} title="Back to projects">
           <img src="/logo.svg" alt="" />
         </div>
         <MenuButton label="File" items={fileMenu} />
@@ -220,7 +221,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
           <button className={sidePanel === "ai" ? "active" : ""} title="AI assistant" onClick={() => s.setSidePanel("ai")}><Sparkles size={19} /></button>
           <button className={sidePanel === "packages" ? "active" : ""} title="TeX packages" onClick={() => s.setSidePanel("packages")}><Package size={19} /></button>
           <div className="spacer" />
-          <button title="Projects" onClick={() => s.closeProject()}><Home size={19} /></button>
+          <button title="Projects" onClick={backToProjects}><Home size={19} /></button>
           <button title="Help & shortcuts" onClick={() => s.setDialog({ kind: "shortcuts" })}><HelpCircle size={19} /></button>
           <button title={kbd("Settings (Ctrl+,)")} onClick={() => s.setDialog({ kind: "settings" })}><Gear size={19} /></button>
         </div>

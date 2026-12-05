@@ -51,6 +51,7 @@ export interface Settings {
 export const defaultSettings: Settings = {
   theme: "dark",
   projectsRoot: "",
+  recentProjects: [],
   editor: {
     fontSize: 14,
     fontFamily: "'Cascadia Code', 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Courier New', monospace",
@@ -113,9 +114,11 @@ export function effectiveDialect(meta: { spellLanguage?: string; spellLanguageCh
 export function withDefaults(stored: any): Settings {
   const merge = (d: any, s: any): any => {
     if (s === undefined || s === null) return d;
-    if (Array.isArray(d) || typeof d !== "object" || d === null) return s;
+    if (Array.isArray(d)) return Array.isArray(s) ? s.filter(v => typeof v === "string") : d;
+    if (typeof d !== typeof s || Array.isArray(s)) return d;
+    if (typeof d !== "object" || d === null) return s;
     const out: any = { ...d };
-    for (const k of Object.keys(s)) out[k] = k in d ? merge(d[k], s[k]) : s[k];
+    for (const k of Object.keys(d)) out[k] = merge(d[k], s[k]);
     return out;
   };
   return merge(defaultSettings, stored ?? {});

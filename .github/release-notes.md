@@ -1,17 +1,13 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.3
+### What's new in 0.1.4
 
-**AI agents**
-
-* Agents now read long files in parts: one read returns at most 2,000 lines or 100,000 characters and tells
-  the agent where to continue. Very large files, such as long bibliographies or generated tables, no longer
-  flood the agent's context, so it keeps track of your task. Short files are read exactly as before.
-* Very long single lines (generated or minified content) are shortened when read; a LaTeX paragraph written
-  on one line is kept whole, so the agent can still edit it.
-
-AI agents can control VellTeX since 0.1.2: set it up in **Settings → AI agents**, and see
-[agent/README.md](https://github.com/Kanggod9/VellTeX/blob/main/agent/README.md).
+* VellTeX keeps your draft open if saving fails. Switching projects saves edits made during the switch, and a failed switch restores file watching for the current project.
+* ZIP exports, templates, and cloud copies include pending edits. Stopping a compile prevents a late PDF from replacing the preview.
+* Project-wide search and replacement now agree on whole words and line boundaries. Matches far along a Unicode line are visible in the preview.
+* AI suggestions remember which file and selection they belong to. Streaming replies handle multiline events, and the Stop button also works while a request is starting. Settings report credential-store errors when removing API keys.
+* Citation completion uses fields from the correct bibliography entry. Macro completion counts all parameters of a definition and ignores commented-out definitions.
+* The compiler CLI returns a failure exit code for invalid LaTeX and keeps its JSON output readable by other tools.
 
 ### Downloads
 
