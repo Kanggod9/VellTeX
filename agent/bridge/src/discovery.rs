@@ -59,7 +59,7 @@ pub fn write(inst: &Instance) -> anyhow::Result<PathBuf> {
         }
         drop(f);
         std::fs::rename(&tmp, &path)?;
-        return Ok(path);
+        Ok(path)
     }
     #[cfg(not(unix))]
     {
