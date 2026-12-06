@@ -27,9 +27,14 @@ impl Conn {
     }
 
     pub fn call(&self, tool: &str, args: &Value) -> anyhow::Result<ToolOutcome> {
+        self.call_with_timeout(tool, args, crate::tools::timeout_secs(tool))
+    }
+
+    /// Like [`call`](Self::call) with the tool's timeout from another catalogue (the running app's).
+    pub fn call_with_timeout(&self, tool: &str, args: &Value, tool_timeout_secs: u64) -> anyhow::Result<ToolOutcome> {
         let body = serde_json::to_vec(args)?;
         // Strictly exceeds relay's `wait_ready (45s) + (timeout_secs + 15s)`.
-        let timeout = Duration::from_secs(crate::tools::timeout_secs(tool) + 75);
+        let timeout = Duration::from_secs(tool_timeout_secs + 75);
         let (st, resp) = http::request(self.inst.port, "POST", &format!("/v1/tools/{tool}"), &self.inst.token, Some(&body), timeout)?;
         let v: Value = serde_json::from_slice(&resp).unwrap_or_else(|_| json!({ "ok": false, "error": String::from_utf8_lossy(&resp) }));
         if st == 200 && v["ok"] == true {
@@ -40,12 +45,35 @@ impl Conn {
     }
 }
 
-/// The newest running instance that answers, removing discovery files of instances that are gone.
+/// The running app's tool catalogue (`agent/protocol/tools.json` of its version).
+impl Conn {
+    pub fn catalog(&self) -> anyhow::Result<Value> {
+        let (st, body) = http::request(self.inst.port, "GET", "/v1/tools", &self.inst.token, None, Duration::from_secs(5))?;
+        if st != 200 {
+            anyhow::bail!("VellTeX answered HTTP {st}");
+        }
+        let v: Value = serde_json::from_slice(&body)?;
+        if !v["tools"].is_array() {
+            anyhow::bail!("no tool list in the answer");
+        }
+        Ok(v)
+    }
+}
+
+/// Order of preference among running instances: releases before development builds, then the
+/// newest version, then the most recently started.
+fn rank(i: &Instance) -> (bool, Vec<u64>, u64) {
+    (i.is_release(), crate::release::version_key(&i.version), i.started)
+}
+
+/// The preferred running instance that answers (see [`rank`]), removing discovery files of
+/// instances that are gone.
 pub fn find() -> Option<Conn> {
+    let mut live: Vec<Conn> = Vec::new();
     for (file_path, inst) in discovery::list_with_paths() {
         let c = Conn { inst };
         match c.hello(Duration::from_secs(3)) {
-            Ok(_) => return Some(c),
+            Ok(_) => live.push(c),
             Err(e) => {
                 let stale = e.downcast_ref::<http::ConnectRefused>().is_some()
                     || e.downcast_ref::<std::io::Error>()
@@ -64,24 +92,30 @@ pub fn find() -> Option<Conn> {
             }
         }
     }
-    None
+    live.into_iter().max_by(|a, b| rank(&a.inst).cmp(&rank(&b.inst)))
 }
 
 pub const NOT_RUNNING: &str = "VellTeX is not running, or its agent access is turned off (Settings → AI agents).";
 
 /// Connect to the running VellTeX; if there is none and `launch` is set, start it and wait.
+///
+/// Agents always work with the newest release: when only a development build is running and a
+/// release is installed, the release is started (unless `VELLTEX_AGENT_DIR` isolates a test setup).
 pub fn connect(launch: bool) -> anyhow::Result<Conn> {
-    if let Some(c) = find() {
-        return Ok(c);
+    let release_installed = std::env::var_os("VELLTEX_AGENT_DIR").is_none() && crate::release::installed().is_some();
+    let found = find();
+    match found {
+        Some(c) if c.inst.is_release() || !release_installed || !launch => return Ok(c),
+        None if !launch => anyhow::bail!("{NOT_RUNNING}"),
+        _ => {}
     }
-    if !launch {
-        anyhow::bail!("{NOT_RUNNING}");
-    }
+    // Wait for a release if we start one; for whatever starts otherwise.
+    let want_release = release_installed;
     launch_app()?;
     let end = Instant::now() + Duration::from_secs(90);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(400));
-        if let Some(c) = find() {
+        if let Some(c) = find().filter(|c| !want_release || c.inst.is_release()) {
             // Wait until the window's handlers are listening (the relay would also wait, but a
             // clear error is better than a timeout on the first call).
             while Instant::now() < end {
@@ -99,7 +133,7 @@ pub fn connect(launch: bool) -> anyhow::Result<Conn> {
 /// Start the VellTeX app (the executable this process runs from, or `VELLTEX_APP`) detached from us,
 /// so it keeps running when the agent exits.
 pub fn launch_app() -> anyhow::Result<()> {
-    let exe = crate::configs::app_command();
+    let exe = crate::configs::launch_target();
     let direct = std::env::var("VELLTEX_AGENT_LAUNCH").map(|v| v == "direct").unwrap_or(false) || std::env::var("VELLTEX_AGENT_DIR").is_ok();
     #[cfg(windows)]
     {

@@ -26,11 +26,16 @@ configuration for each agent. All of them run the VellTeX executable as an MCP s
 <path to VellTeX executable> mcp
 ```
 
-| System | Where the executable is (Settings → AI agents shows the exact path) |
+| System | What to run (Settings → AI agents shows the exact path) |
 |---|---|
-| Windows | the `.exe` in VellTeX's install folder (by default under `%LOCALAPPDATA%`) or of the portable zip |
+| Windows | `%USERPROFILE%\.velltex\agent\bin\velltex-mcp.exe` — a copy of the installed release that VellTeX refreshes after every update (the installer replaces `velltex.exe` itself and would stop MCP servers running from it); the `.exe` of a portable zip |
 | macOS | inside the app bundle: `/Applications/VellTeX.app/Contents/MacOS/<name>` |
 | Linux | `/usr/bin/<name>` for `.deb`/`.rpm`, or the path of the AppImage |
+
+The MCP server **always follows the newest installed release**: each release records where it is installed
+(`~/.velltex/agent/app.json`) when it starts unless a newer one already did, the server takes its tool list from the running VellTeX (and tells
+the agent when that list changes), connects to a release in preference to a development build, and starts the
+installed release when none is running. So a configured agent keeps working across updates without changes.
 
 Examples (replace `VELLTEX` with that path):
 

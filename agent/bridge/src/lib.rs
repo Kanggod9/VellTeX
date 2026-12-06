@@ -23,7 +23,20 @@ pub mod discovery;
 pub mod http;
 pub mod mcp;
 pub mod relay;
+pub mod release;
 pub mod tools;
+
+static IS_RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Mark this process as an installed release (not a development build); its discovery file says so,
+/// and agents prefer it.
+pub fn set_release(release: bool) {
+    IS_RELEASE.store(release, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_release() -> bool {
+    IS_RELEASE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 static APP_VERSION: once_cell::sync::OnceCell<&'static str> = once_cell::sync::OnceCell::new();
 

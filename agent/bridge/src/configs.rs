@@ -23,13 +23,33 @@ pub(crate) fn strip_win_verbatim(s: &str) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(s).to_string()
 }
 
-/// Path of the executable that serves MCP (this app's own executable).
+/// This process's own executable (or `VELLTEX_APP`).
 pub fn app_command() -> String {
     std::env::var("VELLTEX_APP")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::current_exe().ok().map(|p| strip_win_verbatim(&p.to_string_lossy())))
         .unwrap_or_else(|| "velltex".into())
+}
+
+/// The VellTeX to start when an agent needs it: `VELLTEX_APP`, else the newest installed release,
+/// else this executable (a development setup without an installed release).
+pub fn launch_target() -> String {
+    if let Some(app) = std::env::var("VELLTEX_APP").ok().filter(|s| !s.trim().is_empty()) {
+        return app;
+    }
+    crate::release::installed().map(|r| r.exe).unwrap_or_else(app_command)
+}
+
+/// What agents should run as their MCP server, so that it always follows the newest release:
+/// on Windows the launcher copy (`~/.velltex/agent/bin/velltex-mcp.exe`, which survives updates),
+/// elsewhere the installed release itself; this executable when no release is installed.
+pub fn mcp_command() -> String {
+    let launcher = crate::release::launcher_path();
+    if cfg!(windows) && launcher.is_file() {
+        return launcher.to_string_lossy().to_string();
+    }
+    crate::release::installed().map(|r| r.exe).unwrap_or_else(app_command)
 }
 
 fn mcp_servers(exe: &str) -> String {

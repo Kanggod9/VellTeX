@@ -111,6 +111,18 @@ fn main() {
             *state.resource_dir.write() = app.path().resource_dir().ok();
             // Local control API for AI agents (agent/README.md); on unless turned off in Settings.
             let agent_on = state.settings.get().pointer("/agent/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            // An installed release tells agents where the newest release is (and on Windows refreshes
+            // the MCP launcher copy); development builds don't, so agents keep using the release.
+            let kind = velltex_core::updates::install_kind();
+            vt_agent::set_release(kind.can_install());
+            if kind.can_install() {
+                let kind = format!("{kind:?}").to_lowercase();
+                std::thread::spawn(move || {
+                    if let Err(e) = vt_agent::release::register(&kind) {
+                        eprintln!("could not register this release for agents: {e}");
+                    }
+                });
+            }
             let handle = app.handle().clone();
             vt_agent::relay::init(
                 Box::new(move |req| handle.emit_to("main", "agent-request", req).map_err(|e| e.to_string())),

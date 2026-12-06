@@ -107,7 +107,8 @@ export function AgentSettings() {
         )}
         <div className="hint-text">
           Every agent starts the same MCP server: <code>{info?.exe ?? "velltex"} mcp</code> ({info?.toolCount ?? "…"} tools). If VellTeX is not
-          running, the first tool call starts it. Agents without MCP can use <code>velltex agent call &lt;tool&gt; '&lt;json&gt;'</code> or the HTTP
+          running, the first tool call starts it. The server follows the newest installed release, so updates need no
+          change here. Agents without MCP can use <code>velltex agent call &lt;tool&gt; '&lt;json&gt;'</code> or the HTTP
           API described in the repository's <code>agent/README.md</code>.
         </div>
       </div>

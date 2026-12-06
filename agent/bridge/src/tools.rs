@@ -26,13 +26,26 @@ pub fn timeout_secs(name: &str) -> u64 {
 
 /// Tools in the given groups (`None` or a list containing "all" = every tool).
 pub fn selected(groups: Option<&[String]>) -> Vec<&'static Value> {
-    all()
+    selected_in(&CATALOG, groups)
+}
+
+/// Like [`selected`] for another catalogue, e.g. the one a running VellTeX serves.
+pub fn selected_in<'a>(catalog: &'a Value, groups: Option<&[String]>) -> Vec<&'a Value> {
+    catalog["tools"]
+        .as_array()
+        .map(|v| v.as_slice())
+        .unwrap_or(&[])
         .iter()
         .filter(|t| match groups {
             None => true,
             Some(g) => g.iter().any(|x| x == "all" || t["group"].as_str() == Some(x.as_str())),
         })
         .collect()
+}
+
+/// [`timeout_secs`] in another catalogue.
+pub fn timeout_secs_in(catalog: &Value, name: &str) -> u64 {
+    catalog["tools"].as_array().and_then(|v| v.iter().find(|t| t["name"] == name)).and_then(|t| t["timeoutSecs"].as_u64()).unwrap_or(120)
 }
 
 /// The tool as an MCP `Tool` object.

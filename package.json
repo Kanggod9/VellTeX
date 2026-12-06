@@ -1,7 +1,7 @@
 {
   "name": "velltex",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "VellTeX: a fast, local, Overleaf-compatible LaTeX editor",
   "license": "MIT",
   "repository": {

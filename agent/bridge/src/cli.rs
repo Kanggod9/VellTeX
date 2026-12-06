@@ -159,7 +159,7 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             }
         }
         Some("config") => {
-            let exe = configs::app_command();
+            let exe = configs::mcp_command();
             let all = configs::snippets(&exe);
             let want = args.get(1);
             let matched: Vec<_> = all.iter().filter(|s| want.map(|w| w == s.id).unwrap_or(true)).collect();

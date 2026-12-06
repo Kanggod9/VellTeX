@@ -80,6 +80,7 @@ pub fn start() -> anyhow::Result<u16> {
         exe: std::env::current_exe().map(|p| crate::configs::strip_win_verbatim(&p.to_string_lossy())).unwrap_or_default(),
         started: discovery::now_ms(),
         protocol: PROTOCOL,
+        release: crate::is_release(),
     };
     discovery::write(&inst)?;
     let tok = token;
@@ -229,7 +230,7 @@ pub struct AgentInfo {
 }
 
 pub fn info() -> AgentInfo {
-    let exe = crate::configs::app_command();
+    let exe = crate::configs::mcp_command();
     AgentInfo {
         running: port().is_some(),
         port: port(),

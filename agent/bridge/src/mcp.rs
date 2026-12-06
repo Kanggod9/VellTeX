@@ -1,13 +1,16 @@
 //! MCP server over stdio (`velltex mcp`): newline-delimited JSON-RPC 2.0. It lists the tools of
 //! `agent/protocol/tools.json` and forwards calls to the running VellTeX, starting it on the first
 //! call if needed (listing tools never starts the app, so hosts that start every MCP server at
-//! launch do not open a window).
+//! launch do not open a window). When VellTeX runs, its own catalogue is listed instead of the one
+//! built in here, and hosts are told when it changes, so agents always get the tools of the newest
+//! release even from an older copy of this server (see `release.rs`).
 
 use crate::client::{self, Conn};
 use crate::tools;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -56,6 +59,10 @@ struct Server {
     out: Mutex<std::io::Stdout>,
     /// Tool calls still running (answered from their own threads).
     in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The catalogue offered to the host: the running VellTeX's once known, else the built-in one.
+    catalog: Mutex<Arc<Value>>,
+    /// The host has asked for the tool list (so a change is worth announcing).
+    listed: AtomicBool,
 }
 
 impl Server {
@@ -75,8 +82,31 @@ impl Server {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     }
 
+    fn catalog(&self) -> Arc<Value> {
+        self.catalog.lock().clone()
+    }
+
     fn allowed(&self, name: &str) -> bool {
-        tools::selected(self.opts.groups.as_deref()).iter().any(|t| t["name"] == name)
+        tools::selected_in(&self.catalog(), self.opts.groups.as_deref()).iter().any(|t| t["name"] == name)
+    }
+
+    /// Adopt the catalogue of the running VellTeX `c`; returns whether it differed. Announces the
+    /// change to a host that has already listed the tools.
+    fn adopt_catalog(&self, c: &Conn) -> bool {
+        let Ok(cat) = c.catalog() else { return false };
+        let changed = {
+            let mut cur = self.catalog.lock();
+            if **cur == cat {
+                false
+            } else {
+                *cur = Arc::new(cat);
+                true
+            }
+        };
+        if changed && self.listed.load(Ordering::SeqCst) {
+            self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+        }
+        changed
     }
 
     fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -84,13 +114,18 @@ impl Server {
         // were sent (VellTeX restarted), so non-idempotent tools are never re-executed on timeout.
         for attempt in 0..2 {
             let mut guard = self.conn.lock();
-            if guard.is_none() {
+            let fresh = guard.is_none();
+            if fresh {
                 *guard = Some(client::connect(self.opts.launch).map_err(|e| e.to_string())?);
             }
             let c = guard.as_ref().unwrap();
             let inst = Conn { inst: c.inst.clone() };
             drop(guard); // don't hold the lock during a long call (compile)
-            match inst.call(name, args) {
+            if fresh {
+                self.adopt_catalog(&inst);
+            }
+            let timeout = tools::timeout_secs_in(&self.catalog(), name);
+            match inst.call_with_timeout(name, args, timeout) {
                 Ok(outcome) => return outcome,
                 Err(e) => {
                     let can_retry = attempt == 0 && e.downcast_ref::<crate::http::ConnectRefused>().is_some();
@@ -126,7 +161,7 @@ impl Server {
                     &id,
                     json!({
                         "protocolVersion": version,
-                        "capabilities": { "tools": { "listChanged": false } },
+                        "capabilities": { "tools": { "listChanged": true } },
                         "serverInfo": { "name": "velltex", "title": "VellTeX", "version": crate::app_version() },
                         "instructions": INSTRUCTIONS,
                     }),
@@ -134,11 +169,23 @@ impl Server {
             }
             "ping" => self.reply(&id, json!({})),
             "tools/list" => {
-                let list: Vec<Value> = tools::selected(self.opts.groups.as_deref()).into_iter().map(tools::to_mcp).collect();
+                // Use the running VellTeX's catalogue when it already runs (never start it here).
+                if let Some(c) = client::find() {
+                    self.adopt_catalog(&c);
+                }
+                self.listed.store(true, Ordering::SeqCst);
+                let cat = self.catalog();
+                let list: Vec<Value> = tools::selected_in(&cat, self.opts.groups.as_deref()).into_iter().map(tools::to_mcp).collect();
                 self.reply(&id, json!({ "tools": list }));
             }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("").to_string();
+                // A tool the running (newer) VellTeX has but our list lacks yet.
+                if !self.allowed(&name) {
+                    if let Some(c) = client::find() {
+                        self.adopt_catalog(&c);
+                    }
+                }
                 if !self.allowed(&name) {
                     self.error(&id, -32602, &format!("Unknown tool: {name}"));
                     return;
@@ -195,7 +242,14 @@ pub fn to_content(v: Value) -> Value {
 }
 
 pub fn run(opts: Options) -> i32 {
-    let server = Arc::new(Server { opts, conn: Mutex::new(None), out: Mutex::new(std::io::stdout()), in_flight: Mutex::new(Vec::new()) });
+    let server = Arc::new(Server {
+        opts,
+        conn: Mutex::new(None),
+        out: Mutex::new(std::io::stdout()),
+        in_flight: Mutex::new(Vec::new()),
+        catalog: Mutex::new(Arc::new(tools::CATALOG.clone())),
+        listed: AtomicBool::new(false),
+    });
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };

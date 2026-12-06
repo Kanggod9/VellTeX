@@ -1,9 +1,9 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.7
+### What's new in 0.1.8
 
-* **Fixed:** a long TeX folder path (for example a TeX Live you pointed VellTeX at in Settings) no longer runs out of the TeX card in the sidebar or in Settings → TeX distribution; it wraps inside the card, and hovering it shows the whole path.
-* This is the first version delivered by the in-app updater: copies running 0.1.6 offer it in **Settings → Updates**.
+* **AI agents always use the newest VellTeX.** The MCP server that agents (Claude Code, Codex, Cursor, Gemini CLI, …) start now follows the newest installed release: it connects to a release in preference to a development build, starts the installed release when VellTeX is not running, and takes its tool list from the running app, so agents keep working across updates without changing their configuration.
+* **Windows:** agents now run `%USERPROFILE%\.velltex\agent\bin\velltex-mcp.exe`, a copy of VellTeX that it refreshes after every update, so an update no longer disconnects running agents. **Settings → AI agents** shows the new command; if you added VellTeX to an agent before, replace the old path with this one once.
 
 ### Downloads
 

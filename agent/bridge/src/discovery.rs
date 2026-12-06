@@ -18,6 +18,16 @@ pub struct Instance {
     /// Unix time in milliseconds.
     pub started: u64,
     pub protocol: u32,
+    /// An installed release rather than a development build (missing in files from before 0.1.8).
+    #[serde(default)]
+    pub release: bool,
+}
+
+impl Instance {
+    /// Release or development build; older discovery files are judged by where the program lives.
+    pub fn is_release(&self) -> bool {
+        self.release || !crate::release::is_build_output(&self.exe)
+    }
 }
 
 pub fn dir() -> PathBuf {
