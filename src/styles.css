@@ -346,7 +346,7 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .proj-table .pname:hover { color: var(--accent); text-decoration: underline; }
 .proj-table .actions { opacity: 0; display: flex; gap: 2px; justify-content: flex-end; }
 .proj-table tr:hover .actions { opacity: 1; }
-.env-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--panel); margin-top: 10px; }
+.env-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--panel); margin-top: 10px; min-width: 0; overflow-wrap: anywhere; }
 
 /* dialogs */
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 900; display: flex; align-items: center; justify-content: center; }

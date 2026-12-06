@@ -480,7 +480,7 @@ function TexSettings() {
         <div className="env-card">
           <div className="row"><CheckCircle2 size={16} color="var(--accent)" /><b>{tex.name}</b>{tex.bundled && <span className="chip">bundled</span>}</div>
           <div className="small faint" style={{ marginTop: 4 }}>{tex.versionLine}</div>
-          <div className="small" style={{ marginTop: 6 }}>{tex.binDir}</div>
+          <div className="small" style={{ marginTop: 6, overflowWrap: "anywhere" }}>{tex.binDir}</div>
           <div className="small muted" style={{ marginTop: 6 }}>Tools: {Object.keys(tex.tools).join(", ")}</div>
         </div>
       ) : (

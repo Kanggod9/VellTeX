@@ -1,10 +1,9 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.6
+### What's new in 0.1.7
 
-* **In-app updates:** VellTeX now updates itself. It looks for a new release when it starts and once a day, and **Settings → Updates** shows what's new, downloads the update and installs it with one restart (your open files are saved first). This works for the Windows installer, the `.msi` and the portable zip, the macOS app, and the Linux AppImage, `.deb` and `.rpm`. The automatic check can be turned off in the same place.
-* **Signed updates:** every update file is signed with the VellTeX release key and bound to its version. VellTeX discards a download whose signature does not match, so a tampered or swapped file is never installed.
-* **Coming from 0.1.5 or older:** install this version by hand once (the file for your system below). From then on, new versions arrive in the app.
+* **Fixed:** a long TeX folder path (for example a TeX Live you pointed VellTeX at in Settings) no longer runs out of the TeX card in the sidebar or in Settings → TeX distribution; it wraps inside the card, and hovering it shows the whole path.
+* This is the first version delivered by the in-app updater: copies running 0.1.6 offer it in **Settings → Updates**.
 
 ### Downloads
 
@@ -16,6 +15,8 @@
 | Linux (x64) | `*_amd64.AppImage` (any distribution), `*_amd64.deb` (Debian/Ubuntu), `*.x86_64.rpm` (Fedora/openSUSE) |
 
 On first start, VellTeX checks for TeX Live and Pandoc and offers a one-click installation if they are missing.
+
+VellTeX 0.1.6 and later update themselves (**Settings → Updates**). Coming from 0.1.5 or older, install this version by hand once.
 
 The `.sig` files and `latest.json` are used by the in-app updater; you don't need to download them.
 

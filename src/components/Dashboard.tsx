@@ -127,7 +127,7 @@ export default function Dashboard() {
           {tex ? (
             <div className="col" style={{ gap: 4 }}>
               <div className="row"><CheckCircle2 size={14} color="var(--accent)" /><b>{tex.name}</b></div>
-              <div className="faint">{tex.bundled ? "Bundled portable install" : tex.binDir}</div>
+              <div className="faint" title={tex.binDir}>{tex.bundled ? "Bundled portable install" : tex.binDir}</div>
               <div className="faint">{Object.keys(tex.tools).length} tools · {["pdflatex", "xelatex", "lualatex", "biber"].filter((t) => tex.tools[t]).length}/4 engines</div>
             </div>
           ) : env ? (
