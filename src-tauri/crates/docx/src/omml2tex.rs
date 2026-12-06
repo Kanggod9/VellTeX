@@ -540,10 +540,7 @@ fn is_atom(s: &str) -> bool {
             }
         }
     }
-    if b[0] == b'{' && group_end(s, 0) == Some(b.len() - 1) {
-        return true;
-    }
-    false
+    b[0] == b'{' && group_end(s, 0) == Some(b.len() - 1)
 }
 
 /// Index of the `}` matching the `{` at byte `open`.

@@ -2646,8 +2646,8 @@ impl<'a> Conv<'a> {
 
     fn bump_section(&mut self, level: usize) {
         self.sec[level] = self.sec[level].saturating_add(1);
-        for l in level + 1..7 {
-            self.sec[l] = 0;
+        for slot in self.sec.iter_mut().skip(level + 1) {
+            *slot = 0;
         }
         let reset: Vec<String> = self.within.iter().filter(|(_, w)| **w >= level).map(|(c, _)| c.clone()).collect();
         for c in reset {
