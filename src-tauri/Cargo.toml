@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "velltex"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "VellTeX - a fast, local, Overleaf-compatible LaTeX editor"
 default-run = "velltex"
@@ -56,6 +56,9 @@ futures-util = "0.3"
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
 sysinfo = { version = "0.36", default-features = false, features = ["disk"] }
+# In-app updates (src/updates.rs): signed installers from GitHub Releases. native-tls like reqwest above;
+# "zip" also brings the tar/gzip support that the macOS (.app.tar.gz) updates need.
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 # Secret storage for AI API keys: Windows Credential Manager, macOS Keychain, and on Linux the
 # persistent Secret Service (GNOME Keyring / KWallet) over D-Bus (needs libdbus-1-dev to build).

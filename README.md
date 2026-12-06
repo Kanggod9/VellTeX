@@ -83,6 +83,14 @@ The builds are not code-signed yet:
   `xattr -dr com.apple.quarantine /Applications/VellTeX.app` in Terminal, or right-click the app → *Open*.
 * **Linux AppImage:** make it executable first with `chmod +x VellTeX_*.AppImage`.
 
+### Updates
+
+VellTeX updates itself: it looks for a new release when it starts and once a day, and **Settings →
+Updates** shows what's new, downloads the update and installs it with a restart (your open files are
+saved first). Every download must carry the VellTeX release signature or it is discarded. This works
+for every download above, including the portable zip. Turn the automatic check off in the same place.
+Versions 0.1.5 and older don't have this yet: install a newer version by hand once.
+
 ### First start
 
 VellTeX needs a TeX distribution to compile. On first start it looks for one, and for Pandoc (optional, for
@@ -110,8 +118,11 @@ Then:
 ```sh
 npm ci
 npm run tauri dev       # run with hot reload
-npm run tauri build     # build the installers for your system (in src-tauri/target/release/bundle)
+npm run tauri build -- --no-sign   # build the installers for your system (in src-tauri/target/release/bundle)
 ```
+
+(`--no-sign` skips the update signatures, which need the release key; see
+[docs/RELEASING.md](docs/RELEASING.md).)
 
 Tests: `cd src-tauri && cargo test --workspace` (about 250 tests; those that compile LaTeX or call Pandoc are
 skipped when those tools are not installed) and `npx tsc --noEmit` for the frontend.
@@ -141,7 +152,7 @@ src-tauri/crates/lint     instant spelling, grammar and LaTeX checks
 src-tauri/crates/docx     built-in Word (.docx) ↔ LaTeX converter
 templates/                built-in project templates
 bench/                    benchmark corpus generator and runner
-docs/                     ARCHITECTURE.md, BENCHMARK.md
+docs/                     ARCHITECTURE.md, BENCHMARK.md, RELEASING.md (releases and in-app updates)
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
@@ -150,7 +161,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 Everything runs locally and there is no telemetry. VellTeX only goes online when you ask it to: AI requests
 go to the provider you configured, paper search to Crossref and arXiv, package installs to CTAN, and the
-one-click setup downloads TeX Live from CTAN and Pandoc from its GitHub releases.
+one-click setup downloads TeX Live from CTAN and Pandoc from its GitHub releases. The update check asks
+GitHub for the newest VellTeX release (it can be turned off in Settings → Updates).
 
 ## Known limitations
 

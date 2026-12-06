@@ -46,6 +46,8 @@ export interface Settings {
   setup: { prompted: boolean; texliveDir: string; pandocDir: string };
   /** Local control API for AI agents (agent/README.md). */
   agent: { enabled: boolean };
+  /** In-app updates (src/updates.ts): look for a new release at start-up and once a day. */
+  updates: { autoCheck: boolean };
 }
 
 export const defaultSettings: Settings = {
@@ -92,6 +94,7 @@ export const defaultSettings: Settings = {
   docx: { converter: "auto", pandocPath: "" },
   setup: { prompted: false, texliveDir: "", pandocDir: "" },
   agent: { enabled: true },
+  updates: { autoCheck: true },
 };
 
 /** Spell-check languages: `en` accepts US and UK spellings alike. */

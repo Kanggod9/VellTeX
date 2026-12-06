@@ -409,6 +409,7 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .toast { pointer-events: auto; padding: 10px 16px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); max-width: 640px; user-select: text; }
 .toast.error { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 18%, var(--panel)); }
 .toast.success { border-color: var(--accent); }
+.update-notice { position: fixed; right: 16px; bottom: 16px; z-index: 1900; width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--accent); box-shadow: var(--shadow); }
 .issue { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
 .issue.error { border-left: 4px solid var(--danger); }
 .issue.warning { border-left: 4px solid var(--warn); }

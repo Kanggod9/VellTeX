@@ -187,7 +187,7 @@ const PHASE_LABEL: Record<SetupProgress["phase"], string> = {
   done: "Done", error: "Failed", cancelled: "Cancelled",
 };
 
-function ProgressBar({ percent }: { percent: number | null }) {
+export function ProgressBar({ percent }: { percent: number | null }) {
   return (
     <div style={{ height: 6, borderRadius: 3, background: "var(--panel-3)", overflow: "hidden", position: "relative" }}>
       {percent == null

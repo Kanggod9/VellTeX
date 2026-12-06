@@ -1,12 +1,10 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.5
+### What's new in 0.1.6
 
-* **Build, caching, and file safety:** Bounded compiler log capture and cancel cleanup prevent hangs and runaway memory; preamble caching now tracks `\input`/`\include`/local `.sty`/`.cls` dependencies; generation counters prevent stale TeX distro, package cache, or clean-build races; Windows UNC paths, reserved device names, symlink imports, and case-insensitive `% !TeX program =` headers are handled safely.
-* **Local history, Git, and Word/LaTeX conversion:** History coalescing now anchors to the first save in each window and cleans up superseded objects; Git status uses NUL-delimited parsing for paths with spaces and initial commits; built-in `.docx` conversion improves math spacing (`\kern`/`\mkern`), nested `\text{...}` math, `\href` options, macro URL expansion, KOMA `\addsec`, and backslash zip paths; Pandoc `--resource-path` now uses OS-native separators.
-* **Editor, PDF viewer, and instant checks:** Fixed CodeMirror snippet escaping for selections with braces/LaTeX, accurate even/odd backslash `%` comment masking, Vim state preservation across settings updates, PDF viewer canvas LRU eviction and search/render race fixes, SyncTeX overflow/zero-size guards, and `vt-lint` diagnostic caching + countable scientific plural handling.
-* **AI agent bridge and security hardening:** Recursive JSON Schema validation for nested objects/arrays/bounds, stricter path/settings/shellEscape/export protections, cross-project PDF cache isolation, per-file edit serialization, bounded HTTP request parsing, and atomic Unix token files.
-* **Quality gates:** Added strict contract & security static linting (`scripts/lint-strict.mjs`), zero-warning Rust Clippy (`-D warnings`), and expanded frontend, agent webview, and Rust regression test suites.
+* **In-app updates:** VellTeX now updates itself. It looks for a new release when it starts and once a day, and **Settings → Updates** shows what's new, downloads the update and installs it with one restart (your open files are saved first). This works for the Windows installer, the `.msi` and the portable zip, the macOS app, and the Linux AppImage, `.deb` and `.rpm`. The automatic check can be turned off in the same place.
+* **Signed updates:** every update file is signed with the VellTeX release key and bound to its version. VellTeX discards a download whose signature does not match, so a tampered or swapped file is never installed.
+* **Coming from 0.1.5 or older:** install this version by hand once (the file for your system below). From then on, new versions arrive in the app.
 
 ### Downloads
 
@@ -19,9 +17,11 @@
 
 On first start, VellTeX checks for TeX Live and Pandoc and offers a one-click installation if they are missing.
 
+The `.sig` files and `latest.json` are used by the in-app updater; you don't need to download them.
+
 ### Unsigned builds
 
-These builds are not code-signed yet:
+These builds are not code-signed with a Microsoft or Apple certificate yet (the in-app updates are signed with VellTeX's own key), so the first install may show a warning:
 
 * **Windows:** if SmartScreen warns, choose *More info → Run anyway*.
 * **macOS:** if macOS says the app "is damaged" or "cannot be opened", move it to Applications and run

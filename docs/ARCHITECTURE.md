@@ -24,7 +24,7 @@ VellTeX is a local, Overleaf-compatible LaTeX editor.
 /templates/<id>/       built-in project templates (template.json + files)
 /agent                 AI-agent interface: tool catalogue, crate `vt-agent` (MCP server, CLI, in-app API), webview handlers (see agent/README.md)
 /bench                 benchmark corpus, scripts, results
-/docs                  documentation
+/docs                  documentation (RELEASING.md: releases, the update key, in-app updates)
 /texlive               optional portable TeX Live for development (git-ignored)
 ```
 
@@ -232,6 +232,17 @@ in TeX Live or in the template itself.
 * `symbols.ts` — math symbol palette data.
 
 ---
+
+## In-app updates
+
+`tauri-plugin-updater` does the network and signature work; `src-tauri/src/updates.rs` decides how this
+copy updates and exposes the commands `update_info`, `update_check`, `update_download` (progress:
+`update-progress` events), `update_cancel` and `update_install`. The frontend state lives in
+`src/updates.ts` (automatic check 8 s after start-up, then daily, when `updates.autoCheck` is on), the UI in
+`src/components/Updates.tsx` (Settings → Updates and the bottom-corner notice). Before installing, the
+webview saves every open file and refuses to continue if any could not be saved. The Windows portable copy
+is updated by `install_portable`, which swaps files in its folder; everything else goes through the plugin.
+Releases, the manifest format and the signing key are described in [RELEASING.md](RELEASING.md).
 
 ## Implementation notes (learned while testing)
 

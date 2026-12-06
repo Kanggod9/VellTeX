@@ -19,7 +19,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
+        .manage(velltex_core::updates::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             patch_settings,
@@ -99,6 +101,11 @@ fn main() {
             agent_ready,
             agent_info,
             agent_set_enabled,
+            velltex_core::updates::update_info,
+            velltex_core::updates::update_check,
+            velltex_core::updates::update_download,
+            velltex_core::updates::update_cancel,
+            velltex_core::updates::update_install,
         ])
         .setup(move |app| {
             *state.resource_dir.write() = app.path().resource_dir().ok();
@@ -115,6 +122,10 @@ fn main() {
                 let _ = s.distro();
                 let _ = s.linter();
             });
+            // Delete what a portable update set aside (the old executable, the old templates).
+            if velltex_core::updates::install_kind() == velltex_core::updates::InstallKind::Portable {
+                std::thread::spawn(velltex_core::updates::cleanup_after_update);
+            }
             let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("VellTeX")
                 .inner_size(1440.0, 920.0)

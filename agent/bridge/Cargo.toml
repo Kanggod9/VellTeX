@@ -1,6 +1,6 @@
 [package]
 name = "vt-agent"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "VellTeX agent interface: local control API inside the app, MCP server (stdio) and CLI"
 license = "MIT"

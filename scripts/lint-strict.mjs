@@ -2,7 +2,8 @@
 // Runs alongside `tsc --noEmit` via `npm run lint` and in CI.
 // Checks:
 //  1. Valid JSON across config, protocol, examples, and templates.
-//  2. Version parity across package.json, tauri.conf.json, and all workspace Cargo.toml files.
+//  2. Version parity across package.json, tauri.conf.json, and all workspace Cargo.toml files,
+//     and a sound updater configuration (release public key, https endpoint, signed versions).
 //  3. Strict validation of agent/protocol/tools.json (names, groups, plain JSON Schema, annotations)
 //     and 1-to-1 parity with agent/webview/handlers.ts.
 //  4. Every invoke("...") call in src/ and agent/webview/ matches a registered Tauri command in main.rs.
@@ -10,6 +11,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parsePublicKey } from "./updater-manifest.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
@@ -76,6 +78,26 @@ for (const toml of cargoTomls) {
   const match = /^\s*version\s*=\s*"([^"]+)"/m.exec(pkgSection);
   if (!match) fail("version", `${toml}: missing [package] version`);
   else if (match[1] !== pkgVersion) fail("version", `${toml} version (${match[1]}) != package.json (${pkgVersion})`);
+}
+
+// 2b. In-app updates: a real release public key, an https endpoint, signed artifacts and signed versions.
+const tauriConf = parsedJson.get("src-tauri/tauri.conf.json");
+const updaterConf = tauriConf?.plugins?.updater;
+if (!updaterConf) fail("updater", "src-tauri/tauri.conf.json: plugins.updater is missing");
+else {
+  try {
+    parsePublicKey(updaterConf.pubkey ?? "");
+  } catch (err) {
+    fail("updater", `plugins.updater.pubkey: ${err.message}`);
+  }
+  if (!Array.isArray(updaterConf.endpoints) || !updaterConf.endpoints.length || !updaterConf.endpoints.every((u) => typeof u === "string" && u.startsWith("https://"))) {
+    fail("updater", "plugins.updater.endpoints must be https URLs");
+  }
+  if (updaterConf.requireSignedVersion !== true) fail("updater", "plugins.updater.requireSignedVersion must be true");
+  if (updaterConf.dangerousInsecureTransportProtocol || updaterConf.dangerousAcceptInvalidCerts || updaterConf.dangerousAcceptInvalidHostnames) {
+    fail("updater", "plugins.updater must not turn on dangerous* options");
+  }
+  if (tauriConf?.bundle?.createUpdaterArtifacts !== true) fail("updater", "bundle.createUpdaterArtifacts must be true");
 }
 
 // 3. Agent protocol schema validation and 1-to-1 parity with webview handlers.

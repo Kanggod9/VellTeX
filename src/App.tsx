@@ -3,6 +3,8 @@ import { useStore } from "./store";
 import Dashboard from "./components/Dashboard";
 import EditorLayout from "./components/EditorLayout";
 import Dialogs from "./components/Dialogs";
+import { UpdateNotice } from "./components/Updates";
+import { startUpdateChecks } from "./updates";
 import { startAgentBridge } from "../agent/webview/bridge";
 import { AgentActivity } from "../agent/webview/AgentUi";
 
@@ -47,12 +49,18 @@ export default function App() {
     if (loaded) startAgentBridge().catch((e) => console.error("agent bridge", e));
   }, [loaded]);
 
+  // Look for a new release shortly after start-up and once a day (Settings → Updates).
+  useEffect(() => {
+    if (loaded) startUpdateChecks();
+  }, [loaded]);
+
   if (!loaded) return <div className="pdf-empty"><span className="spinner" /></div>;
   return (
     <>
       {view === "dashboard" ? <Dashboard /> : <EditorLayout key={projectPath} dark={dark} />}
       <Dialogs />
       <AgentActivity />
+      <UpdateNotice />
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>

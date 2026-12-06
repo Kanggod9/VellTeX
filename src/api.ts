@@ -241,3 +241,31 @@ export const setupApi = {
   installTexlive: (scheme: "small" | "full") => invoke<SetupTexStatus>("setup_install_texlive", { scheme }),
   cancel: (kind: SetupKind) => invoke<boolean>("setup_cancel", { kind }),
 };
+
+// ------------------------------------------------------------------ in-app updates (src-tauri/src/updates.rs)
+
+/** How this copy was installed, which decides how it updates ("unbundled": a development build). */
+export type InstallKind = "nsis" | "msi" | "portable" | "app" | "appimage" | "deb" | "rpm" | "unbundled";
+export interface UpdateInfo { currentVersion: string; installKind: InstallKind; canInstall: boolean; releasesPage: string }
+export interface AvailableUpdate {
+  version: string;
+  /** RFC 3339 publication date. */
+  date: string | null;
+  /** What's new, as Markdown. */
+  notes: string;
+  /** Already downloaded and verified. */
+  downloaded: boolean;
+}
+/** Payload of the `update-progress` event. */
+export interface UpdateProgress { downloaded: number; total: number | null }
+
+export const updatesApi = {
+  info: () => invoke<UpdateInfo>("update_info"),
+  /** null: this copy is up to date. */
+  check: () => invoke<AvailableUpdate | null>("update_check"),
+  /** Download and verify the update found by the last check (progress: `update-progress` events). */
+  download: () => invoke<void>("update_download"),
+  cancel: () => invoke<boolean>("update_cancel"),
+  /** Install the downloaded update; VellTeX quits or restarts. Save open files first. */
+  install: () => invoke<void>("update_install"),
+};

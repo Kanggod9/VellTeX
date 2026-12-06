@@ -3,6 +3,11 @@ name: Release
 # Builds installers for Windows, macOS (Apple silicon and Intel) and Linux when a version tag
 # (e.g. v0.1.0) is pushed, attaches them to a draft GitHub release, and publishes the release
 # only after every build has succeeded.
+#
+# In-app updates: every installer is signed with the update key (repository secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, matching plugins.updater.pubkey
+# in src-tauri/tauri.conf.json), and the publish job writes latest.json, the manifest the app reads,
+# after checking every signature (scripts/updater-manifest.mjs). See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -22,6 +27,15 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       release_id: ${{ steps.release.outputs.release_id }}
     steps:
+      - name: Check that the update signing key is available
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is not set, so the installers cannot be signed for in-app updates (see docs/RELEASING.md)."
+            exit 1
+          fi
+
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
@@ -110,9 +124,14 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs every installer for in-app updates (bundle.createUpdaterArtifacts); the .sig files are uploaded too.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           args: ${{ matrix.args }}
+          # latest.json is written once, by the publish job, after every build is in.
+          uploadUpdaterJson: false
 
       - name: Windows portable zip
         if: runner.os == 'Windows'
@@ -120,20 +139,38 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.create-release.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = $env:TAG.TrimStart('v')
           $dir = "VellTeX-$version-windows-x64-portable"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item src-tauri/target/release/velltex.exe $dir/VellTeX.exe
           Copy-Item -Recurse templates $dir/templates
           Copy-Item LICENSE $dir/
+          # Marks a portable copy: it updates itself from this zip instead of running the installer
+          # (src-tauri/src/updates.rs, PORTABLE_MARKER).
+          Set-Content -Encoding utf8 -Path "$dir/VellTeX-portable.txt" -Value "This is a portable copy of VellTeX. It updates itself in this folder (Settings > Updates). Keep this file next to VellTeX.exe."
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
-          gh release upload $env:TAG "$dir.zip" --repo $env:GITHUB_REPOSITORY --clobber
+          # Sign the zip for in-app updates, bound to this version like the installers.
+          npx tauri signer sign --app-version $version "$dir.zip"
+          if ($LASTEXITCODE -ne 0) { throw "signing the portable zip failed" }
+          gh release upload $env:TAG "$dir.zip" "$dir.zip.sig" --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "uploading the portable zip failed" }
 
   publish:
     needs: [create-release, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
       - name: Check that every installer is attached
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -143,10 +180,27 @@ jobs:
           names=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --jq '.[].name')
           echo "$names"
           missing=0
-          for pattern in '_aarch64\.dmg$' '_x64\.dmg$' '_x64-setup\.exe$' '_x64_.*\.msi$' '_amd64\.deb$' '\.x86_64\.rpm$' '_amd64\.AppImage$' '-windows-x64-portable\.zip$'; do
+          for pattern in '_aarch64\.dmg$' '_x64\.dmg$' '_x64-setup\.exe$' '_x64_.*\.msi$' '_amd64\.deb$' '\.x86_64\.rpm$' '_amd64\.AppImage$' '-windows-x64-portable\.zip$' \
+                         '_x64-setup\.exe\.sig$' '_x64_.*\.msi\.sig$' '_amd64\.deb\.sig$' '\.x86_64\.rpm\.sig$' '_amd64\.AppImage\.sig$' '-windows-x64-portable\.zip\.sig$' '_aarch64\.app\.tar\.gz\.sig$' '_x64\.app\.tar\.gz\.sig$'; do
             if ! grep -Eq -- "$pattern" <<< "$names"; then echo "::error::No release asset matches $pattern"; missing=1; fi
           done
           exit $missing
+
+      - name: Write the update manifest (latest.json) after checking every signature
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" --clobber \
+            --pattern '*-setup.exe*' --pattern '*.msi*' --pattern '*-portable.zip*' --pattern '*.app.tar.gz*' \
+            --pattern '*.AppImage*' --pattern '*.deb*' --pattern '*.rpm*'
+          ls -l "$RUNNER_TEMP/assets"
+          node scripts/updater-manifest.mjs --version "${TAG#v}" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --dir "$RUNNER_TEMP/assets" --out "$RUNNER_TEMP/latest.json"
+          gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish the release
         env:
