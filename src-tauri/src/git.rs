@@ -6,10 +6,17 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 fn git_exe() -> anyhow::Result<PathBuf> {
-    static GIT: once_cell::sync::OnceCell<Option<PathBuf>> = once_cell::sync::OnceCell::new();
-    GIT.get_or_init(|| crate::util::which("git"))
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("{GIT_MISSING}"))
+    static GIT: parking_lot::RwLock<Option<PathBuf>> = parking_lot::RwLock::new(None);
+    if let Some(p) = GIT.read().clone() {
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if let Some(p) = crate::util::which("git") {
+        *GIT.write() = Some(p.clone());
+        return Ok(p);
+    }
+    anyhow::bail!("{GIT_MISSING}")
 }
 
 #[cfg(windows)]
@@ -20,24 +27,69 @@ const GIT_MISSING: &str = "Git is not installed. Install the Xcode Command Line 
 const GIT_MISSING: &str = "Git is not installed. Install it with your package manager (e.g. `sudo apt install git`).";
 
 fn gh_exe() -> Option<PathBuf> {
-    static GH: once_cell::sync::OnceCell<Option<PathBuf>> = once_cell::sync::OnceCell::new();
-    GH.get_or_init(|| crate::util::which("gh")).clone()
+    static GH: parking_lot::RwLock<Option<PathBuf>> = parking_lot::RwLock::new(None);
+    if let Some(p) = GH.read().clone() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let found = crate::util::which("gh");
+    if let Some(ref p) = found {
+        *GH.write() = Some(p.clone());
+    }
+    found
 }
 
 pub fn run_git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
+    use std::io::Read;
+    const MAX_GIT_BYTES: u64 = 16 * 1024 * 1024;
+    const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
     let exe = git_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["-c", "core.quotepath=false"])
         .args(args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "auto");
     crate::util::hide_window_std(&mut cmd);
-    let out = cmd.output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if !out.status.success() {
+    let mut child = cmd.spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let t_out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout_pipe {
+            let _ = s.take(MAX_GIT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr_pipe {
+            let _ = s.take(MAX_GIT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() >= GIT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(t_out);
+            drop(t_err);
+            anyhow::bail!("git {} timed out after {}s", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    let stdout = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).to_string();
+    let stderr = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).to_string();
+    if !status.success() {
         anyhow::bail!("git {} failed: {}{}", args.first().unwrap_or(&""), stderr.trim(), if stdout.trim().is_empty() { String::new() } else { format!("\n{}", stdout.trim()) });
     }
     Ok(if stdout.trim().is_empty() { stderr } else { stdout })
@@ -101,32 +153,8 @@ pub fn status(root: &Path) -> GitStatus {
         return st;
     }
     st.is_repo = true;
-    if let Ok(out) = run_git(root, &["status", "--porcelain=v1", "-b", "-uall"]) {
-        for line in out.lines() {
-            if let Some(b) = line.strip_prefix("## ") {
-                // "main...origin/main [ahead 1, behind 2]"  or  "No commits yet on main"
-                let b = b.strip_prefix("No commits yet on ").unwrap_or(b);
-                let (head, rest) = b.split_once(' ').unwrap_or((b, ""));
-                let (branch, up) = head.split_once("...").map(|(a, b)| (a, Some(b))).unwrap_or((head, None));
-                st.branch = branch.replace("No commits yet on ", "").to_string();
-                st.upstream = up.map(|s| s.to_string());
-                if let Some(a) = rest.split("ahead ").nth(1) {
-                    st.ahead = a.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
-                }
-                if let Some(a) = rest.split("behind ").nth(1) {
-                    st.behind = a.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
-                }
-                continue;
-            }
-            if line.len() < 4 {
-                continue;
-            }
-            let code = &line[..2];
-            let path = line[3..].trim_matches('"').to_string();
-            let path = path.split(" -> ").last().unwrap_or(&path).to_string();
-            let conflicted = matches!(code, "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD");
-            st.files.push(GitFile { path, status: code.to_string(), conflicted });
-        }
+    if let Ok(out) = run_git(root, &["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "-b", "-uall"]) {
+        parse_porcelain_z(&out, &mut st);
     }
     if let Ok(out) = run_git(root, &["remote", "-v"]) {
         for line in out.lines() {
@@ -137,6 +165,45 @@ pub fn status(root: &Path) -> GitStatus {
         }
     }
     st
+}
+
+pub(crate) fn parse_porcelain_z(out: &str, st: &mut GitStatus) {
+    let mut entries = out.split('\0');
+    while let Some(entry) = entries.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some(b) = entry.strip_prefix("## ") {
+            // "main...origin/main [ahead 1, behind 2]" or "No commits yet on main" or "Initial commit on main"
+            let b = b
+                .strip_prefix("No commits yet on ")
+                .or_else(|| b.strip_prefix("Initial commit on "))
+                .unwrap_or(b);
+            let (head, rest) = b.split_once(' ').unwrap_or((b, ""));
+            let (branch, up) = head.split_once("...").map(|(a, b)| (a, Some(b))).unwrap_or((head, None));
+            st.branch = branch.to_string();
+            st.upstream = up.map(|s| s.to_string());
+            if let Some(a) = rest.split("ahead ").nth(1) {
+                st.ahead = a.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+            }
+            if let Some(a) = rest.split("behind ").nth(1) {
+                st.behind = a.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+            }
+            continue;
+        }
+        if entry.len() < 4 || entry.as_bytes()[2] != b' ' {
+            continue;
+        }
+        let code = &entry[..2];
+        let path = entry[3..].to_string();
+        // In porcelain v1 -z mode, rename/copy entries are followed by a second NUL-terminated
+        // record containing the original path; `path` is already the destination path.
+        if code.bytes().any(|b| b == b'R' || b == b'C') {
+            let _ = entries.next();
+        }
+        let conflicted = matches!(code, "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD");
+        st.files.push(GitFile { path, status: code.to_string(), conflicted });
+    }
 }
 
 pub const LATEX_GITIGNORE: &str = "# LaTeX build artefacts (VellTeX builds out of tree, but other tools may not)\n*.aux\n*.bbl\n*.bcf\n*.blg\n*.fdb_latexmk\n*.fls\n*.log\n*.out\n*.run.xml\n*.synctex.gz\n*.synctex(busy)\n*.toc\n*.lof\n*.lot\n*.nav\n*.snm\n*.vrb\n*.xdv\n*.dvi\n_minted*/\n# VellTeX local state (history and locks stay local; remove these lines to share history)\n.velltex/history/\n.velltex/editing.json\n";
@@ -256,4 +323,52 @@ pub fn publish_github(root: &Path, name: &str, private: bool) -> anyhow::Result<
         anyhow::bail!("gh repo create failed: {}", text.trim());
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_status() -> GitStatus {
+        GitStatus {
+            is_repo: true,
+            git_available: true,
+            branch: String::new(),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            files: vec![],
+            remotes: vec![],
+            user_name: String::new(),
+            user_email: String::new(),
+            gh_available: false,
+        }
+    }
+
+    #[test]
+    fn parse_porcelain_z_handles_initial_commit_and_spaced_renames() {
+        let mut st = empty_status();
+        let sample = "## Initial commit on main\0R  new name with spaces.tex\0old name.tex\0 M chapters/ch 1.tex\0?? figs/a b.png\0";
+        parse_porcelain_z(sample, &mut st);
+        assert_eq!(st.branch, "main");
+        assert_eq!(st.files.len(), 3);
+        assert_eq!(st.files[0].path, "new name with spaces.tex");
+        assert_eq!(st.files[0].status, "R ");
+        assert_eq!(st.files[1].path, "chapters/ch 1.tex");
+        assert_eq!(st.files[1].status, " M");
+        assert_eq!(st.files[2].path, "figs/a b.png");
+        assert_eq!(st.files[2].status, "??");
+    }
+
+    #[test]
+    fn parse_porcelain_z_handles_upstream_ahead_behind() {
+        let mut st = empty_status();
+        let sample = "## main...origin/main [ahead 2, behind 1]\0UU conflict.tex\0";
+        parse_porcelain_z(sample, &mut st);
+        assert_eq!(st.branch, "main");
+        assert_eq!(st.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(st.ahead, 2);
+        assert_eq!(st.behind, 1);
+        assert_eq!(st.files[0].status, "UU");
+    }
 }

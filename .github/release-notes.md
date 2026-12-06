@@ -1,13 +1,12 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.4
+### What's new in 0.1.5
 
-* VellTeX keeps your draft open if saving fails. Switching projects saves edits made during the switch, and a failed switch restores file watching for the current project.
-* ZIP exports, templates, and cloud copies include pending edits. Stopping a compile prevents a late PDF from replacing the preview.
-* Project-wide search and replacement now agree on whole words and line boundaries. Matches far along a Unicode line are visible in the preview.
-* AI suggestions remember which file and selection they belong to. Streaming replies handle multiline events, and the Stop button also works while a request is starting. Settings report credential-store errors when removing API keys.
-* Citation completion uses fields from the correct bibliography entry. Macro completion counts all parameters of a definition and ignores commented-out definitions.
-* The compiler CLI returns a failure exit code for invalid LaTeX and keeps its JSON output readable by other tools.
+* **Build, caching, and file safety:** Bounded compiler log capture and cancel cleanup prevent hangs and runaway memory; preamble caching now tracks `\input`/`\include`/local `.sty`/`.cls` dependencies; generation counters prevent stale TeX distro, package cache, or clean-build races; Windows UNC paths, reserved device names, symlink imports, and case-insensitive `% !TeX program =` headers are handled safely.
+* **Local history, Git, and Word/LaTeX conversion:** History coalescing now anchors to the first save in each window and cleans up superseded objects; Git status uses NUL-delimited parsing for paths with spaces and initial commits; built-in `.docx` conversion improves math spacing (`\kern`/`\mkern`), nested `\text{...}` math, `\href` options, macro URL expansion, KOMA `\addsec`, and backslash zip paths; Pandoc `--resource-path` now uses OS-native separators.
+* **Editor, PDF viewer, and instant checks:** Fixed CodeMirror snippet escaping for selections with braces/LaTeX, accurate even/odd backslash `%` comment masking, Vim state preservation across settings updates, PDF viewer canvas LRU eviction and search/render race fixes, SyncTeX overflow/zero-size guards, and `vt-lint` diagnostic caching + countable scientific plural handling.
+* **AI agent bridge and security hardening:** Recursive JSON Schema validation for nested objects/arrays/bounds, stricter path/settings/shellEscape/export protections, cross-project PDF cache isolation, per-file edit serialization, bounded HTTP request parsing, and atomic Unix token files.
+* **Quality gates:** Added strict contract & security static linting (`scripts/lint-strict.mjs`), zero-warning Rust Clippy (`-D warnings`), and expanded frontend, agent webview, and Rust regression test suites.
 
 ### Downloads
 

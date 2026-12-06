@@ -17,8 +17,13 @@ interface PageSlot {
   w: number; // PDF points at scale 1
   h: number;
   renderedKey: string;
+  renderKey: string;
+  renderPromise: Promise<void> | null;
   task: RenderTask | null;
+  lastUsed: number;
 }
+
+const MAX_CACHED_CANVASES = 20;
 
 interface SearchMatch {
   page: number; // 0-based
@@ -34,6 +39,9 @@ export class PdfViewer {
   private io: IntersectionObserver;
   private visible = new Set<number>();
   private version = 0;
+  private loading = false;
+  private lruClock = 0;
+  private pendingHighlight: { rects: { page: number; x: number; y: number; w: number; h: number }[]; ms: number } | null = null;
   private pageTexts: (string | null)[] = [];
   private searchQuery = "";
   private searchMatches: SearchMatch[] = [];
@@ -81,24 +89,41 @@ export class PdfViewer {
 
   async load(data: ArrayBuffer) {
     const myVersion = ++this.version;
+    this.loading = true;
     const anchor = this.captureAnchor();
     const task = pdfjs.getDocument({ data: new Uint8Array(data.slice(0)) });
-    const doc = await task.promise;
-    if (myVersion !== this.version) { task.destroy(); return; }
+    let doc: PDFDocumentProxy;
     const sizes: { w: number; h: number }[] = [];
-    for (let i = 1; i <= doc.numPages; i++) {
-      const p = await doc.getPage(i);
-      const vp = p.getViewport({ scale: 1 });
-      sizes.push({ w: vp.width, h: vp.height });
+    try {
+      doc = await task.promise;
+      if (myVersion !== this.version) {
+        task.destroy();
+        return;
+      }
+      for (let i = 1; i <= doc.numPages; i++) {
+        const p = await doc.getPage(i);
+        const vp = p.getViewport({ scale: 1 });
+        sizes.push({ w: vp.width, h: vp.height });
+        p.cleanup();
+      }
+      if (myVersion !== this.version) {
+        task.destroy();
+        return;
+      }
+    } catch (err) {
+      task.destroy();
+      if (myVersion === this.version) this.loading = false;
+      throw err;
     }
-    if (myVersion !== this.version) { task.destroy(); return; }
     const oldTask = this.docTask;
     this.doc = doc;
     this.docTask = task;
     this.pageTexts = new Array(doc.numPages).fill(null);
     // Reuse page elements so the old canvases stay visible until the new ones are ready.
     while (this.slots.length > sizes.length) {
+      const idx = this.slots.length - 1;
       const s = this.slots.pop()!;
+      this.visible.delete(idx);
       s.task?.cancel();
       s.textLayer?.cancel();
       this.io.unobserve(s.el);
@@ -115,23 +140,44 @@ export class PdfViewer {
         num.textContent = String(i + 1);
         el.appendChild(num);
         this.pagesEl.appendChild(el);
-        s = { el, canvas: null, textEl: null, textLayer: null, w: sz.w, h: sz.h, renderedKey: "", task: null };
+        s = {
+          el,
+          canvas: null,
+          textEl: null,
+          textLayer: null,
+          w: sz.w,
+          h: sz.h,
+          renderedKey: "",
+          renderKey: "",
+          renderPromise: null,
+          task: null,
+          lastUsed: 0,
+        };
         this.slots.push(s);
         this.io.observe(el);
       }
       s.w = sz.w;
       s.h = sz.h;
       s.renderedKey = ""; // force re-render with the new document
-      // The old text layer stays visible until replaced, but it describes the previous PDF:
-      // detach it so search highlights and match scrolling never use stale text offsets.
+      s.renderKey = "";
+      s.renderPromise = null;
+      s.task?.cancel();
+      s.task = null;
+      // The old text layer describes the previous PDF: detach it so search/copy never use stale offsets.
       s.textLayer?.cancel();
       s.textLayer = null;
     });
+    this.loading = false;
     this.applyScale(false);
     this.restoreAnchor(anchor);
     this.renderVisible();
     oldTask?.destroy();
     this.reportPage();
+    if (this.pendingHighlight) {
+      const pending = this.pendingHighlight;
+      this.pendingHighlight = null;
+      this.highlight(pending.rects, pending.ms);
+    }
     if (this.searchQuery) {
       this.search(this.searchQuery, false).catch(() => {});
     }
@@ -139,6 +185,9 @@ export class PdfViewer {
 
   clear() {
     this.version++;
+    this.loading = false;
+    this.pendingHighlight = null;
+    this.visible.clear();
     this.searchSeq++;
     this.pageTexts = [];
     this.searchMatches = [];
@@ -147,6 +196,10 @@ export class PdfViewer {
     for (const s of this.slots) {
       s.task?.cancel();
       s.textLayer?.cancel();
+      if (s.canvas) {
+        s.canvas.width = 0;
+        s.canvas.height = 0;
+      }
       this.io.unobserve(s.el);
       s.el.remove();
     }
@@ -154,6 +207,7 @@ export class PdfViewer {
     this.docTask?.destroy();
     this.docTask = null;
     this.doc = null;
+    this.onPageChange?.(0, 0);
   }
 
   destroy() {
@@ -204,6 +258,7 @@ export class PdfViewer {
       s.el.style.height = `${Math.floor(s.h * this.scale)}px`;
       s.el.style.setProperty("--total-scale-factor", String(this.scale));
       s.el.classList.toggle("dark", this.dark);
+      s.el.querySelectorAll(".sync-hl").forEach((el) => el.remove());
     }
     this.onScaleChange?.(this.scale);
   }
@@ -219,67 +274,132 @@ export class PdfViewer {
     for (const i of order) this.renderPage(i);
   }
 
-  private async renderPage(i: number) {
+  private evictFarCanvases() {
+    const rendered: { idx: number; lastUsed: number }[] = [];
+    for (let idx = 0; idx < this.slots.length; idx++) {
+      const s = this.slots[idx];
+      if (s.canvas && !this.visible.has(idx) && !s.renderPromise) {
+        rendered.push({ idx, lastUsed: s.lastUsed });
+      }
+    }
+    const totalWithCanvas = this.slots.filter((s) => s.canvas).length;
+    if (totalWithCanvas <= MAX_CACHED_CANVASES) return;
+    rendered.sort((a, b) => a.lastUsed - b.lastUsed);
+    let toEvict = totalWithCanvas - MAX_CACHED_CANVASES;
+    for (const { idx } of rendered) {
+      if (toEvict <= 0) break;
+      const s = this.slots[idx];
+      s.task?.cancel();
+      s.task = null;
+      s.textLayer?.cancel();
+      s.textLayer = null;
+      if (s.canvas) {
+        s.canvas.width = 0;
+        s.canvas.height = 0;
+        s.canvas.remove();
+        s.canvas = null;
+      }
+      if (s.textEl) {
+        s.textEl.remove();
+        s.textEl = null;
+      }
+      s.renderedKey = "";
+      toEvict--;
+    }
+  }
+
+  private renderPage(i: number): Promise<void> {
     const s = this.slots[i];
     const doc = this.doc;
-    if (!s || !doc) return;
+    if (!s || !doc) return Promise.resolve();
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const key = `${this.version}|${this.scale.toFixed(4)}|${dpr}`;
-    if (s.renderedKey === key) return;
-    s.renderedKey = key;
+    if (s.renderedKey === key) {
+      s.lastUsed = ++this.lruClock;
+      return Promise.resolve();
+    }
+    if (s.renderKey === key && s.renderPromise) {
+      return s.renderPromise;
+    }
+    s.renderKey = key;
     s.task?.cancel();
     s.textLayer?.cancel();
-    let page: PDFPageProxy;
-    try {
-      page = await doc.getPage(i + 1);
-    } catch {
-      return;
-    }
-    if (s.renderedKey !== key) return;
-    const vp = page.getViewport({ scale: this.scale * dpr });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.floor(vp.width);
-    canvas.height = Math.floor(vp.height);
-    const task = page.render({ canvas, viewport: vp, background: "#ffffff" } as any);
-    s.task = task;
-    try {
-      await task.promise;
-    } catch {
-      return; // cancelled
-    }
-    if (s.renderedKey !== key) return;
-    // Swap in the finished canvas (no blank flash).
-    if (s.canvas) s.canvas.replaceWith(canvas);
-    else s.el.insertBefore(canvas, s.el.firstChild);
-    s.canvas = canvas;
-    s.task = null;
+    const run = (async () => {
+      let page: PDFPageProxy | null = null;
+      try {
+        page = await doc.getPage(i + 1);
+      } catch {
+        return;
+      }
+      if (s.renderKey !== key || this.doc !== doc) return;
+      try {
+        const vp = page.getViewport({ scale: this.scale * dpr });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(vp.width);
+        canvas.height = Math.floor(vp.height);
+        const task = page.render({ canvas, viewport: vp, background: "#ffffff" } as any);
+        s.task = task;
+        try {
+          await task.promise;
+        } catch {
+          return; // cancelled
+        }
+        if (s.renderKey !== key || this.doc !== doc) return;
+        // Swap in the finished canvas (no blank flash), and remove any stale text layer from a prior PDF.
+        if (s.canvas) {
+          s.canvas.width = 0;
+          s.canvas.height = 0;
+          s.canvas.replaceWith(canvas);
+        } else {
+          s.el.insertBefore(canvas, s.el.firstChild);
+        }
+        s.canvas = canvas;
+        s.task = null;
+        if (s.textEl && !s.textLayer) {
+          s.textEl.remove();
+          s.textEl = null;
+        }
 
-    // Render selectable TextLayer at CSS pixel scale.
-    const textVp = page.getViewport({ scale: this.scale });
-    const textEl = document.createElement("div");
-    textEl.className = "textLayer";
-    textEl.style.setProperty("--total-scale-factor", String(this.scale));
-    const tl = new pdfjs.TextLayer({
-      textContentSource: page.streamTextContent(),
-      container: textEl,
-      viewport: textVp,
+        // Render selectable TextLayer at CSS pixel scale.
+        const textVp = page.getViewport({ scale: this.scale });
+        const textEl = document.createElement("div");
+        textEl.className = "textLayer";
+        textEl.style.setProperty("--total-scale-factor", String(this.scale));
+        const tl = new pdfjs.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container: textEl,
+          viewport: textVp,
+        });
+        s.textLayer = tl;
+        try {
+          await tl.render();
+        } catch {
+          return; // cancelled
+        }
+        if (s.renderKey !== key || this.doc !== doc) return;
+        if (s.textEl) s.textEl.replaceWith(textEl);
+        else canvas.insertAdjacentElement("afterend", textEl);
+        s.textEl = textEl;
+        s.renderedKey = key;
+        s.lastUsed = ++this.lruClock;
+        if (this.pageTexts[i] === null) {
+          this.pageTexts[i] = tl.textContentItemsStr.join("");
+        }
+        if (this.searchQuery) {
+          this.highlightPageMatches(i);
+        }
+        this.evictFarCanvases();
+      } finally {
+        page?.cleanup();
+      }
+    })().finally(() => {
+      if (s.renderKey === key) {
+        s.renderKey = "";
+        s.renderPromise = null;
+      }
     });
-    s.textLayer = tl;
-    try {
-      await tl.render();
-    } catch {
-      return; // cancelled
-    }
-    if (s.renderedKey !== key) return;
-    if (s.textEl) s.textEl.replaceWith(textEl);
-    else canvas.insertAdjacentElement("afterend", textEl);
-    s.textEl = textEl;
-    if (this.pageTexts[i] === null) {
-      this.pageTexts[i] = tl.textContentItemsStr.join("");
-    }
-    if (this.searchQuery) {
-      this.highlightPageMatches(i);
-    }
+    s.renderPromise = run;
+    return run;
   }
 
   /** Search all pages in the PDF (case-insensitive) and highlight matches in the TextLayer. */
@@ -470,6 +590,10 @@ export class PdfViewer {
   /** Scroll to and flash SyncTeX rectangles (PDF points, top-left origin). */
   highlight(rects: { page: number; x: number; y: number; w: number; h: number }[], ms = 1600) {
     if (!rects.length) return;
+    if (this.loading || !this.slots.length) {
+      this.pendingHighlight = { rects, ms };
+      return;
+    }
     const first = rects[0];
     const s0 = this.slots[first.page - 1];
     if (s0) {

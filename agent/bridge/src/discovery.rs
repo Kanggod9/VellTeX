@@ -38,37 +38,70 @@ pub fn file_for(pid: u32) -> PathBuf {
 }
 
 pub fn write(inst: &Instance) -> anyhow::Result<PathBuf> {
+    let base = dir();
     let d = instances_dir();
-    std::fs::create_dir_all(&d)?;
-    let path = file_for(inst.pid);
-    let tmp = d.join(format!(".{}.tmp", inst.pid));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(inst)?)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        let _ = std::fs::set_permissions(dir(), std::fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d)?;
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+        let path = file_for(inst.pid);
+        let tmp = d.join(format!(".{}.{}.tmp", inst.pid, now_ms()));
+        let _ = std::fs::remove_file(&tmp);
+        let data = serde_json::to_vec_pretty(inst)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        use std::io::Write;
+        if let Err(e) = f.write_all(&data).and_then(|()| f.flush()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(f);
+        std::fs::rename(&tmp, &path)?;
+        return Ok(path);
     }
-    std::fs::rename(&tmp, &path)?;
-    Ok(path)
+    #[cfg(not(unix))]
+    {
+        let _ = base;
+        std::fs::create_dir_all(&d)?;
+        let path = file_for(inst.pid);
+        let tmp = d.join(format!(".{}.{}.tmp", inst.pid, now_ms()));
+        let data = serde_json::to_vec_pretty(inst)?;
+        if let Err(e) = std::fs::write(&tmp, &data) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        std::fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
 }
 
 pub fn remove(pid: u32) {
     let _ = std::fs::remove_file(file_for(pid));
 }
 
-/// All registered instances, newest first. Unreadable files are skipped.
-pub fn list() -> Vec<Instance> {
-    let mut v: Vec<Instance> = std::fs::read_dir(instances_dir())
+/// All registered instances along with their discovery file paths, newest first.
+pub fn list_with_paths() -> Vec<(PathBuf, Instance)> {
+    let mut v: Vec<(PathBuf, Instance)> = std::fs::read_dir(instances_dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|b| serde_json::from_slice::<Instance>(&b).ok())
+        .filter_map(|e| {
+            let p = e.path();
+            let b = std::fs::read(&p).ok()?;
+            let inst = serde_json::from_slice::<Instance>(&b).ok()?;
+            Some((p, inst))
+        })
         .collect();
-    v.sort_by(|a, b| b.started.cmp(&a.started));
+    v.sort_by_key(|(_, b)| std::cmp::Reverse(b.started));
     v
+}
+
+/// All registered instances, newest first. Unreadable files are skipped.
+pub fn list() -> Vec<Instance> {
+    list_with_paths().into_iter().map(|(_, i)| i).collect()
 }
 
 pub fn new_token() -> String {

@@ -19,12 +19,17 @@ impl Conn {
         if st != 200 {
             anyhow::bail!("VellTeX answered HTTP {st}");
         }
-        Ok(serde_json::from_slice(&body)?)
+        let v: Value = serde_json::from_slice(&body)?;
+        if v["app"].as_str() != Some("VellTeX") || v["pid"].as_u64() != Some(self.inst.pid as u64) {
+            anyhow::bail!("unexpected instance identity on port {}", self.inst.port);
+        }
+        Ok(v)
     }
 
     pub fn call(&self, tool: &str, args: &Value) -> anyhow::Result<ToolOutcome> {
         let body = serde_json::to_vec(args)?;
-        let timeout = Duration::from_secs(crate::tools::timeout_secs(tool) + 30);
+        // Strictly exceeds relay's `wait_ready (45s) + (timeout_secs + 15s)`.
+        let timeout = Duration::from_secs(crate::tools::timeout_secs(tool) + 75);
         let (st, resp) = http::request(self.inst.port, "POST", &format!("/v1/tools/{tool}"), &self.inst.token, Some(&body), timeout)?;
         let v: Value = serde_json::from_slice(&resp).unwrap_or_else(|_| json!({ "ok": false, "error": String::from_utf8_lossy(&resp) }));
         if st == 200 && v["ok"] == true {
@@ -37,17 +42,24 @@ impl Conn {
 
 /// The newest running instance that answers, removing discovery files of instances that are gone.
 pub fn find() -> Option<Conn> {
-    for inst in discovery::list() {
+    for (file_path, inst) in discovery::list_with_paths() {
         let c = Conn { inst };
         match c.hello(Duration::from_secs(3)) {
             Ok(_) => return Some(c),
             Err(e) => {
-                let refused = e
-                    .downcast_ref::<std::io::Error>()
-                    .map(|io| matches!(io.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset))
-                    .unwrap_or(false);
-                if refused {
-                    discovery::remove(c.inst.pid);
+                let stale = e.downcast_ref::<http::ConnectRefused>().is_some()
+                    || e.downcast_ref::<std::io::Error>()
+                        .map(|io| matches!(io.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset))
+                        .unwrap_or(false)
+                    || {
+                        let msg = e.to_string();
+                        msg.contains("HTTP 401")
+                            || msg.contains("HTTP 403")
+                            || msg.contains("HTTP 404")
+                            || msg.contains("unexpected instance identity")
+                    };
+                if stale {
+                    let _ = std::fs::remove_file(&file_path);
                 }
             }
         }
@@ -78,7 +90,7 @@ pub fn connect(launch: bool) -> anyhow::Result<Conn> {
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
-            return Ok(c);
+            anyhow::bail!("Started VellTeX, but its window did not become ready within 90 s.");
         }
     }
     anyhow::bail!("Started VellTeX but it did not register within 90 s. {NOT_RUNNING}")

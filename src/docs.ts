@@ -15,10 +15,23 @@ export interface Doc {
 export const docs = new Map<string, Doc>();
 const loading = new Map<string, { project: string; promise: Promise<Doc> }>();
 const listeners = new Set<(file: string) => void>();
+const loadedListeners = new Set<(file: string) => void>();
 
 export function onDocReplaced(fn: (file: string) => void) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+export function onDocLoaded(fn: (file: string) => void) {
+  loadedListeners.add(fn);
+  return () => loadedListeners.delete(fn);
+}
+
+export async function waitPendingLoad(file: string): Promise<void> {
+  const pending = loading.get(file);
+  if (pending) {
+    await pending.promise.catch(() => {});
+  }
 }
 
 export async function loadDoc(project: string, file: string): Promise<Doc> {
@@ -28,7 +41,10 @@ export async function loadDoc(project: string, file: string): Promise<Doc> {
   if (pending?.project === project) return pending.promise;
   const promise = api.readText(project, file).then(text => {
     const doc: Doc = { project, file, state: null, text, savedText: text, loadedAt: Date.now() };
-    if (loading.get(file)?.promise === promise) docs.set(file, doc);
+    if (loading.get(file)?.promise === promise) {
+      docs.set(file, doc);
+      loadedListeners.forEach((fn) => fn(file));
+    }
     return doc;
   }).finally(() => {
     if (loading.get(file)?.promise === promise) loading.delete(file);

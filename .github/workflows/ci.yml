@@ -44,15 +44,18 @@ jobs:
       - name: Install npm packages
         run: npm ci
 
+      - name: Strict lint and invariant checks
+        run: npm run lint
+
       - name: Frontend regression tests
         run: npm test
 
       - name: Strict typecheck and production build
         run: npm run build
 
-      - name: Rust correctness and suspicious-code lints
+      - name: Rust Clippy lints (zero warnings)
         working-directory: src-tauri
-        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -D clippy::suspicious
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Rust tests
         working-directory: src-tauri
@@ -66,7 +69,7 @@ jobs:
         env:
           VELLTEX_MCP_NO_LAUNCH: "1"
         run: |
-          cargo build --bin velltex
+          cargo build --locked --bin velltex
           export VELLTEX_AGENT_DIR="$RUNNER_TEMP/vt-agent-smoke"
           out=$(printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \

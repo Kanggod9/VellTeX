@@ -258,8 +258,17 @@ impl Harper {
         };
         for (chunk, lints) in chunks.iter().zip(results) {
             let Some(lints) = lints else { continue };
+            if lints.is_empty() {
+                continue;
+            }
+            let chars: Vec<char> = chunk.text.chars().collect();
+            let mut last_span: Option<(u32, u32)> = None;
             for l in lints.iter() {
-                if let Some(d) = to_diag(chunk, l, opts, &check, src) {
+                if last_span == Some((l.start, l.end)) {
+                    continue;
+                }
+                if let Some(d) = to_diag(chunk, &chars, l, opts, &check, src) {
+                    last_span = Some((l.start, l.end));
                     out.push(d);
                 }
             }
@@ -367,10 +376,9 @@ fn lint_text(group: &mut LintGroup, dict: &Arc<MergedDictionary>, text: &str) ->
             });
         }
     }
-    // Several rules may flag the same span (e.g. `teh`: SpellCheck and The); keep the most
-    // important one.
+    // Several rules may flag the same span (e.g. `teh`: SpellCheck and The). Sort by priority
+    // and defer deduplication until after `to_diag` applies per-call options and post-filters.
     out.sort_by_key(|l| (l.start, l.end, l.priority));
-    out.dedup_by(|b, a| a.start == b.start && a.end == b.end);
     out.into()
 }
 
@@ -414,30 +422,26 @@ fn looks_like_prose_word(chars: &[char], start: usize, end: usize) -> bool {
     true
 }
 
-/// The character at char index `i` of `text`, if any.
-fn char_at(text: &str, i: usize) -> Option<char> {
-    text.chars().nth(i)
-}
-
 /// Whether the flagged span `[start, end)` is part of a hyphenated compound (`time-resolved`,
 /// `in-band`), which harper reads as separate words.
-fn in_hyphen_compound(text: &str, start: usize, end: usize) -> bool {
-    let before = start.checked_sub(1).and_then(|i| char_at(text, i)) == Some('-')
-        && start.checked_sub(2).and_then(|i| char_at(text, i)).is_some_and(char::is_alphanumeric);
-    let after = char_at(text, end) == Some('-') && char_at(text, end + 1).is_some_and(char::is_alphanumeric);
+fn in_hyphen_compound(chars: &[char], start: usize, end: usize) -> bool {
+    let before = start.checked_sub(1).and_then(|i| chars.get(i).copied()) == Some('-')
+        && start.checked_sub(2).and_then(|i| chars.get(i).copied()).is_some_and(char::is_alphanumeric);
+    let after = chars.get(end).copied() == Some('-') && chars.get(end + 1).copied().is_some_and(char::is_alphanumeric);
     before || after
 }
 
 /// Whether the span is an enumeration label such as the `(a)` of a figure panel or an `a)` item.
-fn is_enumeration_label(text: &str, start: usize, end: usize) -> bool {
-    let prev = start.checked_sub(1).and_then(|i| char_at(text, i));
-    let next = char_at(text, end);
+fn is_enumeration_label(chars: &[char], start: usize, end: usize) -> bool {
+    let prev = start.checked_sub(1).and_then(|i| chars.get(i).copied());
+    let next = chars.get(end).copied();
     next == Some(')') && (prev == Some('(') || prev.is_none_or(char::is_whitespace))
 }
 
 /// Whether a capitalized word is followed by "et al." (an author's name).
-fn followed_by_et_al(text: &str, end: usize) -> bool {
-    let rest: String = text.chars().skip(end).take(16).collect();
+fn followed_by_et_al(chars: &[char], end: usize) -> bool {
+    let slice = chars.get(end..).unwrap_or(&[]);
+    let rest: String = slice.iter().take(16).collect();
     let rest = rest.trim_start();
     rest.starts_with("et al") || rest.starts_with("et. al")
 }
@@ -478,6 +482,7 @@ fn eq_modulo_whitespace(a: &str, b: &str) -> bool {
 
 fn to_diag(
     chunk: &Chunk,
+    chars: &[char],
     l: &CachedLint,
     opts: &LintOptions,
     check: &WordCheck<'_>,
@@ -505,10 +510,10 @@ fn to_diag(
     if !spelling {
         let mut check_end = end;
         if &*l.rule == "harper:AnA" {
-            check_end = chunk
-                .text
-                .chars()
-                .skip(end)
+            check_end = chars
+                .get(end..)
+                .unwrap_or(&[])
+                .iter()
                 .take_while(|c| c.is_whitespace())
                 .count()
                 + end
@@ -517,11 +522,11 @@ fn to_diag(
         if chunk.has_placeholder(start, check_end) {
             return None;
         }
-        if in_hyphen_compound(&chunk.text, start, end) {
+        if in_hyphen_compound(chars, start, end) {
             return None;
         }
     }
-    let prose: String = chunk.text.chars().skip(start).take(end - start).collect();
+    let prose: String = chars.get(start..end)?.iter().collect();
     // Word-level findings: the user's and the project's words, the bundled vocabulary and
     // regular forms of known words (plurals, prefixes, compounds, UK/US variants).
     let word_rule = rule == "harper:SpellCheck" || rule == "harper:SplitWords";
@@ -533,7 +538,7 @@ fn to_diag(
     }
     if spelling
         && prose.chars().next().is_some_and(char::is_uppercase)
-        && followed_by_et_al(&chunk.text, end)
+        && followed_by_et_al(chars, end)
     {
         return None;
     }
@@ -542,7 +547,7 @@ fn to_diag(
         // countable technical nouns (`excitations`).
         "harper:MassNouns" if !vocab::is_true_mass_noun(&prose) => return None,
         // `(a)` of a figure panel is a label, not an article.
-        "harper:AnA" if is_enumeration_label(&chunk.text, start, end) => return None,
+        "harper:AnA" if is_enumeration_label(chars, start, end) => return None,
         "harper:CompoundNouns" if OPEN_COMPOUNDS.contains(&prose.to_lowercase().as_str()) => return None,
         // `nm` is the unit, not the abbreviation `NM`.
         "harper:OrthographicConsistency" if vocab::is_bundled(&prose) => return None,
@@ -618,14 +623,17 @@ mod tests {
     #[test]
     fn context_helpers() {
         let t = "the time-resolved signal (a) and b) no in-band";
+        let chars: Vec<char> = t.chars().collect();
         let s = t.find("resolved").unwrap();
-        assert!(in_hyphen_compound(t, s, s + 8));
+        assert!(in_hyphen_compound(&chars, s, s + 8));
         let a = t.find("(a)").unwrap() + 1;
-        assert!(is_enumeration_label(t, a, a + 1));
+        assert!(is_enumeration_label(&chars, a, a + 1));
         let i = t.find("in-band").unwrap();
-        assert!(in_hyphen_compound(t, i, i + 2));
-        assert!(!in_hyphen_compound(t, 0, 3));
-        assert!(followed_by_et_al("Smith et al. showed", 5));
-        assert!(!followed_by_et_al("Smith showed", 5));
+        assert!(in_hyphen_compound(&chars, i, i + 2));
+        assert!(!in_hyphen_compound(&chars, 0, 3));
+        let et_al: Vec<char> = "Smith et al. showed".chars().collect();
+        let no_et_al: Vec<char> = "Smith showed".chars().collect();
+        assert!(followed_by_et_al(&et_al, 5));
+        assert!(!followed_by_et_al(&no_et_al, 5));
     }
 }

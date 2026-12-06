@@ -238,6 +238,7 @@ fn starts_new_message(l: &str) -> bool {
         || l.starts_with("Overfull \\")
         || l.starts_with("Underfull \\")
         || CONTEXT_LINE_RE.is_match(l)
+        || FLE_RE.captures(l).is_some_and(|c| is_file_like(&c[1]))
 }
 
 /// Splits the log into lines and undoes TeX's hard wrapping at `max_print_line`.
@@ -339,7 +340,7 @@ fn file_token(line: &str, start: usize) -> Option<(&str, usize)> {
     if let Some(q) = rest.strip_prefix('"') {
         let end = q.find('"')?;
         let name = &q[..end];
-        return if is_file_like(name) || !name.is_empty() {
+        return if is_file_like(name) {
             Some((name, start + 1 + end + 1))
         } else {
             None
@@ -1307,5 +1308,23 @@ LaTeX Warning: Reference `fig:x' on page 1 undefined on input line 7.\n\n)\n";
         assert_eq!(w.file.as_deref(), Some("main.tex"));
         assert_eq!(w.line, Some(7));
         assert!(s.undefined_references);
+    }
+
+    #[test]
+    fn fle_error_after_79_char_info_line_is_not_swallowed_and_quoted_prose_not_file() {
+        let info_79 = format!("Package foo Info: {}", "a".repeat(61));
+        assert_eq!(info_79.len(), 79);
+        let log = format!(
+            "(./main.tex\n\
+            (\"not a file path at all\"\n\
+            {info_79}\n\
+            ./main.tex:12: Undefined control sequence.\n\
+            l.12 \\bogus\n\
+            \n)\n"
+        );
+        let s = parse_latex_log(&log, &root());
+        assert_eq!(s.errors, 1, "{:?}", s.entries);
+        assert_eq!(s.entries[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(s.entries[0].line, Some(12));
     }
 }

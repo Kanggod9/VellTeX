@@ -146,22 +146,29 @@ async fn run_tool(
         .spawn()
         .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", program.display()))?;
     let pid = child.id();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let out_task = tokio::spawn(async move {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    const MAX_TOOL_OUTPUT: usize = 8 * 1024 * 1024;
+    async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, cap: usize) -> Vec<u8> {
         let mut buf = Vec::new();
-        if let Some(s) = stdout.as_mut() {
-            let _ = s.read_to_end(&mut buf).await;
+        let Some(mut s) = pipe else { return buf };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match s.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < cap {
+                        let take = n.min(cap - buf.len());
+                        buf.extend_from_slice(&chunk[..take]);
+                    }
+                    // Continue draining past `cap` so the child never blocks on a full pipe.
+                }
+            }
         }
         buf
-    });
-    let err_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(s) = stderr.as_mut() {
-            let _ = s.read_to_end(&mut buf).await;
-        }
-        buf
-    });
+    }
+    let mut out_task = tokio::spawn(read_capped(stdout, MAX_TOOL_OUTPUT));
+    let mut err_task = tokio::spawn(read_capped(stderr, MAX_TOOL_OUTPUT));
 
     let mut cancelled = false;
     let mut timed_out = false;
@@ -180,8 +187,22 @@ async fn run_tool(
             }
         }
     };
-    let mut output = out_task.await.unwrap_or_default();
-    output.extend(err_task.await.unwrap_or_default());
+    async fn finish_pipe(task: &mut tokio::task::JoinHandle<Vec<u8>>, bounded: bool) -> Vec<u8> {
+        if bounded {
+            match tokio::time::timeout(Duration::from_secs(2), &mut *task).await {
+                Ok(Ok(buf)) => buf,
+                _ => {
+                    task.abort();
+                    Vec::new()
+                }
+            }
+        } else {
+            task.await.unwrap_or_default()
+        }
+    }
+    let bounded = cancelled || timed_out;
+    let mut output = finish_pipe(&mut out_task, bounded).await;
+    output.extend(finish_pipe(&mut err_task, bounded).await);
     Ok(RunOutcome {
         code: status.and_then(|s| s.code()),
         output: String::from_utf8_lossy(&output).to_string(),
@@ -473,40 +494,88 @@ fn write_fmt_state(bd: &Path, st: &FmtState) {
 }
 
 /// Signature of everything that is baked into a precompiled preamble.
-fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, preamble: &str, opts: &CompileOptions) -> String {
+fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, project_root: &Path, preamble: &str, opts: &CompileOptions) -> String {
     let mut h = blake3::Hasher::new();
     h.update(distro.version_line.as_bytes());
     h.update(opts.engine.as_bytes());
     h.update(main_abs.to_string_lossy().as_bytes());
     h.update(preamble.as_bytes());
     h.update(if opts.shell_escape { b"se1" } else { b"se0" });
-    // Local packages/classes/config files can change the preamble's meaning.
-    if let Ok(rd) = std::fs::read_dir(tex_cwd) {
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .map(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "sty" | "cls" | "def" | "cfg" | "clo" | "ldf" | "fd"))
+    // Local packages/classes/config files in `tex_cwd` and `project_root` can change the preamble's meaning.
+    let mut scan_dirs = vec![tex_cwd];
+    if project_root != tex_cwd {
+        scan_dirs.push(project_root);
+    }
+    let mut local_files: Vec<PathBuf> = Vec::new();
+    for dir in &scan_dirs {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension()
+                    .map(|ext| matches!(ext.to_string_lossy().to_lowercase().as_str(), "sty" | "cls" | "def" | "cfg" | "clo" | "ldf" | "fd"))
                     .unwrap_or(false)
-            })
-            .collect();
-        files.sort();
-        for f in files {
-            hash_file_into(&mut h, &f);
+                {
+                    local_files.push(p);
+                }
+            }
         }
     }
-    // Files \input'ed from the preamble (comments stripped).
+    local_files.sort();
+    local_files.dedup();
+    for f in local_files {
+        hash_file_into(&mut h, &f);
+    }
+    // Recursively follow \input/\include/\subfile and local \usepackage/\documentclass{subdir/...}.
     static INPUT_RE: once_cell::sync::Lazy<regex::Regex> =
         once_cell::sync::Lazy::new(|| regex::Regex::new(r"\\(?:input|include|subfile)\{([^}]+)\}").unwrap());
-    for line in preamble.lines() {
-        let code = strip_comment(line);
-        for c in INPUT_RE.captures_iter(code) {
-            let n = c[1].trim();
-            let p = tex_cwd.join(n);
-            let p = if p.is_file() { p } else { tex_cwd.join(format!("{n}.tex")) };
-            if p.is_file() {
-                hash_file_into(&mut h, &p);
+    static PKG_RE: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"\\(?:usepackage|RequirePackage|documentclass)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap());
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![preamble.to_string()];
+    while let Some(src) = stack.pop() {
+        if visited.len() >= 64 {
+            break;
+        }
+        for line in src.lines() {
+            let code = strip_comment(line);
+            for c in INPUT_RE.captures_iter(code) {
+                let n = c[1].trim();
+                for dir in &scan_dirs {
+                    let cand = dir.join(n);
+                    let cand = if cand.is_file() { cand } else { dir.join(format!("{n}.tex")) };
+                    if cand.is_file() && crate::util::is_within_dir(project_root, &cand, false) {
+                        let key = crate::util::normalize_for_compare(&cand);
+                        if visited.insert(key) {
+                            hash_file_into(&mut h, &cand);
+                            if let Some(child_text) = read_lossy(&cand) {
+                                stack.push(child_text);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            for c in PKG_RE.captures_iter(code) {
+                for raw in c[1].split(',') {
+                    let n = raw.trim();
+                    if n.is_empty() {
+                        continue;
+                    }
+                    for dir in &scan_dirs {
+                        for ext in ["sty", "cls"] {
+                            let cand = dir.join(format!("{n}.{ext}"));
+                            if cand.is_file() && crate::util::is_within_dir(project_root, &cand, false) {
+                                let key = crate::util::normalize_for_compare(&cand);
+                                if visited.insert(key) {
+                                    hash_file_into(&mut h, &cand);
+                                    if let Some(child_text) = read_lossy(&cand) {
+                                        stack.push(child_text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -641,15 +710,29 @@ pub async fn compile(
         env.push(("TEXINPUTS".into(), format!(".{sep}{}{sep}", project_root.display()).into()));
     }
 
-    // Snapshot existing PDF metadata so a fast-failing compile cannot pass off a stale PDF as fresh.
+    // Snapshot existing PDF and DVI metadata so a fast-failing compile cannot pass off stale output as fresh.
     let pdf_path = bd.join(format!("{job}.pdf"));
     let pdf_before: Option<(SystemTime, u64)> = std::fs::metadata(&pdf_path)
         .ok()
         .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    let dvi_path = bd.join(format!("{job}.dvi"));
+    let dvi_before: Option<(SystemTime, u64)> = std::fs::metadata(&dvi_path)
+        .ok()
+        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    if opts.bib_tool == "auto" {
+        // Remove any stale `.bcf` from an earlier biblatex build so removing biblatex won't keep invoking biber.
+        let _ = std::fs::remove_file(bd.join(format!("{job}.bcf")));
+    }
+
+    // Validate `include_only` entries before interpolating into TeX input commands.
+    let safe_include_only = match &opts.include_only {
+        Some(list) if !list.is_empty() => Some(validate_include_only(list)?),
+        _ => None,
+    };
 
     // ---- precompiled preamble decision ------------------------------------------------------------
     let main_text = read_lossy(&main_abs).unwrap_or_default();
-    let has_include_only = opts.include_only.as_ref().is_some_and(|l| !l.is_empty());
+    let has_include_only = safe_include_only.is_some();
     let mut preamble_cache = "off".to_string();
     let mut fmt_name: Option<String> = None;
     let mut fmt_sig: Option<String> = None;
@@ -661,7 +744,7 @@ pub async fn compile(
             if preamble_dump_unsafe(preamble) || (distro.kind != "texlive" && distro.kind != "miktex") {
                 preamble_cache = "unsupported".into();
             } else {
-                let sig = preamble_signature(distro, &main_abs, &tex_cwd, preamble, opts);
+                let sig = preamble_signature(distro, &main_abs, &tex_cwd, project_root, preamble, opts);
                 let st = read_fmt_state(&bd);
                 if st.sig == sig && st.status == "ok" && bd.join(format!("{}.fmt", st.name)).is_file() {
                     preamble_cache = "used".into();
@@ -707,15 +790,18 @@ pub async fn compile(
         if opts.draft {
             prefix.push_str("\\PassOptionsToPackage{draft}{graphicx}");
         }
-        if let Some(list) = &opts.include_only {
-            if !list.is_empty() {
-                prefix.push_str(&format!("\\includeonly{{{}}}", list.join(",")));
-            }
+        if let Some(list) = &safe_include_only {
+            prefix.push_str(&format!("\\includeonly{{{}}}", list.join(",")));
         }
         if prefix.is_empty() {
-            a.push(main_name.clone());
+            if main_name.starts_with('-') {
+                a.push(format!("./{main_name}"));
+            } else {
+                a.push(main_name.clone());
+            }
         } else {
-            a.push(format!("{prefix}\\input{{{main_name}}}"));
+            let safe_main = if main_name.starts_with('-') { format!("./{main_name}") } else { main_name.clone() };
+            a.push(format!("{prefix}\\input{{{safe_main}}}"));
         }
         a
     };
@@ -768,6 +854,8 @@ pub async fn compile(
                 if let Some(sig) = &fmt_sig {
                     write_fmt_state(&bd, &FmtState { sig: sig.clone(), status: "bad".into(), name: String::new() });
                 }
+                // Remove potentially corrupted `.aux` written by the failed cached-preamble pass.
+                let _ = std::fs::remove_file(bd.join(format!("{job}.aux")));
                 use_fmt = None;
                 preamble_cache = "incompatible".into();
                 pass_no -= 1;
@@ -782,8 +870,8 @@ pub async fn compile(
         if opts.halt_on_error && summary.errors > 0 {
             break;
         }
-        let produced_output = last_raw_log.contains("Output written on ")
-            || (engine_name == "latex" && bd.join(format!("{job}.dvi")).is_file());
+        let dvi_fresh = engine_name == "latex" && is_file_fresh(&dvi_path, dvi_before, &last_raw_log);
+        let produced_output = last_raw_log.contains("Output written on ") || dvi_fresh;
         if summary.fatal && !produced_output {
             break;
         }
@@ -809,38 +897,48 @@ pub async fn compile(
                     BibTool::Bibtex => ("bibtex", "bibtex"),
                     BibTool::Biber => ("biber", "biber"),
                 };
-                progress(Progress { stage: name.into(), pass: pass_no });
-                let exe = distro.require(exe_name)?;
-                let (args, cwd): (Vec<String>, &Path) = match tool {
-                    BibTool::Bibtex => (vec![job.clone()], &bd),
-                    BibTool::Biber => (
-                        vec![
-                            format!("--input-directory={}", bd.display()),
-                            format!("--output-directory={}", bd.display()),
-                            job.clone(),
-                        ],
-                        &tex_cwd,
-                    ),
-                };
-                let out = run_tool(&exe, &args, cwd, &env, &mut cancel, deadline).await?;
-                passes.push(PassInfo { tool: name.into(), label: name.into(), ms: out.ms, exit_code: out.code });
-                if out.cancelled || out.timed_out {
-                    return Ok(finish(
-                        if out.cancelled { "cancelled" } else { "timeout" },
-                        &bd, &job, &tex_cwd, project_root, t0, pdf_before, passes, Vec::new(), last_raw_log, bib_log, console_tail, preamble_cache, opts, &engine_name,
-                    ));
+                if let Some(exe) = distro.tool(exe_name).cloned() {
+                    progress(Progress { stage: name.into(), pass: pass_no });
+                    let (args, cwd): (Vec<String>, &Path) = match tool {
+                        BibTool::Bibtex => (vec![job.clone()], &bd),
+                        BibTool::Biber => (
+                            vec![
+                                format!("--input-directory={}", bd.display()),
+                                format!("--output-directory={}", bd.display()),
+                                job.clone(),
+                            ],
+                            &tex_cwd,
+                        ),
+                    };
+                    let out = run_tool(&exe, &args, cwd, &env, &mut cancel, deadline).await?;
+                    passes.push(PassInfo { tool: name.into(), label: name.into(), ms: out.ms, exit_code: out.code });
+                    if out.cancelled || out.timed_out {
+                        return Ok(finish(
+                            if out.cancelled { "cancelled" } else { "timeout" },
+                            &bd, &job, &tex_cwd, project_root, t0, pdf_before, passes, Vec::new(), last_raw_log, bib_log, console_tail, preamble_cache, opts, &engine_name,
+                        ));
+                    }
+                    let blg = read_lossy(&bd.join(format!("{job}.blg"))).unwrap_or_else(|| out.output.clone());
+                    bib_entries = parse_bibtex_log(&blg, &tex_cwd);
+                    for e in bib_entries.iter_mut() {
+                        e.source = name.into();
+                    }
+                    bib_log = Some(blg);
+                    if out.code == Some(0) {
+                        let _ = std::fs::write(&sig_path, &sig);
+                    }
+                    last_bib_sig_ran = Some(sig);
+                    ran_tool = true;
+                } else {
+                    let mut entry = LogEntry::new(
+                        LogLevel::Error,
+                        format!("`{exe_name}` was not found in your TeX distribution. Install `{exe_name}` in Packages or change the bibliography tool in Project Settings."),
+                    );
+                    entry.source = name.into();
+                    entry.missing_file = Some(exe_name.into());
+                    bib_entries.push(entry);
+                    last_bib_sig_ran = Some(sig);
                 }
-                let blg = read_lossy(&bd.join(format!("{job}.blg"))).unwrap_or_else(|| out.output.clone());
-                bib_entries = parse_bibtex_log(&blg, &tex_cwd);
-                for e in bib_entries.iter_mut() {
-                    e.source = name.into();
-                }
-                bib_log = Some(blg);
-                if out.code == Some(0) {
-                    let _ = std::fs::write(&sig_path, &sig);
-                }
-                last_bib_sig_ran = Some(sig);
-                ran_tool = true;
             }
         }
         // makeindex (imakeidx/makeidx)
@@ -880,7 +978,7 @@ pub async fn compile(
             if std::fs::read_to_string(&sig_path).unwrap_or_default() != sig {
                 if let Some(exe) = distro.tool("makeglossaries").cloned() {
                     progress(Progress { stage: "makeglossaries".into(), pass: pass_no });
-                    let out = run_tool(&exe, &[job.clone()], &bd, &env, &mut cancel, deadline).await?;
+                    let out = run_tool(&exe, std::slice::from_ref(&job), &bd, &env, &mut cancel, deadline).await?;
                     passes.push(PassInfo { tool: "makeglossaries".into(), label: "makeglossaries".into(), ms: out.ms, exit_code: out.code });
                     if out.cancelled || out.timed_out {
                         return Ok(finish(
@@ -907,29 +1005,26 @@ pub async fn compile(
         }
     }
 
-    // DVI route: latex -> dvipdfmx
-    if engine_name == "latex" {
-        let dvi = bd.join(format!("{job}.dvi"));
-        if dvi.is_file() {
-            if let Some(exe) = distro.tool("dvipdfmx").cloned() {
-                progress(Progress { stage: "dvipdfmx".into(), pass: pass_no });
-                let pdf = bd.join(format!("{job}.pdf"));
-                let out = run_tool(
-                    &exe,
-                    &["-o".into(), pdf.to_string_lossy().to_string(), dvi.to_string_lossy().to_string()],
-                    &tex_cwd,
-                    &env,
-                    &mut cancel,
-                    deadline,
-                )
-                .await?;
-                passes.push(PassInfo { tool: "dvipdfmx".into(), label: "dvipdfmx".into(), ms: out.ms, exit_code: out.code });
-                if out.cancelled || out.timed_out {
-                    return Ok(finish(
-                        if out.cancelled { "cancelled" } else { "timeout" },
-                        &bd, &job, &tex_cwd, project_root, t0, pdf_before, passes, Vec::new(), last_raw_log, bib_log, console_tail, preamble_cache, opts, &engine_name,
-                    ));
-                }
+    // DVI route: latex -> dvipdfmx (only when a fresh `.dvi` was produced by this compile)
+    if engine_name == "latex" && is_file_fresh(&dvi_path, dvi_before, &last_raw_log) {
+        if let Some(exe) = distro.tool("dvipdfmx").cloned() {
+            progress(Progress { stage: "dvipdfmx".into(), pass: pass_no });
+            let pdf = bd.join(format!("{job}.pdf"));
+            let out = run_tool(
+                &exe,
+                &["-o".into(), pdf.to_string_lossy().to_string(), dvi_path.to_string_lossy().to_string()],
+                &tex_cwd,
+                &env,
+                &mut cancel,
+                deadline,
+            )
+            .await?;
+            passes.push(PassInfo { tool: "dvipdfmx".into(), label: "dvipdfmx".into(), ms: out.ms, exit_code: out.code });
+            if out.cancelled || out.timed_out {
+                return Ok(finish(
+                    if out.cancelled { "cancelled" } else { "timeout" },
+                    &bd, &job, &tex_cwd, project_root, t0, pdf_before, passes, Vec::new(), last_raw_log, bib_log, console_tail, preamble_cache, opts, &engine_name,
+                ));
             }
         }
     }
@@ -1021,7 +1116,8 @@ fn finish(
         let prefix = crate::util::rel_path(project_root, tex_cwd);
         for e in entries.iter_mut() {
             if let Some(f) = &e.file {
-                if !f.contains(':') && !f.starts_with('/') {
+                let is_win_drive = f.as_bytes().get(1) == Some(&b':') && f.as_bytes()[0].is_ascii_alphabetic();
+                if !is_win_drive && !Path::new(f).is_absolute() && !f.starts_with('/') {
                     e.file = Some(normalize_rel_join(&prefix, f));
                 }
             }
@@ -1071,17 +1167,28 @@ fn finish(
     };
     // Hand the viewer a private copy so the next compile can never truncate a PDF that is being read.
     let pdf = if pdf_ok && (status == "success" || status == "error") {
+        static VIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let view_dir = bd.join("_view");
         let _ = std::fs::create_dir_all(&view_dir);
-        let name = format!("{}-{}.pdf", job, crate::util::now_ms());
+        let seq = VIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{job}-{}-{seq}.pdf", crate::util::now_ms());
         let dst = view_dir.join(&name);
         if std::fs::copy(&pdf_path, &dst).is_ok() {
-            // keep the 3 newest copies
+            // Keep the 3 newest copies for this job (ordered by mtime).
+            let job_prefix = format!("{job}-");
             if let Ok(rd) = std::fs::read_dir(&view_dir) {
-                let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                v.sort();
+                let mut v: Vec<(SystemTime, PathBuf)> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&job_prefix)))
+                    .map(|p| {
+                        let mt = std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                        (mt, p)
+                    })
+                    .collect();
+                v.sort_by_key(|(mt, _)| *mt);
                 if v.len() > 3 {
-                    for old in &v[..v.len() - 3] {
+                    for (_, old) in &v[..v.len() - 3] {
                         let _ = std::fs::remove_file(old);
                     }
                 }
@@ -1131,6 +1238,41 @@ fn finish(
     }
 }
 
+pub(crate) fn validate_include_only(list: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::with_capacity(list.len());
+    for raw in list {
+        let item = raw.trim();
+        if item.is_empty()
+            || item.starts_with('-')
+            || item.contains("..")
+            || Path::new(item).is_absolute()
+            || item.chars().any(|c| c.is_control() || matches!(c, '\\' | '{' | '}' | '%' | '#' | '~' | ','))
+        {
+            anyhow::bail!("invalid includeOnly entry: {raw}");
+        }
+        out.push(item.to_string());
+    }
+    Ok(out)
+}
+
+fn is_file_fresh(path: &Path, before: Option<(SystemTime, u64)>, raw_log: &str) -> bool {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| {
+            if m.len() == 0 {
+                return false;
+            }
+            match (before, m.modified().ok()) {
+                (Some((old_t, old_len)), Some(new_t)) => {
+                    new_t != old_t || m.len() != old_len || raw_log.contains("Output written on ")
+                }
+                (None, _) => true,
+                (Some(_), None) => raw_log.contains("Output written on "),
+            }
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1152,5 +1294,21 @@ mod tests {
     fn normalize_rel_join_collapses_parent_segments() {
         assert_eq!(normalize_rel_join("chapters", "../shared/macros.tex"), "shared/macros.tex");
         assert_eq!(normalize_rel_join("sub/dir", "./sec1.tex"), "sub/dir/sec1.tex");
+    }
+
+    #[test]
+    fn validate_include_only_blocks_tex_injection_and_traversal() {
+        assert_eq!(validate_include_only(&["chapters/ch1".into(), "sec_2".into()]).unwrap(), vec!["chapters/ch1", "sec_2"]);
+        for bad in [
+            "",
+            "-flag",
+            "../secret",
+            "a}\\write18{calc}",
+            "a,b",
+            "a%comment",
+            "a#1",
+        ] {
+            assert!(validate_include_only(&[bad.into()]).is_err(), "should reject {bad:?}");
+        }
     }
 }

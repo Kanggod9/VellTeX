@@ -208,7 +208,9 @@ pub fn check_install_dir(dir: &Path, kind: &str) -> anyhow::Result<Option<String
 }
 
 fn probe_writable(dir: &Path) -> std::io::Result<()> {
-    let probe = dir.join(format!(".velltex-write-test-{}", std::process::id()));
+    static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".velltex-write-test-{}-{seq}", std::process::id()));
     std::fs::create_dir(&probe)?;
     let r = std::fs::write(probe.join("test"), b"ok");
     let _ = std::fs::remove_file(probe.join("test"));
@@ -295,6 +297,7 @@ fn dir_non_empty(p: &Path) -> bool {
 /// Free space on the volume holding `path` (or its nearest existing ancestor).
 pub fn free_space(path: &Path) -> Option<u64> {
     let existing = path.ancestors().find(|a| a.exists())?.to_path_buf();
+    let existing = std::fs::canonicalize(&existing).unwrap_or(existing);
     let target = crate::util::normalize_for_compare(&existing);
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mut best: Option<(usize, u64)> = None;
@@ -1050,6 +1053,13 @@ pub async fn install_pandoc_into(dir: &Path, job: &Job) -> anyhow::Result<(PathB
     std::fs::create_dir_all(&dest_dir).with_context(|| format!("cannot create {}", dest_dir.display()))?;
     let staged = dest_dir.join(if cfg!(windows) { "pandoc-new.exe" } else { "pandoc-new" });
     let _ = std::fs::remove_file(&staged);
+    struct StagedFile(PathBuf);
+    impl Drop for StagedFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _staged_guard = StagedFile(staged.clone());
     {
         let archive = archive.clone();
         let staged = staged.clone();
@@ -1074,11 +1084,18 @@ pub async fn install_pandoc_into(dir: &Path, job: &Job) -> anyhow::Result<(PathB
         if ok.is_none() {
             bail!("The downloaded Pandoc did not run (`pandoc --version` failed). Nothing was installed.");
         }
-        // Replace any previous copy.
-        if dest.exists() {
-            std::fs::remove_file(&dest).with_context(|| format!("cannot replace {} (is Pandoc running?)", dest.display()))?;
+        // Replace any previous copy atomically; only fall back to remove+rename if rename over
+        // an existing file fails on Windows.
+        if let Err(first_err) = std::fs::rename(&staged, &dest) {
+            if dest.exists() {
+                std::fs::remove_file(&dest)
+                    .with_context(|| format!("cannot replace {} (is Pandoc running?)", dest.display()))?;
+                std::fs::rename(&staged, &dest)
+                    .with_context(|| format!("cannot move Pandoc to {}", dest.display()))?;
+            } else {
+                return Err(first_err).with_context(|| format!("cannot move Pandoc to {}", dest.display()));
+            }
         }
-        std::fs::rename(&staged, &dest).with_context(|| format!("cannot move Pandoc to {}", dest.display()))?;
         let d2 = dest.clone();
         let version = tokio::task::spawn_blocking(move || crate::docx::pandoc_version(&d2))
             .await?
@@ -1086,9 +1103,9 @@ pub async fn install_pandoc_into(dir: &Path, job: &Job) -> anyhow::Result<(PathB
         Ok(version)
     }
     .await;
-    let _ = std::fs::remove_file(&staged);
+    drop(_staged_guard);
     let version = result?;
-    drop(tmp);
+    let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
     Ok((dest, version))
 }
 
@@ -1395,12 +1412,15 @@ async fn kill_tree(child: &mut tokio::process::Child) {
         }
         #[cfg(unix)]
         {
-            let kill = ["/bin/kill", "/usr/bin/kill"].into_iter().map(Path::new).find(|p| p.is_file());
-            if let Some(k) = kill {
-                for sig in ["-TERM", "-KILL"] {
-                    let _ = std::process::Command::new(k).args([sig, "--", &format!("-{pid}")]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-                    if sig == "-TERM" {
-                        tokio::time::sleep(Duration::from_millis(800)).await;
+            if let Ok(pgid) = libc::pid_t::try_from(pid) {
+                if pgid > 1 {
+                    // SAFETY: plain syscall; negative pid addresses the process group created via process_group(0).
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGTERM);
+                    }
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
                     }
                 }
             }
@@ -1448,9 +1468,17 @@ pub async fn prepare_texlive_installer(work: &Path, job: &Job) -> anyhow::Result
         bail!("the mirror is not using HTTPS");
     }
     job.phase("download", Some(100.0), "Verifying the installer checksum…");
-    let (_, sum) = fetch_small_url(job, sum_url.clone(), MAX_CHECKSUM_BYTES, "text/plain, */*")
-        .await
-        .with_context(|| format!("could not download the installer checksum ({sum_url})"))?;
+    let (_, sum) = match fetch_small_url(job, sum_url.clone(), MAX_CHECKSUM_BYTES, "text/plain, */*").await {
+        Ok(v) => v,
+        Err(_) => {
+            // If the resolved mirror redirects `.sha512` (which our strict policy only permits
+            // when originating from `mirror.ctan.org`), fall back to fetching via `mirror.ctan.org`.
+            let fallback = reqwest::Url::parse(&format!("{url}.sha512"))?;
+            fetch_small_url(job, fallback.clone(), MAX_CHECKSUM_BYTES, "text/plain, */*")
+                .await
+                .with_context(|| format!("could not download the installer checksum ({sum_url})"))?
+        }
+    };
     let expected = parse_sha512_file(&String::from_utf8_lossy(&sum)).ok_or_else(|| anyhow!("the installer checksum file from {sum_url} is not valid"))?;
     if !digest_matches(&expected, &dl.sha512) {
         bail!("The TeX Live installer from {} does not match its published SHA-512 checksum. Nothing was installed; try again later.", dl.final_url.host_str().unwrap_or("the mirror"));
@@ -1696,7 +1724,10 @@ pub async fn setup_install_pandoc(app: tauri::AppHandle, state: St<'_>) -> CmdRe
     }
     match install_pandoc_into(&dir, &job).await {
         Ok((path, version)) => {
-            state.settings.patch(json!({ "docx": { "pandocPath": path.to_string_lossy() } }))?;
+            if let Err(e) = state.settings.patch(json!({ "docx": { "pandocPath": path.to_string_lossy() } })) {
+                finish_error(&job, &e);
+                return Err(e.into());
+            }
             job.emit(SetupProgress { phase: "done".into(), percent: Some(100.0), message: format!("{version} is installed."), ..Default::default() });
             Ok(PandocStatus { found: true, path: Some(path.to_string_lossy().to_string()), version: Some(version), managed: true })
         }
@@ -1724,7 +1755,10 @@ pub async fn setup_install_texlive(app: tauri::AppHandle, state: St<'_>, scheme:
     }
     match install_texlive_into(&texdir, &install_root(), &scheme, &job).await {
         Ok(bin) => {
-            state.settings.patch(json!({ "tex": { "binDir": bin.to_string_lossy() } }))?;
+            if let Err(e) = state.settings.patch(json!({ "tex": { "binDir": bin.to_string_lossy() } })) {
+                finish_error(&job, &e);
+                return Err(e.into());
+            }
             let s = state.inner().clone();
             let d = tokio::task::spawn_blocking(move || {
                 s.invalidate_distro();

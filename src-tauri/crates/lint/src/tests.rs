@@ -1014,3 +1014,37 @@ fn project_and_user_words_are_accepted() {
     let d = linter().lint_with_words(text, &opts, &project);
     assert!(d.is_empty(), "{d:?}");
 }
+
+#[test]
+fn inline_code_macros_with_unbalanced_braces_do_not_trigger_syntax_errors() {
+    let text = r#"Use \lstinline|{| and \mintinline{rust}|}| and \Verb!{! safely."#;
+    let opts = LintOptions { spelling: false, grammar: false, ..LintOptions::default() };
+    let diags = lint(text, &opts);
+    assert!(
+        !diags.iter().any(|d| d.rule == rules::UNBALANCED_BRACE),
+        "unexpected unbalanced-brace error: {diags:?}"
+    );
+}
+
+#[test]
+fn disabling_higher_priority_grammar_rule_reveals_overlapping_cached_diagnostic() {
+    let text = "We have alot of time.";
+    let full = lint(text, &prose_only());
+    assert!(full.iter().any(|d| d.rule == "harper:OpenCompounds"), "{full:?}");
+    let disabled = LintOptions {
+        disabled_rules: vec!["harper:OpenCompounds".into()],
+        ..prose_only()
+    };
+    let after = lint(text, &disabled);
+    assert!(!after.iter().any(|d| d.rule == "harper:OpenCompounds"));
+    assert!(
+        after.iter().any(|d| d.rule == "harper:SplitWords" && covered(text, d) == "alot"),
+        "expected SplitWords fallback after disabling OpenCompounds: {after:?}"
+    );
+    let spell_only = LintOptions { grammar: false, ..prose_only() };
+    let sp = lint(text, &spell_only);
+    assert!(
+        sp.iter().any(|d| d.rule == "harper:SpellCheck" && covered(text, d) == "alot"),
+        "expected SpellCheck fallback when grammar is disabled: {sp:?}"
+    );
+}

@@ -29,7 +29,7 @@ for (const name of readdirSync(templates)) {
       assert.equal(readFileSync(join(dir, base + ".pdf")).toString("ascii", 0, 5), "%PDF-");
       assert.doesNotMatch(readFileSync(join(dir, base + ".log"), "utf8"), /There were undefined (?:references|citations)/);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 }

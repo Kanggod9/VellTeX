@@ -9,7 +9,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } f
 import { searchKeymap, highlightSelectionMatches, search } from "@codemirror/search";
 import { closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { foldGutter, foldKeymap, indentOnInput, bracketMatching, indentUnit } from "@codemirror/language";
-import { lintKeymap } from "@codemirror/lint";
+import { diagnosticCount, lintKeymap } from "@codemirror/lint";
 import { vim } from "@replit/codemirror-vim";
 import { latex } from "./latex";
 import { latexCompletion } from "./completions";
@@ -38,6 +38,7 @@ export interface EditorHooks {
   onSave: () => void;
   onSyncForward: () => void;
   onCursor: () => void;
+  onDiagnostics?: (count: number) => void;
 }
 
 function editorTheme(s: Settings["editor"], dark: boolean): Extension {
@@ -124,26 +125,35 @@ export function buildExtensions(settings: Settings, dark: boolean, hooks: Editor
     EditorView.updateListener.of((u) => {
       if (u.docChanged) hooks.onChange();
       if (u.selectionSet || u.docChanged) hooks.onCursor();
+      if (hooks.onDiagnostics) {
+        const next = diagnosticCount(u.state);
+        if (next !== diagnosticCount(u.startState)) hooks.onDiagnostics(next);
+      }
     }),
     EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
   ];
 }
 
+const activeKeymap = new WeakMap<EditorView, string>();
+
 export function reconfigureAll(view: EditorView, settings: Settings, dark: boolean) {
   const x = settingsExtensions(settings, dark);
-  view.dispatch({
-    effects: [
-      themeC.reconfigure(x.theme),
-      langC.reconfigure(x.lang),
-      keymapC.reconfigure(x.keymap),
-      wrapC.reconfigure(x.wrap),
-      gutterC.reconfigure(x.gutter),
-      completionC.reconfigure(x.completion),
-      bracketsC.reconfigure(x.brackets),
-      mathC.reconfigure(x.math),
-      visualC.reconfigure(x.visual),
-      indentC.reconfigure(x.indent),
-      activeLineC.reconfigure(x.activeLine),
-    ],
-  });
+  const effects = [
+    themeC.reconfigure(x.theme),
+    langC.reconfigure(x.lang),
+    wrapC.reconfigure(x.wrap),
+    gutterC.reconfigure(x.gutter),
+    completionC.reconfigure(x.completion),
+    bracketsC.reconfigure(x.brackets),
+    mathC.reconfigure(x.math),
+    visualC.reconfigure(x.visual),
+    indentC.reconfigure(x.indent),
+    activeLineC.reconfigure(x.activeLine),
+  ];
+  const prevKm = activeKeymap.get(view);
+  if (prevKm !== settings.editor.keymap) {
+    activeKeymap.set(view, settings.editor.keymap);
+    effects.push(keymapC.reconfigure(x.keymap));
+  }
+  view.dispatch({ effects });
 }

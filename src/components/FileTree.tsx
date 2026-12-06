@@ -8,7 +8,7 @@ import { api, errMsg, type FileNode } from "../api";
 import { useStore } from "../store";
 import { HSplitter, Menu, type MenuItem } from "./ui";
 import { parseOutline, type OutlineItem } from "../editor/latex";
-import { currentText, docs, flushDoc } from "../docs";
+import { currentText, docs, flushDoc, onDocLoaded, onDocReplaced } from "../docs";
 import { getActiveView, gotoLine } from "../editor/commands";
 import { TRASH } from "../platform";
 
@@ -80,29 +80,42 @@ export function FileTree() {
     for (const f of [...docs.keys()]) if (f === p || f.startsWith(p + "/")) await flushDoc(P, f);
   };
 
-  const remapOpenAfterMove = async (from: string, to: string) => {
+  const renameSubmitted = useRef(false);
+
+  const performRenameOrMove = async (from: string, to: string) => {
     const st = useStore.getState();
     const affected = st.openFiles.filter((f) => f === from || f.startsWith(from + "/"));
     const wasActive = st.activeFile && (st.activeFile === from || st.activeFile.startsWith(from + "/"))
-      ? to + st.activeFile.slice(from.length)
+      ? st.activeFile
       : null;
+    // Save and close affected tabs BEFORE renaming on disk so no keystroke or autosave can recreate `from`.
+    await flushUnder(from);
     for (const f of affected) await st.closeFile(f);
+    try {
+      await api.renamePath(P, from, to);
+    } catch (e) {
+      for (const f of affected) await useStore.getState().openFile(f).catch(() => {});
+      if (wasActive) await useStore.getState().openFile(wasActive).catch(() => {});
+      throw e;
+    }
     if (main === from || main.startsWith(from + "/")) {
-      await st.updateMeta({ mainFile: to + main.slice(from.length) });
+      await useStore.getState().updateMeta({ mainFile: to + main.slice(from.length) });
     }
     await refreshTree();
-    if (wasActive) st.openFile(wasActive);
+    // Reopen every remapped tab (not just the active one), ending with the previously active tab.
+    for (const f of affected) await useStore.getState().openFile(to + f.slice(from.length));
+    if (wasActive) await useStore.getState().openFile(to + wasActive.slice(from.length));
   };
 
   const doRename = async (from: string, name: string) => {
+    if (renameSubmitted.current) return;
+    renameSubmitted.current = true;
     setRenaming(null);
     const dir = from.includes("/") ? from.slice(0, from.lastIndexOf("/") + 1) : "";
     const to = dir + name.trim();
     if (!name.trim() || to === from) return;
     try {
-      await flushUnder(from);
-      await api.renamePath(P, from, to);
-      await remapOpenAfterMove(from, to);
+      await performRenameOrMove(from, to);
     } catch (e) { toast(errMsg(e), "error"); }
   };
 
@@ -130,9 +143,7 @@ export function FileTree() {
     const to = (toDir ? toDir + "/" : "") + name;
     if (to === from || to.startsWith(from + "/")) return;
     try {
-      await flushUnder(from);
-      await api.renamePath(P, from, to);
-      await remapOpenAfterMove(from, to);
+      await performRenameOrMove(from, to);
     } catch (e) { toast(errMsg(e), "error"); }
   };
 
@@ -153,7 +164,7 @@ export function FileTree() {
       { label: "New file here", icon: <FilePlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "file" }) },
       { label: "New folder here", icon: <FolderPlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "folder" }) },
     ] : []),
-    { label: "Rename", icon: <Pencil size={14} />, onClick: () => setRenaming(n.path) },
+    { label: "Rename", icon: <Pencil size={14} />, onClick: () => { renameSubmitted.current = false; setRenaming(n.path); } },
     { divider: true },
     { label: "Delete", icon: <Trash2 size={14} />, onClick: () => setDialog({
       kind: "confirm", title: `Delete ${n.isDir ? "folder" : "file"}?`, danger: true, okText: `Move to ${TRASH}`,
@@ -207,7 +218,10 @@ export function FileTree() {
                 defaultValue={n.name}
                 onClick={(e) => e.stopPropagation()}
                 onBlur={(e) => doRename(n.path, e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") doRename(n.path, (e.target as HTMLInputElement).value); if (e.key === "Escape") setRenaming(null); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); doRename(n.path, (e.target as HTMLInputElement).value); }
+                  if (e.key === "Escape") { renameSubmitted.current = true; setRenaming(null); }
+                }}
               />
             ) : (
               <span className="name">{n.name}</span>
@@ -259,6 +273,12 @@ export function FileTree() {
 }
 
 function CreateRow({ depth, kind, onDone }: { depth: number; kind: "file" | "folder"; onDone: (name: string) => void }) {
+  const submitted = useRef(false);
+  const finish = (val: string) => {
+    if (submitted.current) return;
+    submitted.current = true;
+    onDone(val);
+  };
   return (
     <div className="tree-row" style={{ paddingLeft: 20 + depth * 14 }}>
       {kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}
@@ -266,8 +286,11 @@ function CreateRow({ depth, kind, onDone }: { depth: number; kind: "file" | "fol
         className="input"
         autoFocus
         placeholder={kind === "folder" ? "folder name" : "file name (e.g. chapter2.tex)"}
-        onBlur={(e) => onDone(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") onDone((e.target as HTMLInputElement).value); if (e.key === "Escape") onDone(""); }}
+        onBlur={(e) => finish(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); finish((e.target as HTMLInputElement).value); }
+          if (e.key === "Escape") finish("");
+        }}
       />
     </div>
   );
@@ -276,8 +299,18 @@ function CreateRow({ depth, kind, onDone }: { depth: number; kind: "file" | "fol
 export function Outline() {
   const activeFile = useStore((s) => s.activeFile);
   const tick = useStore((s) => s.dirtyTick);
+  const [docTick, setDocTick] = useState(0);
   const [cursorLine, setCursorLine] = useState(1);
   const [items, setItems] = useState<OutlineItem[]>([]);
+
+  useEffect(() => {
+    const bump = (f: string) => {
+      if (f === useStore.getState().activeFile) setDocTick((n) => n + 1);
+    };
+    const u1 = onDocLoaded(bump);
+    const u2 = onDocReplaced(bump);
+    return () => { u1(); u2(); };
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -286,7 +319,7 @@ export function Outline() {
       setItems(text ? parseOutline(text) : []);
     }, 250);
     return () => window.clearTimeout(t);
-  }, [activeFile, tick]);
+  }, [activeFile, tick, docTick]);
 
   useEffect(() => {
     const fn = (e: Event) => setCursorLine((e as CustomEvent<number>).detail);

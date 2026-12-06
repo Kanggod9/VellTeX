@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ts: Option<i64>,
     pub file: String,
     pub hash: String,
     pub size: usize,
@@ -71,14 +73,19 @@ fn store(root: &Path, content: &str) -> anyhow::Result<String> {
     Ok(hash)
 }
 
+const MAX_HISTORY_BYTES: u64 = 32 * 1024 * 1024;
+
 pub fn load(root: &Path, hash: &str) -> anyhow::Result<String> {
     if hash.len() < 2 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
         anyhow::bail!("bad version id");
     }
     let data = std::fs::read(obj_path(root, hash))?;
-    let mut s = String::new();
-    GzDecoder::new(&data[..]).read_to_string(&mut s)?;
-    Ok(s)
+    let mut buf = Vec::new();
+    GzDecoder::new(&data[..]).take(MAX_HISTORY_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_HISTORY_BYTES {
+        anyhow::bail!("history object exceeds {} MiB limit", MAX_HISTORY_BYTES / (1024 * 1024));
+    }
+    Ok(String::from_utf8(buf)?)
 }
 
 fn line_stats(old: &str, new: &str) -> (u32, u32) {
@@ -99,12 +106,16 @@ pub fn snapshot(root: &Path, file: &str, content: &str, min_gap_ms: i64) -> anyh
     let index = read_index(root);
     let last = index.iter().rev().find(|e| e.file == file);
     let hash = blake3::hash(content.as_bytes()).to_hex()[..32].to_string();
+    let now = crate::util::now_ms();
     if let Some(l) = last {
         if l.hash == hash {
             return Ok(false);
         }
-        if crate::util::now_ms() - l.ts < min_gap_ms && l.label.is_none() {
-            // Coalesce rapid edits: rewrite the last entry instead of appending.
+        // Anchor the coalescing window to the bucket's original creation time so continuous
+        // editing never collapses hours of history into one overwritten snapshot.
+        let anchor = l.first_ts.unwrap_or(l.ts);
+        if now - anchor < min_gap_ms && l.label.is_none() {
+            let old_hash = l.hash.clone();
             let old_content = index
                 .iter()
                 .rev()
@@ -116,17 +127,33 @@ pub fn snapshot(root: &Path, file: &str, content: &str, min_gap_ms: i64) -> anyh
             let (added, removed) = line_stats(&old_content, content);
             let mut idx = index.clone();
             if let Some(pos) = idx.iter().rposition(|e| e.file == file) {
-                idx[pos] = HistoryEntry { ts: crate::util::now_ms(), file: file.into(), hash: h, size: content.len(), label: None, added, removed };
+                idx.remove(pos);
             }
+            idx.push(HistoryEntry {
+                ts: now,
+                first_ts: Some(anchor),
+                file: file.into(),
+                hash: h.clone(),
+                size: content.len(),
+                label: None,
+                added,
+                removed,
+            });
             let text: String = idx.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|s| s + "\n").collect();
             crate::util::write_atomic(&index_path(root), text.as_bytes())?;
+            if old_hash != h && !idx.iter().any(|e| e.hash == old_hash) {
+                let _ = std::fs::remove_file(obj_path(root, &old_hash));
+            }
             return Ok(true);
         }
     }
     let prev = last.and_then(|l| load(root, &l.hash).ok()).unwrap_or_default();
     let (added, removed) = line_stats(&prev, content);
     let h = store(root, content)?;
-    append_index(root, &HistoryEntry { ts: crate::util::now_ms(), file: file.into(), hash: h, size: content.len(), label: None, added, removed })?;
+    append_index(
+        root,
+        &HistoryEntry { ts: now, first_ts: None, file: file.into(), hash: h, size: content.len(), label: None, added, removed },
+    )?;
     Ok(true)
 }
 
@@ -137,6 +164,7 @@ pub fn add_baseline(root: &Path, file: &str, content: &str) -> anyhow::Result<()
         root,
         &HistoryEntry {
             ts: crate::util::now_ms() - 1,
+            first_ts: None,
             file: file.into(),
             hash: h,
             size: content.len(),
@@ -164,7 +192,7 @@ pub fn checkpoint(root: &Path, file: &str, content: &str, label: &str) -> anyhow
     let h = store(root, content)?;
     append_index(
         root,
-        &HistoryEntry { ts: crate::util::now_ms(), file: file.into(), hash: h, size: content.len(), label: Some(label.into()), added, removed },
+        &HistoryEntry { ts: crate::util::now_ms(), first_ts: None, file: file.into(), hash: h, size: content.len(), label: Some(label.into()), added, removed },
     )?;
     Ok(true)
 }
@@ -178,10 +206,10 @@ pub fn add_label(root: &Path, label: &str) -> anyhow::Result<usize> {
         e.depth() == 0 || !(n.starts_with('.') || n == "node_modules")
     }).flatten() {
         if e.file_type().is_file() && crate::util::is_text_file(e.path()) {
-            if let Ok(content) = std::fs::read_to_string(e.path()) {
-                let rel = crate::util::rel_path(root, e.path());
+            let rel = crate::util::rel_path(root, e.path());
+            if let Ok(content) = crate::project::read_text(root, &rel) {
                 let h = store(root, &content)?;
-                batch.push(HistoryEntry { ts, file: rel, hash: h, size: content.len(), label: Some(label.into()), added: 0, removed: 0 });
+                batch.push(HistoryEntry { ts, first_ts: None, file: rel, hash: h, size: content.len(), label: Some(label.into()), added: 0, removed: 0 });
             }
         }
     }
@@ -215,4 +243,39 @@ pub fn diff(old: &str, new: &str) -> Vec<DiffLine> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalescing_anchors_window_and_gcs_superseded_object() {
+        let root = std::env::temp_dir().join(format!("vt_test_hist_{}", crate::util::now_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(snapshot(&root, "main.tex", "v1\n", 120_000).unwrap());
+        let e1 = read_index(&root).pop().unwrap();
+        let obj1 = obj_path(&root, &e1.hash);
+        assert!(obj1.is_file());
+        // Save within the 2-minute coalescing window: replaces e1 and removes orphan obj1.
+        assert!(snapshot(&root, "main.tex", "v2\n", 120_000).unwrap());
+        let idx = read_index(&root);
+        assert_eq!(idx.len(), 1);
+        let e2 = idx[0].clone();
+        assert_eq!(e2.first_ts, e1.first_ts.or(Some(e1.ts)));
+        assert!(!obj1.exists(), "superseded unreferenced .gz should be removed");
+        assert_eq!(load(&root, &e2.hash).unwrap(), "v2\n");
+
+        // Simulate an entry whose first_ts is > 2 minutes old even though ts is recent: must NOT coalesce.
+        let mut aged = read_index(&root);
+        aged.last_mut().unwrap().first_ts = Some(crate::util::now_ms() - 180_000);
+        let text: String = aged.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|s| s + "\n").collect();
+        crate::util::write_atomic(&index_path(&root), text.as_bytes()).unwrap();
+        assert!(snapshot(&root, "main.tex", "v3\n", 120_000).unwrap());
+        let all = read_index(&root);
+        assert_eq!(all.len(), 2);
+        assert_eq!(load(&root, &all[1].hash).unwrap(), "v3\n");
+        assert!(obj_path(&root, &e2.hash).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -30,6 +30,9 @@ impl WatchState {
         let now = Instant::now();
         own.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(5));
         own.insert(crate::util::normalize_for_compare(p), now);
+        if let Ok(canon) = std::fs::canonicalize(p) {
+            own.insert(crate::util::normalize_for_compare(&canon), now);
+        }
     }
 
     pub fn is_watching(&self, root: &Path) -> bool {
@@ -44,7 +47,9 @@ impl WatchState {
             return Ok(());
         }
         self.watcher = None;
+        self.root = None;
         let root_buf = root.to_path_buf();
+        let canon_root = std::fs::canonicalize(&root_buf).ok();
         let own = self.own_writes.clone();
         let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
         let root2 = root_buf.clone();
@@ -88,7 +93,20 @@ impl WatchState {
             let mut own_g = own.lock();
             own_g.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(5));
             for p in ev.paths {
-                let rel = crate::util::rel_path(&root_buf, &p);
+                let rel = match crate::util::project_relative(&root_buf, &p) {
+                    Some(r) => r,
+                    None => {
+                        if let Some(ref cr) = canon_root {
+                            if crate::util::is_within_dir(cr, &p, false) {
+                                crate::util::rel_path(cr, &p)
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
+                    }
+                };
                 if rel.is_empty() {
                     continue;
                 }
@@ -102,7 +120,8 @@ impl WatchState {
                     continue;
                 }
                 let key = crate::util::normalize_for_compare(&p);
-                if let Some(t) = own_g.get(&key) {
+                let logical_key = crate::util::normalize_for_compare(&root_buf.join(&rel));
+                if let Some(t) = own_g.get(&key).or_else(|| own_g.get(&logical_key)) {
                     if now.saturating_duration_since(*t) < Duration::from_millis(1500) {
                         continue;
                     }

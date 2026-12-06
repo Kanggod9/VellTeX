@@ -58,10 +58,6 @@ fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
-fn opt(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
-}
-
 fn agent(args: &[String]) -> anyhow::Result<i32> {
     match args.first().map(String::as_str) {
         Some("tools") => {
@@ -102,9 +98,37 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             if tools::find(tool).is_none() {
                 anyhow::bail!("unknown tool {tool:?} (see `velltex agent tools`)");
             }
-            let raw = match args.get(2).map(String::as_str) {
+            let mut no_launch = false;
+            let mut save_image: Option<String> = None;
+            let mut raw_arg: Option<String> = None;
+            let mut idx = 2usize;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--no-launch" => no_launch = true,
+                    "--save-image" => {
+                        let p = args.get(idx + 1).ok_or_else(|| anyhow::anyhow!("--save-image requires a file path"))?;
+                        save_image = Some(p.clone());
+                        idx += 1;
+                    }
+                    s if s.starts_with("--save-image=") => {
+                        let p = &s["--save-image=".len()..];
+                        if p.is_empty() {
+                            anyhow::bail!("--save-image requires a file path");
+                        }
+                        save_image = Some(p.to_string());
+                    }
+                    s if s.starts_with("--") => anyhow::bail!("unknown flag {s:?}"),
+                    s => {
+                        if raw_arg.is_some() {
+                            anyhow::bail!("unexpected extra argument {s:?}");
+                        }
+                        raw_arg = Some(s.to_string());
+                    }
+                }
+                idx += 1;
+            }
+            let raw = match raw_arg.as_deref() {
                 None => "{}".to_string(),
-                Some(s) if s.starts_with("--") => "{}".to_string(),
                 Some("-") => {
                     let mut s = String::new();
                     std::io::stdin().read_to_string(&mut s)?;
@@ -114,10 +138,10 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
                 Some(s) => s.to_string(),
             };
             let params: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { &raw }).map_err(|e| anyhow::anyhow!("arguments are not valid JSON: {e}"))?;
-            let conn = client::connect(!flag(args, "--no-launch"))?;
+            let conn = client::connect(!no_launch)?;
             match conn.call(tool, &params)? {
                 Ok(mut v) => {
-                    if let (Some(path), Some(img)) = (opt(args, "--save-image"), v.get_mut("_image")) {
+                    if let (Some(path), Some(img)) = (save_image, v.get_mut("_image")) {
                         let data = img["data"].as_str().unwrap_or("");
                         std::fs::write(&path, base64_decode(data)?)?;
                         *img = json!({ "savedTo": path });
@@ -138,7 +162,12 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             let exe = configs::app_command();
             let all = configs::snippets(&exe);
             let want = args.get(1);
-            for s in all.iter().filter(|s| want.map(|w| w == s.id).unwrap_or(true)) {
+            let matched: Vec<_> = all.iter().filter(|s| want.map(|w| w == s.id).unwrap_or(true)).collect();
+            if matched.is_empty() {
+                let ids: Vec<&str> = all.iter().map(|s| s.id).collect();
+                anyhow::bail!("unknown agent config {:?}; expected one of: {}", want.map(String::as_str).unwrap_or(""), ids.join(", "));
+            }
+            for s in matched {
                 out!("# {} ({}) — {}\n{}\n", s.name, s.id, s.location, s.text);
             }
             Ok(0)

@@ -64,6 +64,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       window.dispatchEvent(new CustomEvent("vt-cursor-line", { detail: line.number }));
       setLintCount(diagnosticCount(v.state));
     },
+    onDiagnostics: (count: number) => setLintCount(count),
   };
   const hooksRef = useRef(hooks);
   hooksRef.current = hooks;
@@ -73,6 +74,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     onSave: () => hooksRef.current.onSave(),
     onSyncForward: () => hooksRef.current.onSyncForward(),
     onCursor: () => hooksRef.current.onCursor(),
+    onDiagnostics: (count: number) => hooksRef.current.onDiagnostics(count),
   };
 
   const makeState = (text: string) => EditorState.create({ doc: text, extensions: buildExtensions(useStore.getState().settings, darkRef.current, stableHooks) });
@@ -124,13 +126,21 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         setLintFile(activeFile);
         view.setState(d.state);
         setActiveViewFile(activeFile);
-        reconfigureAll(view, useStore.getState().settings, dark);
+        reconfigureAll(view, useStore.getState().settings, darkRef.current);
         const g = useStore.getState().gotoTarget;
-        if (g && g.file === activeFile && Date.now() - g.tick < 3000) gotoLine(view, g.line, g.col);
+        if (g && g.file === activeFile) {
+          gotoLine(view, g.line, g.col);
+          useStore.setState({ gotoTarget: null });
+        }
         view.focus();
         hooksRef.current.onCursor();
       })
-      .catch((e) => s.toast(`Cannot open ${activeFile}: ${errMsg(e)}`, "error"))
+      .catch((e) => {
+        if (cancelled) return;
+        setLintFile(null);
+        view.setState(makeState(""));
+        useStore.getState().toast(`Cannot open ${activeFile}: ${errMsg(e)}`, "error");
+      })
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [activeFile, project?.path]);
@@ -139,23 +149,25 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   const gotoTarget = s.gotoTarget;
   useEffect(() => {
     const v = viewRef.current;
-    if (v && gotoTarget && gotoTarget.file === fileRef.current) gotoLine(v, gotoTarget.line, gotoTarget.col);
+    if (v && gotoTarget && gotoTarget.file === fileRef.current) {
+      gotoLine(v, gotoTarget.line, gotoTarget.col);
+      useStore.setState({ gotoTarget: null });
+    }
   }, [gotoTarget?.tick]);
 
   // Live settings / theme changes.
   useEffect(() => {
     const v = viewRef.current;
     if (v) reconfigureAll(v, settings, dark);
-  }, [settings.editor, settings.lint, dark]);
+  }, [settings.editor, dark]);
 
-  // Re-lint after a compile (to show compile errors inline) and when the project's spell-check
-  // language or dictionary changes.
+  // Re-lint after a compile (to show compile errors inline) and when app or project lint settings change.
   const result = s.compile.result;
   const meta = s.project?.meta;
   useEffect(() => {
     const v = viewRef.current;
     if (v) requestRelint(v);
-  }, [result, meta?.spellLanguage, meta?.spellLanguageChosen, meta?.dictionary]);
+  }, [result, settings.lint, meta?.spellLanguage, meta?.spellLanguageChosen, meta?.dictionary]);
 
   // External reload of a clean document.
   useEffect(() => { const un = onDocReplaced((f) => {
@@ -184,15 +196,20 @@ export default function EditorPane({ dark }: { dark: boolean }) {
 
   // Image / binary preview.
   useEffect(() => {
+    let cancelled = false;
     let url: string | null = null;
     if (project && activeFile && BINARY_EXT.test(activeFile) && /\.(png|jpe?g|gif|bmp|svg|webp)$/i.test(activeFile)) {
       api.readBinary(project.path, activeFile).then((buf) => {
-        const type = activeFile.endsWith(".svg") ? "image/svg+xml" : "image/" + activeFile.split(".").pop();
+        if (cancelled) return;
+        const type = /\.svg$/i.test(activeFile) ? "image/svg+xml" : "image/" + activeFile.split(".").pop()?.toLowerCase();
         url = URL.createObjectURL(new Blob([buf], { type }));
         setImgUrl(url);
-      }).catch(() => setImgUrl(null));
+      }).catch(() => { if (!cancelled) setImgUrl(null); });
     } else setImgUrl(null);
-    return () => { if (url) URL.revokeObjectURL(url); };
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [activeFile, project?.path]);
 
   function syncForward() {
@@ -218,7 +235,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
           </div>
         ))}
       </div>
-      {!showHistory && !isBinary && (
+      {!showHistory && !isBinary && !!activeFile && (
         <div className="toolbar">
           <button className="btn ghost icon" title={kbd("Undo (Ctrl+Z)")} onClick={() => undo(v())}><Undo2 size={16} /></button>
           <button className="btn ghost icon" title={kbd("Redo (Ctrl+Y)")} onClick={() => redo(v())}><Redo2 size={16} /></button>
@@ -250,15 +267,18 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         </div>
       )}
       {showHistory ? <HistoryView /> : null}
-      <div className="cm-host" style={{ display: showHistory || isBinary ? "none" : undefined }} ref={host}>
+      <div className="cm-host" style={{ display: showHistory || isBinary || !activeFile ? "none" : undefined }} ref={host}>
         {loading && <div className="pdf-progress" />}
       </div>
+      {!showHistory && !activeFile && (
+        <div className="empty muted">Select a file from the project tree to edit.</div>
+      )}
       {isBinary && !showHistory && (
         <div className="binary-view">
           {imgUrl ? <img src={imgUrl} alt={activeFile ?? ""} /> : <div className="muted">{activeFile} — binary file (preview not available)</div>}
         </div>
       )}
-      {showSymbols && !showHistory && !isBinary && <SymbolPalette onInsert={(cmd) => insertSnippet(v(), cmd)} />}
+      {showSymbols && !showHistory && !isBinary && !!activeFile && <SymbolPalette onInsert={(cmd) => insertSnippet(v(), cmd)} />}
       <div className="statusbar">
         <span className="item">{activeFile ?? "No file"}</span>
         {!isBinary && <span className="item">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selected)` : ""}</span>}

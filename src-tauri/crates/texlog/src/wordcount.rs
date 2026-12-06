@@ -221,7 +221,7 @@ fn collapse_ws(s: &str) -> String {
 }
 
 /// Removes `%` comments (TeX semantics: the comment also eats the line end and the next line's
-/// leading spaces). Keeps `\%` and `\verb|..%..|`.
+/// leading spaces). Keeps `\%`, verbatim environments, and `\verb`/`\Verb`/`\lstinline`/`\mintinline`.
 fn strip_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let b = text.as_bytes();
@@ -230,20 +230,116 @@ fn strip_comments(text: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'\\' => {
-                if text[i + 1..].starts_with("verb") {
-                    let mut j = i + 5;
-                    if b.get(j) == Some(&b'*') {
+                // Skip verbatim environments so `%` inside them never eats `\end{verbatim}`.
+                if text[i..].starts_with("\\begin{") {
+                    if let Some(rel_end) = text[i + 7..].find('}') {
+                        let env = &text[i + 7..i + 7 + rel_end];
+                        if SKIPPED_ENVS.contains(&env) {
+                            let end_tag = format!("\\end{{{env}}}");
+                            if let Some(pos) = text[i + 7 + rel_end + 1..].find(&end_tag) {
+                                i = i + 7 + rel_end + 1 + pos + end_tag.len();
+                                continue;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let skip_inline_delim = |mut j: usize, allow_opt: bool, allow_lang: bool| -> Option<usize> {
+                    if allow_opt {
+                        while j < b.len() && matches!(b[j], b' ' | b'\t') {
+                            j += 1;
+                        }
+                        if b.get(j) == Some(&b'[') {
+                            let mut d = 0usize;
+                            while j < b.len() {
+                                if b[j] == b'[' {
+                                    d += 1;
+                                } else if b[j] == b']' {
+                                    d -= 1;
+                                    if d == 0 {
+                                        j += 1;
+                                        break;
+                                    }
+                                }
+                                j += 1;
+                            }
+                        }
+                    }
+                    if allow_lang {
+                        while j < b.len() && matches!(b[j], b' ' | b'\t') {
+                            j += 1;
+                        }
+                        if b.get(j) == Some(&b'{') {
+                            let mut d = 0usize;
+                            while j < b.len() {
+                                if b[j] == b'{' {
+                                    d += 1;
+                                } else if b[j] == b'}' {
+                                    d -= 1;
+                                    if d == 0 {
+                                        j += 1;
+                                        break;
+                                    }
+                                }
+                                j += 1;
+                            }
+                        }
+                    }
+                    while allow_opt && j < b.len() && matches!(b[j], b' ' | b'\t') {
                         j += 1;
                     }
                     match b.get(j) {
+                        Some(&b'{') if allow_opt => {
+                            let mut d = 0usize;
+                            while j < b.len() {
+                                if b[j] == b'{' {
+                                    d += 1;
+                                } else if b[j] == b'}' {
+                                    d -= 1;
+                                    if d == 0 {
+                                        return Some(j + 1);
+                                    }
+                                }
+                                j += 1;
+                            }
+                            Some(b.len())
+                        }
                         Some(&d) if !d.is_ascii_alphabetic() && d != b'\n' && d.is_ascii() => {
                             let close = b[j + 1..]
                                 .iter()
                                 .position(|&c| c == d || c == b'\n')
                                 .map_or(b.len(), |p| j + 1 + p + 1);
-                            i = close.min(b.len());
+                            Some(close.min(b.len()))
                         }
-                        _ => i += 1,
+                        _ => None,
+                    }
+                };
+                if text[i + 1..].starts_with("verb") || text[i + 1..].starts_with("Verb") {
+                    let mut j = i + 5;
+                    if b.get(j) == Some(&b'*') {
+                        j += 1;
+                    }
+                    if let Some(next_i) = skip_inline_delim(j, text[i + 1..].starts_with("Verb"), false) {
+                        i = next_i;
+                    } else {
+                        i += 1;
+                    }
+                } else if text[i + 1..].starts_with("lstinline")
+                    && !b.get(i + 10).is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    if let Some(next_i) = skip_inline_delim(i + 10, true, false) {
+                        i = next_i;
+                    } else {
+                        i += 1;
+                    }
+                } else if text[i + 1..].starts_with("mintinline")
+                    && !b.get(i + 11).is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    if let Some(next_i) = skip_inline_delim(i + 11, true, true) {
+                        i = next_i;
+                    } else {
+                        i += 1;
                     }
                 } else {
                     i += 2;
@@ -1261,6 +1357,13 @@ not counted words here
     fn comment_joins_lines() {
         assert_eq!(count_text("foo%\n   bar").words, 1);
         assert_eq!(count_text("100\\% sure").words, 2);
+    }
+
+    #[test]
+    fn percent_inside_verbatim_and_inline_code_does_not_eat_closing_tag() {
+        let doc = "\\begin{document}\nBefore \\begin{verbatim}\n% \\end{verbatim} comment\n\\end{verbatim} after one two.\nInline \\lstinline|100% ok| three four.\n\\end{document}";
+        let wc = count_text(doc);
+        assert!(wc.words >= 6, "words after verbatim/% must be counted: {wc:?}");
     }
 
     #[test]

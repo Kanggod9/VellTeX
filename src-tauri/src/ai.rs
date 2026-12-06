@@ -272,7 +272,11 @@ async fn chat_anthropic(
     messages: &[ChatMessage],
     cancel: &mut watch::Receiver<bool>,
 ) -> anyhow::Result<(String, Option<String>, Option<String>)> {
-    let key = get_key("anthropic").ok_or_else(|| anyhow::anyhow!("No Anthropic API key. Add one in Settings → AI assistant."))?;
+    let key = tokio::task::spawn_blocking(|| get_key("anthropic"))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("No Anthropic API key. Add one in Settings → AI assistant."))?;
     let clean = sanitize_messages(messages);
     if clean.is_empty() {
         anyhow::bail!("Message cannot be empty.");
@@ -474,7 +478,11 @@ async fn chat_gemini(
     messages: &[ChatMessage],
     cancel: &mut watch::Receiver<bool>,
 ) -> anyhow::Result<(String, Option<String>, Option<String>)> {
-    let key = get_key("gemini").ok_or_else(|| anyhow::anyhow!("No Gemini API key. Add one in Settings → AI assistant."))?;
+    let key = tokio::task::spawn_blocking(|| get_key("gemini"))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("No Gemini API key. Add one in Settings → AI assistant."))?;
     let clean = sanitize_messages(messages);
     if clean.is_empty() {
         anyhow::bail!("Message cannot be empty.");
@@ -771,7 +779,7 @@ pub async fn bibtex_for(doi: Option<String>, arxiv: Option<String>) -> anyhow::R
         }
     }
     if let Some(a) = arxiv.filter(|a| !a.trim().is_empty()) {
-        let id = a.trim().split('v').next().unwrap_or(a.trim());
+        let id = strip_arxiv_version(a.trim());
         if !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'/')) || id.contains("..") {
             anyhow::bail!("Invalid arXiv identifier.");
         }
@@ -795,6 +803,17 @@ pub async fn bibtex_for(doi: Option<String>, arxiv: Option<String>) -> anyhow::R
     anyhow::bail!("No BibTeX record found for this paper.")
 }
 
+/// Strip only a trailing arXiv version suffix (`v1`, `v2`, ...) without corrupting
+/// old-style archive identifiers containing `'v'` (e.g. `solv-int/9801001v1` -> `solv-int/9801001`).
+fn strip_arxiv_version(s: &str) -> &str {
+    if let Some((head, tail)) = s.rsplit_once('v') {
+        if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return head;
+        }
+    }
+    s
+}
+
 /// One field per line, two-space indent.
 fn tidy_bibtex(s: &str) -> String {
     let s = s.trim();
@@ -802,8 +821,25 @@ fn tidy_bibtex(s: &str) -> String {
         return s.to_string() + "\n";
     }
     let mut out = String::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
+    let mut in_quotes = false;
+    let mut escaped = false;
     for ch in s.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            out.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' && depth == 1 {
+            in_quotes = !in_quotes;
+            out.push(ch);
+            continue;
+        }
         match ch {
             '{' => {
                 depth += 1;
@@ -816,7 +852,7 @@ fn tidy_bibtex(s: &str) -> String {
                 }
                 out.push(ch);
             }
-            ',' if depth == 1 => {
+            ',' if depth == 1 && !in_quotes => {
                 out.push_str(",\n  ");
             }
             _ => out.push(ch),
@@ -949,5 +985,20 @@ mod tests {
         let entry = r#"<id>http://arxiv.org/abs/2401.12345v1</id><title type="html">A &amp; B &lt;C&gt;</title>"#;
         assert_eq!(xml_tag(entry, "id"), "http://arxiv.org/abs/2401.12345v1");
         assert_eq!(xml_tag(entry, "title"), "A & B <C>");
+    }
+
+    #[test]
+    fn strip_arxiv_version_preserves_old_style_categories_with_v() {
+        assert_eq!(strip_arxiv_version("solv-int/9801001v2"), "solv-int/9801001");
+        assert_eq!(strip_arxiv_version("solv-int/9801001"), "solv-int/9801001");
+        assert_eq!(strip_arxiv_version("2401.12345v12"), "2401.12345");
+    }
+
+    #[test]
+    fn tidy_bibtex_preserves_commas_inside_quoted_values() {
+        let raw = r#"@article{smith2025, author = "Smith, Alice, and Jones, Bob", title = "A, B, \"C, D\""}"#;
+        let out = tidy_bibtex(raw);
+        assert!(out.contains(r#"author = "Smith, Alice, and Jones, Bob""#), "got:\n{out}");
+        assert!(out.contains(r#"title = "A, B, \"C, D\"""#), "got:\n{out}");
     }
 }

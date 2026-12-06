@@ -56,7 +56,10 @@ export function wrapCommand(view: EditorView, cmd: string): boolean {
 export function insertSnippet(view: EditorView, template: string) {
   const r = view.state.selection.main;
   const sel = view.state.sliceDoc(r.from, r.to);
-  const t = template.replace("${SELECTION}", sel.replace(/[{}$]/g, (c) => c));
+  // CodeMirror's Snippet.parse only recognizes `\{` / `\}` escapes (and strips them back to `{` / `}`);
+  // escaping `{` and `}` prevents `${...}`/`#{...}` expansion and preserves literal `\{` in LaTeX.
+  const escaped = sel.replace(/[{}]/g, "\\$&");
+  const t = template.replace("${SELECTION}", () => escaped);
   snippet(t)(view, { label: "" }, r.from, r.to);
   view.focus();
 }
@@ -94,6 +97,7 @@ export function gotoLine(view: EditorView, line: number, col = 0) {
   view.focus();
   // center the line
   requestAnimationFrame(() => {
+    if (!view.dom.isConnected || pos > view.state.doc.length) return;
     const block = view.lineBlockAt(pos);
     const scroller = view.scrollDOM;
     scroller.scrollTop = Math.max(0, block.top - scroller.clientHeight / 2 + block.height / 2);

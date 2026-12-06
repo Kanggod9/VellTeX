@@ -197,7 +197,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
         <MenuButton label="View" items={viewMenu} />
         <MenuButton label="Format" items={formatMenu} />
         <MenuButton label="Help" items={helpMenu} />
-        <div className="title" onClick={() => s.setDialog({ kind: "prompt", title: "Rename project", label: "Project name", value: project.meta.name, onOk: (name) => s.updateMeta({ name }) })}>
+        <div className="title" onClick={() => s.setDialog({ kind: "prompt", title: "Rename project", label: "Project name", value: project.meta.name, onOk: (name) => { if (name.trim()) s.updateMeta({ name: name.trim() }).catch((e) => s.toast(errMsg(e), "error")); } })}>
           {project.meta.name}
           {otherEditor && <span className="chip" style={{ marginLeft: 8, color: "var(--warn)" }}>Also open by {otherEditor}</span>}
           {s.cloud?.conflicts.length ? <span className="chip" style={{ marginLeft: 8, color: "var(--danger)" }} title={s.cloud.conflicts.join("\n")}>{s.cloud.conflicts.length} sync conflict file(s)</span> : null}

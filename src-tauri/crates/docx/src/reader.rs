@@ -184,10 +184,9 @@ impl Package {
         let f = File::open(path).map_err(|e| anyhow::anyhow!("cannot open {}: {e}", path.display()))?;
         let zip = zip::ZipArchive::new(f).map_err(|e| anyhow::anyhow!("{} is not a valid .docx file (zip error: {e})", path.display()))?;
         let mut names = HashMap::new();
-        for n in zip.file_names() {
-            if let Ok(n) = n {
-                names.insert(n.to_ascii_lowercase(), n.to_string());
-            }
+        for n in zip.file_names().flatten() {
+            let key = n.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+            names.insert(key, n.to_string());
         }
         Ok(Self { zip, names, total_read: 0 })
     }
@@ -377,8 +376,9 @@ enum CapHint {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum PKind {
+    #[default]
     Normal,
     Heading(u8),
     Title,
@@ -445,12 +445,6 @@ struct ResolvedStyle {
     jc: Option<String>,
     is_link_style: bool,
     is_code_style: bool,
-}
-
-impl Default for PKind {
-    fn default() -> Self {
-        PKind::Normal
-    }
 }
 
 #[derive(Default)]
@@ -600,10 +594,12 @@ struct Lvl {
     text: String,
 }
 
+type NumLevelOverrides = HashMap<u32, (Option<u32>, Option<Lvl>)>;
+
 #[derive(Default)]
 struct Numbering {
     /// numId -> (abstractNumId, ilvl -> (startOverride, lvl override))
-    nums: HashMap<String, (String, HashMap<u32, (Option<u32>, Option<Lvl>)>)>,
+    nums: HashMap<String, (String, NumLevelOverrides)>,
     /// abstractNumId -> (levels, numStyleLink)
     abs: HashMap<String, (HashMap<u32, Lvl>, Option<String>)>,
 }
@@ -1972,8 +1968,9 @@ impl<'a> Conv<'a> {
             let mut blocks = vec![];
             let saved_pending = std::mem::take(&mut self.pending);
             self.convert_blocks(tb, &mut blocks);
-            self.pending = saved_pending;
+            let nested_pending = std::mem::replace(&mut self.pending, saved_pending);
             self.pending.extend(blocks);
+            self.pending.extend(nested_pending);
         }
         if blips.is_empty() && !has_textbox {
             self.warn("Drawn shapes (lines, arrows, shapes drawn in Word) were not converted; re-create them in LaTeX if they matter.");
@@ -2038,8 +2035,9 @@ impl<'a> Conv<'a> {
             let mut blocks = vec![];
             let saved_pending = std::mem::take(&mut self.pending);
             self.convert_blocks(tb, &mut blocks);
-            self.pending = saved_pending;
+            let nested_pending = std::mem::replace(&mut self.pending, saved_pending);
             self.pending.extend(blocks);
+            self.pending.extend(nested_pending);
         }
         if !found && !object {
             self.warn("Drawn shapes (lines, arrows, shapes drawn in Word) were not converted; re-create them in LaTeX if they matter.");
@@ -2322,17 +2320,19 @@ impl<'a> Conv<'a> {
         };
         let nrows = rows.len();
         let explicit_header = header_rows > 0;
-        if !explicit_header && nrows > 1 && look_first_row.unwrap_or(true) {
-            if rows[0].iter().all(|c| c.rowspan <= 1) {
-                header_rows = 1;
-            }
+        if !explicit_header
+            && nrows > 1
+            && look_first_row.unwrap_or(true)
+            && rows[0].iter().all(|c| c.rowspan <= 1)
+        {
+            header_rows = 1;
         }
         if explicit_header {
             // Do not split a vMerge span across header_rows (\midrule / \endhead).
             loop {
                 let mut next = header_rows;
-                for r in 0..header_rows.min(nrows) {
-                    for c in &rows[r] {
+                for (r, row) in rows.iter().enumerate().take(header_rows.min(nrows)) {
+                    for c in row {
                         if c.vm == 1 && r + c.rowspan > next {
                             next = r + c.rowspan;
                         }
@@ -2512,7 +2512,7 @@ fn letters(v: u32) -> String {
         return v.to_string();
     }
     let c = (b'A' + ((v - 1) % 26) as u8) as char;
-    std::iter::repeat(c).take(((v - 1) / 26 + 1) as usize).collect()
+    std::iter::repeat_n(c, ((v - 1) / 26 + 1) as usize).collect()
 }
 
 fn roman(mut v: u32) -> String {
@@ -3515,8 +3515,9 @@ pub fn convert(docx: &Path, out_dir: &Path, media_dir: &str) -> anyhow::Result<I
         let l = m.and_then(|m| attr(m, "left").or(attr(m, "start"))).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1440.0);
         let r = m.and_then(|m| attr(m, "right").or(attr(m, "end"))).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1440.0);
         if let Some(w) = w {
-            if w.is_finite() && l.is_finite() && r.is_finite() && w - l - r > 1000.0 {
-                text_width_emu = (w - l - r) * 635.0;
+            let tw = (w - l - r) * 635.0;
+            if w.is_finite() && l.is_finite() && r.is_finite() && tw.is_finite() && tw > 1000.0 * 635.0 {
+                text_width_emu = tw;
             }
         }
     }
@@ -3860,5 +3861,24 @@ mod tests {
 
         assert_eq!(strip_caption_prefix("\\textbf{Table 1:} Results"), "Results");
         assert_eq!(strip_caption_prefix("\\textbf{Figure 2: A chart}"), "\\textbf{A chart}");
+    }
+
+    #[test]
+    fn package_open_normalizes_backslash_zip_entries() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vt_docx_backslash_{}.docx",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        {
+            let f = File::create(&tmp).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file(r"word\document.xml", opts).unwrap();
+            std::io::Write::write_all(&mut z, b"<w:document/>").unwrap();
+            z.finish().unwrap();
+        }
+        let mut pkg = Package::open(&tmp).unwrap();
+        assert_eq!(pkg.read_str("word/document.xml").as_deref(), Some("<w:document/>"));
+        let _ = std::fs::remove_file(&tmp);
     }
 }

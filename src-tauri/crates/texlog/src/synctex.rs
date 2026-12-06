@@ -223,7 +223,8 @@ fn parse_dim_sp(s: &str) -> Option<f64> {
         "cc" => 841_489.04,
         _ => return None,
     };
-    Some(v * f)
+    let res = v * f;
+    res.is_finite().then_some(res)
 }
 
 struct Preamble {
@@ -244,9 +245,13 @@ impl SyncTex {
 
     /// Parses SyncTeX data (gzip-compressed or plain) from memory.
     pub fn from_bytes(bytes: &[u8], base_dir: &Path) -> Result<SyncTex> {
+        const MAX_SYNCTEX_BYTES: u64 = 128 * 1024 * 1024;
         if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-            let mut out = Vec::with_capacity(bytes.len().saturating_mul(5));
-            let res = GzDecoder::new(bytes).read_to_end(&mut out);
+            let mut out = Vec::with_capacity(bytes.len().saturating_mul(5).min(4 * 1024 * 1024));
+            let res = GzDecoder::new(bytes).take(MAX_SYNCTEX_BYTES + 1).read_to_end(&mut out);
+            if out.len() as u64 > MAX_SYNCTEX_BYTES {
+                bail!("synctex.gz exceeds {} MiB uncompressed limit", MAX_SYNCTEX_BYTES / (1024 * 1024));
+            }
             if let Err(e) = res {
                 // A truncated file (e.g. compilation still running): use what was decoded.
                 if out.is_empty() {
@@ -411,9 +416,15 @@ impl SyncTex {
             bail!("not a SyncTeX file");
         }
         let f = pre.mag / 1000.0 / SP_PER_BP;
-        st.scale = pre.unit * f;
-        st.x_off = pre.x_off_sp * f;
-        st.y_off = pre.y_off_sp * f;
+        let scale = pre.unit * f;
+        if !scale.is_finite() || scale <= 0.0 {
+            bail!("invalid SyncTeX scale");
+        }
+        let x_off = pre.x_off_sp * f;
+        let y_off = pre.y_off_sp * f;
+        st.scale = scale;
+        st.x_off = if x_off.is_finite() { x_off } else { 0.0 };
+        st.y_off = if y_off.is_finite() { y_off } else { 0.0 };
         st.build_child_index();
         Ok(st)
     }
@@ -601,7 +612,24 @@ impl SyncTex {
         // tags them with an unrelated line.
         for allow_char in [false, true] {
             let usable = |i: usize| {
-                (allow_char || self.recs[i].kind != Kind::Char) && self.rect_source(i).is_some()
+                let r = &self.recs[i];
+                if !allow_char && r.kind == Kind::Char {
+                    return false;
+                }
+                if r.kind.is_hbox() {
+                    if let Some(t) = self.majority_child_tag(i) {
+                        if t != r.tag {
+                            return false;
+                        }
+                    }
+                }
+                match self.rect_source(i) {
+                    Some(s) => {
+                        let sr = &self.recs[s];
+                        sr.w != 0 || sr.ht != 0 || sr.dp != 0
+                    }
+                    None => false,
+                }
             };
             let Some(target) = pick(&usable) else {
                 continue;
@@ -639,7 +667,7 @@ impl SyncTex {
                 // Zero-size records only mark a position; ignore pages that have nothing else.
                 srcs.retain(|&(s, _)| {
                     let r = &self.recs[s];
-                    r.w.unsigned_abs() > 0 || (r.ht.unsigned_abs() + r.dp.unsigned_abs()) > 0
+                    r.w != 0 || r.ht != 0 || r.dp != 0
                 });
                 if !srcs.is_empty() {
                     srcs.sort_unstable_by_key(|&(s, own)| (s, !own));
@@ -1134,5 +1162,32 @@ mod tests {
         )
         .expect("ok");
         assert!(st.forward(Path::new("main.tex"), 1).is_empty());
+    }
+
+    #[test]
+    fn handles_i32_min_dimensions_and_non_finite_scale_safely() {
+        // i32::MIN height/depth must not panic in debug mode when computing rect extents.
+        let s = "SyncTeX Version:1\nInput:1:/proj/main.tex\nMagnification:1000\nUnit:1\nContent:\n{1\n[1,1:0,0:0,-2147483648,-2147483648\n]\n}1\n";
+        let st = SyncTex::from_bytes(s.as_bytes(), Path::new("/proj")).expect("parse");
+        let _ = st.forward(Path::new("/proj/main.tex"), 1);
+
+        // Non-finite scale must be rejected gracefully instead of producing NaN/Inf coords.
+        let bad_mag = "SyncTeX Version:1\nInput:1:/proj/main.tex\nMagnification:1e308\nUnit:1e308\nContent:\n{1\n}1\n";
+        assert!(SyncTex::from_bytes(bad_mag.as_bytes(), Path::new("/proj")).is_err());
+    }
+
+    #[test]
+    fn forward_skips_zero_size_records_in_favor_of_visible_line() {
+        let b = base();
+        let s = format!(
+            "SyncTeX Version:1\nInput:1:{b}/main.tex\nMagnification:1000\nUnit:1\nContent:\n{{1\n\
+            (1,5:4736286,6578176:0,0,0\n)\n\
+            (1,6:4736286,7000000:6553600,655360,131072\n)\n\
+            }}1\nPostamble:\n"
+        );
+        let st = SyncTex::from_bytes(s.as_bytes(), Path::new(&b)).expect("parse");
+        let rects = st.forward(Path::new("main.tex"), 5);
+        assert_eq!(rects.len(), 1);
+        assert!(rects[0].w > 0.0 && rects[0].h > 0.0, "{rects:?}");
     }
 }

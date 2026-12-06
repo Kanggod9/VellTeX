@@ -68,6 +68,7 @@ pub fn replace_all(root: &Path, query: &str, replacement: &str, regex: bool, cas
 
 /// Replace in all files, invoking `on_before_write(abs, rel, old_text, new_text)` before each
 /// atomic write and `on_after_write(abs, rel, new_text)` afterward.
+#[allow(clippy::too_many_arguments)]
 pub fn replace_all_with_hooks<B, A>(
     root: &Path,
     query: &str,

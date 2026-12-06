@@ -8,7 +8,7 @@ import { api, errMsg } from "../api";
 import { PdfViewer, type ZoomMode } from "../pdf/viewer";
 import { MenuButton, type MenuItem } from "./ui";
 import LogsPanel from "./LogsPanel";
-import { getActiveView, currentLine } from "../editor/commands";
+import { getActiveView, getActiveViewFile, currentLine } from "../editor/commands";
 import { currentText } from "../docs";
 import { kbd } from "../platform";
 
@@ -17,7 +17,14 @@ function extractIncludes(tex: string): string[] {
   const seen = new Set<string>();
   const re = /\\include\s*\{([^}]+)\}/g;
   for (const line of tex.split(/\r?\n/)) {
-    const code = line.replace(/(^|[^\\])%.*$/, "$1");
+    let ci = -1;
+    let bs = 0;
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] === "\\") bs++;
+      else if (line[i] === "%" && bs % 2 === 0) { ci = i; break; }
+      else bs = 0;
+    }
+    const code = ci >= 0 ? line.slice(0, ci) : line;
     let m: RegExpExecArray | null;
     re.lastIndex = 0;
     while ((m = re.exec(code))) {
@@ -39,7 +46,7 @@ export default function PdfPane() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [page, setPage] = useState({ cur: 0, total: 0 });
   const [scale, setScale] = useState(1);
-  const [pageInput, setPageInput] = useState("");
+  const [pageInput, setPageInput] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findState, setFindState] = useState({ cur: 0, total: 0 });
@@ -66,9 +73,6 @@ export default function PdfPane() {
     viewerRef.current = v;
     const ro = new ResizeObserver(() => v.relayout());
     ro.observe(scrollRef.current);
-    // Show the last PDF immediately when re-mounting (e.g. layout change).
-    const d = useStore.getState().compile.pdfData;
-    if (d) v.load(d);
     return () => { ro.disconnect(); v.destroy(); viewerRef.current = null; };
   }, []);
 
@@ -203,8 +207,9 @@ export default function PdfPane() {
         }}><Download size={15} /></button>
         <button className="btn ghost icon small" title={kbd("Show current editor line in PDF (Ctrl+Alt+→)")} onClick={() => {
           const v = getActiveView();
-          if (!v) return;
-          s.syncToPdf(s.activeFile ?? meta.mainFile, currentLine(v.state));
+          const vf = getActiveViewFile();
+          if (!v || !vf) return;
+          s.syncToPdf(vf, currentLine(v.state));
         }}><ArrowLeft size={15} style={{ transform: "rotate(180deg)" }} /></button>
         <button
           className={`btn ghost icon small ${findOpen ? "active" : ""}`}
@@ -236,10 +241,19 @@ export default function PdfPane() {
         <input
           className="input"
           style={{ width: 42, height: 26, textAlign: "center", padding: 0 }}
-          value={pageInput || String(page.cur || "")}
+          value={pageInput !== null ? pageInput : String(page.cur || "")}
+          onFocus={() => setPageInput(String(page.cur || ""))}
           onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ""))}
-          onKeyDown={(e) => { if (e.key === "Enter") { viewerRef.current?.goToPage(Number(pageInput)); setPageInput(""); } }}
-          onBlur={() => setPageInput("")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              const n = Number(pageInput);
+              if (n >= 1) viewerRef.current?.goToPage(n);
+              setPageInput(null);
+            } else if (e.key === "Escape") {
+              setPageInput(null);
+            }
+          }}
+          onBlur={() => setPageInput(null)}
         />
         <span className="muted small">/ {page.total}</span>
         <button className="btn ghost icon small" title="Zoom out" onClick={() => setZoom(Math.max(0.25, scale / 1.15))}><ZoomOut size={15} /></button>

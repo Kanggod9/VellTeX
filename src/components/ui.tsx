@@ -15,7 +15,7 @@ export interface MenuItem {
   heading?: string;
 }
 
-export function Menu({ items, anchor, onClose, align = "left" }: { items: MenuItem[]; anchor: DOMRect; onClose: () => void; align?: "left" | "right" }) {
+export function Menu({ items, anchor, onClose, align = "left", triggerRef }: { items: MenuItem[]; anchor: DOMRect; onClose: () => void; align?: "left" | "right"; triggerRef?: React.RefObject<HTMLElement | null> }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: anchor.left, top: anchor.bottom + 4 });
   useLayoutEffect(() => {
@@ -29,12 +29,16 @@ export function Menu({ items, anchor, onClose, align = "left" }: { items: MenuIt
     setPos({ left, top });
   }, [anchor, align]);
   useEffect(() => {
-    const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
+    const down = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (ref.current?.contains(t) || triggerRef?.current?.contains(t)) return;
+      onClose();
+    };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("mousedown", down, true);
     window.addEventListener("keydown", key, true);
     return () => { window.removeEventListener("mousedown", down, true); window.removeEventListener("keydown", key, true); };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
   // Portal to <body> so the menu never inherits styles (e.g. the white text of the green Recompile button).
   return createPortal(
     <div className="menu" ref={ref} style={{ left: pos.left, top: pos.top }} role="menu">
@@ -61,12 +65,13 @@ export function Menu({ items, anchor, onClose, align = "left" }: { items: MenuIt
 /** Button that opens a dropdown menu. */
 export function MenuButton({ label, items, className = "menu-btn", align, title }: { label: ReactNode; items: MenuItem[] | (() => MenuItem[]); className?: string; align?: "left" | "right"; title?: string }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <button className={`${className} ${anchor ? "open" : ""}`} title={title} onClick={(e) => setAnchor(anchor ? null : (e.currentTarget as HTMLElement).getBoundingClientRect())}>
+      <button ref={btnRef} className={`${className} ${anchor ? "open" : ""}`} title={title} onClick={(e) => setAnchor(anchor ? null : (e.currentTarget as HTMLElement).getBoundingClientRect())}>
         {label}
       </button>
-      {anchor && <Menu items={typeof items === "function" ? items() : items} anchor={anchor} align={align} onClose={() => setAnchor(null)} />}
+      {anchor && <Menu items={typeof items === "function" ? items() : items} anchor={anchor} align={align} triggerRef={btnRef} onClose={() => setAnchor(null)} />}
     </>
   );
 }
@@ -94,24 +99,31 @@ export function Dialog({ title, onClose, children, footer, size }: { title: Reac
 /** Vertical splitter: reports a new size in px while dragging. */
 export function Splitter({ onDrag, onDone }: { onDrag: (dx: number) => void; onDone?: () => void }) {
   const [drag, setDrag] = useState(false);
+  const stopRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { stopRef.current?.(); }, []);
   return (
     <div
       className={`splitter ${drag ? "dragging" : ""}`}
       onMouseDown={(e) => {
         e.preventDefault();
+        stopRef.current?.();
         setDrag(true);
         let last = e.clientX;
         document.body.style.cursor = "col-resize";
         const move = (ev: MouseEvent) => { onDrag(ev.clientX - last); last = ev.clientX; };
         const up = () => {
+          stopRef.current = null;
           setDrag(false);
           document.body.style.cursor = "";
           window.removeEventListener("mousemove", move);
           window.removeEventListener("mouseup", up);
+          window.removeEventListener("blur", up);
           onDone?.();
         };
+        stopRef.current = up;
         window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
+        window.addEventListener("blur", up);
       }}
     />
   );
@@ -119,24 +131,31 @@ export function Splitter({ onDrag, onDone }: { onDrag: (dx: number) => void; onD
 
 export function HSplitter({ onDrag, onDone }: { onDrag: (dy: number) => void; onDone?: () => void }) {
   const [drag, setDrag] = useState(false);
+  const stopRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { stopRef.current?.(); }, []);
   return (
     <div
       className={`hsplitter ${drag ? "dragging" : ""}`}
       onMouseDown={(e) => {
         e.preventDefault();
+        stopRef.current?.();
         setDrag(true);
         let last = e.clientY;
         document.body.style.cursor = "row-resize";
         const move = (ev: MouseEvent) => { onDrag(ev.clientY - last); last = ev.clientY; };
         const up = () => {
+          stopRef.current = null;
           setDrag(false);
           document.body.style.cursor = "";
           window.removeEventListener("mousemove", move);
           window.removeEventListener("mouseup", up);
+          window.removeEventListener("blur", up);
           onDone?.();
         };
+        stopRef.current = up;
         window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
+        window.addEventListener("blur", up);
       }}
     />
   );

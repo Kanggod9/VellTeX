@@ -3,6 +3,7 @@ import { CaseSensitive, Regex, WholeWord, Replace, FileText } from "lucide-react
 import { useStore } from "../store";
 import { api, errMsg, type SearchHit } from "../api";
 import { flushAll, docs, reloadDocFromDisk } from "../docs";
+import { rebuildIndex } from "../editor/projectIndex";
 
 export default function SearchPanel() {
   const { project, openFile, toast, setDialog } = useStore();
@@ -57,9 +58,15 @@ export default function SearchPanel() {
               message: `Replace every occurrence of "${q}" with "${rep}" in the project? Previous versions stay in History.`,
               onOk: async () => {
                 try {
-                  await flushAll(project!.path);
+                  await useStore.getState().saveAll();
                   const n = await api.replaceProject(project!.path, q, rep, re, cs, ww);
-                  for (const f of docs.keys()) await reloadDocFromDisk(project!.path, f);
+                  for (const f of [...docs.keys()]) {
+                    try { await reloadDocFromDisk(project!.path, f); } catch { /* continue remaining open files */ }
+                  }
+                  const st = useStore.getState();
+                  st.markDirty();
+                  st.scheduleAutoCompile();
+                  rebuildIndex(project!.path, st.tree).catch(() => {});
                   toast(`Replaced ${n} occurrence(s).`, "success");
                   run();
                 } catch (e) { toast(errMsg(e), "error"); }

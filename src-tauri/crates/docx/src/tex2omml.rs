@@ -90,7 +90,7 @@ pub fn split_rows(tex: &str) -> Vec<String> {
             b'{' => depth += 1,
             b'}' => depth = (depth - 1).max(0),
             b'\\' => {
-                let word_end = |pos: usize| !b.get(pos).map_or(false, u8::is_ascii_alphabetic);
+                let word_end = |pos: usize| !b.get(pos).is_some_and(u8::is_ascii_alphabetic);
                 if tex[i..].starts_with("\\begin") && word_end(i + 6) {
                     env += 1;
                     i += 6;
@@ -1441,12 +1441,21 @@ impl<'a> Parser<'a> {
                 }
             }
             "kern" | "mkern" | "hskip" => {
-                // \kern 3pt : skip the length tokens
-                while let Some(T::Ch(c)) = self.peek() {
-                    if c.is_ascii_alphanumeric() || *c == '.' || *c == '-' {
-                        self.i += 1;
-                    } else {
-                        break;
+                // \kern 3pt : consume optional sign, number, and 2-letter TeX unit without eating following variables.
+                while matches!(self.peek(), Some(T::Ch('+' | '-'))) {
+                    self.i += 1;
+                }
+                while matches!(self.peek(), Some(T::Ch(c)) if c.is_ascii_digit() || *c == '.') {
+                    self.i += 1;
+                }
+                if let (Some(T::Ch(a)), Some(T::Ch(b))) = (self.toks.get(self.i).map(|t| &t.t), self.toks.get(self.i + 1).map(|t| &t.t)) {
+                    let unit = [a.to_ascii_lowercase(), b.to_ascii_lowercase()];
+                    if matches!(
+                        unit,
+                        ['p', 't'] | ['e', 'm'] | ['e', 'x'] | ['m', 'u'] | ['c', 'm'] | ['m', 'm']
+                            | ['i', 'n'] | ['b', 'p'] | ['p', 'c'] | ['s', 'p'] | ['d', 'd'] | ['c', 'c']
+                    ) {
+                        self.i += 2;
                     }
                 }
                 Vec::new()
@@ -1597,7 +1606,7 @@ impl<'a> Parser<'a> {
             None => None,
             Some(t) if self.is_stop(t, stops | S_REL) => None,
             Some(T::Close) | Some(T::Amp) | Some(T::Row) | Some(T::Sup) | Some(T::Sub) => None,
-            Some(T::Ch(c)) if matches!(c, ',' | ';' | '.' | ')' | ']' | '|' | '!' | ':' | '?') => None,
+            Some(T::Ch(',' | ';' | '.' | ')' | ']' | '|' | '!' | ':' | '?')) => None,
             Some(T::Ch('(')) => {
                 self.i += 1;
                 let inner = resolve_infix(self.seq(S_RPAREN, font));
@@ -1624,41 +1633,36 @@ impl<'a> Parser<'a> {
         if self.i == before {
             self.i += 1;
         }
-        loop {
-            match self.peek() {
-                Some(T::Sub) | Some(T::Sup) | Some(T::Prime) => {
-                    let t = self.peek().cloned();
-                    self.i += 1;
-                    let (inner, mut sub, mut sup) = match v.pop() {
-                        Some(N::Scr { base, sub, sup }) => (base, sub, sup),
-                        Some(o) => (vec![o], None, None),
-                        None => (Vec::new(), None, None),
-                    };
-                    match t {
-                        Some(T::Sub) => {
-                            let a = self.arg(font);
-                            match sub.as_mut() {
-                                Some(s) => s.extend(a),
-                                None => sub = Some(a),
-                            }
-                        }
-                        Some(T::Sup) => {
-                            let a = self.arg(font);
-                            sup.get_or_insert_with(Vec::new).extend(a);
-                        }
-                        _ => {
-                            let mut n = 1usize;
-                            while self.peek() == Some(&T::Prime) {
-                                self.i += 1;
-                                n += 1;
-                            }
-                            sup.get_or_insert_with(Vec::new).push(N::R(primes_str(n), font.plain()));
-                        }
+        while let Some(T::Sub | T::Sup | T::Prime) = self.peek() {
+            let t = self.peek().cloned();
+            self.i += 1;
+            let (inner, mut sub, mut sup) = match v.pop() {
+                Some(N::Scr { base, sub, sup }) => (base, sub, sup),
+                Some(o) => (vec![o], None, None),
+                None => (Vec::new(), None, None),
+            };
+            match t {
+                Some(T::Sub) => {
+                    let a = self.arg(font);
+                    match sub.as_mut() {
+                        Some(s) => s.extend(a),
+                        None => sub = Some(a),
                     }
-                    v.push(N::Scr { base: inner, sub, sup });
                 }
-                _ => break,
+                Some(T::Sup) => {
+                    let a = self.arg(font);
+                    sup.get_or_insert_with(Vec::new).extend(a);
+                }
+                _ => {
+                    let mut n = 1usize;
+                    while self.peek() == Some(&T::Prime) {
+                        self.i += 1;
+                        n += 1;
+                    }
+                    sup.get_or_insert_with(Vec::new).push(N::R(primes_str(n), font.plain()));
+                }
             }
+            v.push(N::Scr { base: inner, sub, sup });
         }
         v
     }
@@ -1797,11 +1801,11 @@ fn binom(num: Vec<N>, den: Vec<N>) -> N {
 
 fn col_spec(spec: &str) -> Vec<&'static str> {
     let mut v = Vec::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
     for c in spec.chars() {
         match c {
             '{' => depth += 1,
-            '}' => depth -= 1,
+            '}' => depth = (depth - 1).max(0),
             'l' if depth == 0 => v.push("left"),
             'c' if depth == 0 => v.push("center"),
             'r' if depth == 0 => v.push("right"),
@@ -2577,5 +2581,9 @@ mod tests {
         let x = b("\\text{a--b --- $x + \\$1$ c--d}");
         well_formed(&x);
         assert!(x.contains("a–b — ") && x.contains(" c–d") && x.contains(">$<"), "{x}");
+        // \kern / \mkern only consume the dimension, not the following identifier
+        let x = b("a \\kern 3pt b + c \\mkern -2mu d");
+        well_formed(&x);
+        assert!(x.contains(">ab<") && x.contains(">cd<"), "{x}");
     }
 }
