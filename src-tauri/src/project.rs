@@ -148,8 +148,8 @@ pub fn detect_engine(root: &Path, main_text: &str) -> String {
         }
     }
     for line in main_text.lines().take(20) {
-        if line.contains("TS-program") || line.contains("!TEX program") {
-            let f = line.to_lowercase();
+        let f = line.to_lowercase();
+        if f.contains("ts-program") || f.contains("!tex program") {
             for e in ["xelatex", "lualatex", "pdflatex"] {
                 if f.contains(e) {
                     return e.into();
@@ -256,7 +256,7 @@ pub fn list_projects(projects_root: &Path, recent: &[PathBuf]) -> Vec<ProjectInf
             out.push(project_info_with_clouds(p, &clouds));
         }
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|b| std::cmp::Reverse(b.modified));
     out
 }
 
@@ -328,7 +328,12 @@ pub fn create_folder(root: &Path, rel: &str) -> anyhow::Result<()> {
 pub fn rename_path(root: &Path, from: &str, to: &str) -> anyhow::Result<()> {
     let a = resolve_in(root, from)?;
     let b = resolve_in(root, to)?;
-    if b.exists() && crate::util::normalize_for_compare(&a) != crate::util::normalize_for_compare(&b) {
+    if from.trim().is_empty() || to.trim().is_empty() || a == root || b == root {
+        anyhow::bail!("refusing to rename the project root");
+    }
+    let same_path = crate::util::normalize_for_compare(&a) == crate::util::normalize_for_compare(&b)
+        || same_inode(&a, &b);
+    if b.exists() && !same_path {
         anyhow::bail!("{to} already exists");
     }
     if let Some(parent) = b.parent() {
@@ -336,6 +341,20 @@ pub fn rename_path(root: &Path, from: &str, to: &str) -> anyhow::Result<()> {
     }
     std::fs::rename(a, b)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 /// Delete to the Recycle Bin (Windows) / Trash (macOS, Linux), so it is recoverable.
@@ -356,13 +375,22 @@ pub fn import_paths(root: &Path, target_dir: &str, sources: &[PathBuf]) -> anyho
     for s in sources {
         let name = s.file_name().ok_or_else(|| anyhow::anyhow!("bad source path"))?;
         let dst = dst_dir.join(name);
+        if !crate::util::is_within_dir(root, &dst, false) {
+            anyhow::bail!("destination escapes the project: {}", dst.display());
+        }
         if s.is_dir() {
             if crate::util::is_within_dir(s, &dst, true) {
                 anyhow::bail!("cannot import folder `{}` into itself", s.display());
             }
             for e in walkdir::WalkDir::new(s).into_iter().flatten() {
+                if e.file_type().is_symlink() {
+                    continue;
+                }
                 let rel = e.path().strip_prefix(s)?;
                 let d = dst.join(rel);
+                if !crate::util::is_within_dir(root, &d, false) {
+                    anyhow::bail!("destination escapes the project: {}", d.display());
+                }
                 if e.file_type().is_dir() {
                     std::fs::create_dir_all(&d)?;
                 } else {
@@ -391,16 +419,38 @@ pub fn write_binary(root: &Path, rel: &str, data: &[u8]) -> anyhow::Result<()> {
     write_atomic(&p, data)
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 /// A unique, filesystem-safe folder name inside `parent`.
 pub fn unique_dir(parent: &Path, name: &str) -> PathBuf {
     let clean: String = name
         .chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '-' } else { c })
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .trim()
         .trim_end_matches('.')
         .to_string();
-    let clean = if clean.is_empty() { "Untitled Project".to_string() } else { clean };
+    let clean = if clean.is_empty() {
+        "Untitled Project".to_string()
+    } else if is_windows_reserved_name(&clean) {
+        format!("project-{clean}")
+    } else {
+        clean
+    };
     let mut p = parent.join(&clean);
     let mut i = 2;
     while p.exists() {
@@ -419,6 +469,9 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: &[&str]) -> anyhow::Result<()> {
         e.depth() == 0 || !skip.contains(&e.file_name().to_string_lossy().as_ref())
     }) {
         let e = e?;
+        if e.file_type().is_symlink() {
+            continue;
+        }
         let rel = e.path().strip_prefix(src)?;
         let d = dst.join(rel);
         if e.file_type().is_dir() {
@@ -622,8 +675,32 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(detect_engine(&dir, "% \\usepackage{fontspec}\n\\documentclass{article}\n"), "pdflatex");
         assert_eq!(detect_engine(&dir, "% header\n% !TEX program = lualatex\n\\documentclass{article}\n"), "lualatex");
+        assert_eq!(detect_engine(&dir, "% !TeX program = xelatex\n\\documentclass{article}\n"), "xelatex");
+        assert_eq!(detect_engine(&dir, "% !TeX TS-program = xelatex\n\\documentclass{article}\n"), "xelatex");
         assert_eq!(detect_engine(&dir, "\\documentclass{article}\n\\usepackage{fontspec}\n"), "xelatex");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_dir_guards_reserved_names_and_control_chars() {
+        let base = std::env::temp_dir().join(format!("vt_test_udir_{}", crate::util::now_ms()));
+        std::fs::create_dir_all(&base).unwrap();
+        let con = unique_dir(&base, "CON");
+        assert_ne!(con.file_name().unwrap().to_string_lossy().to_ascii_uppercase(), "CON");
+        let nul = unique_dir(&base, "NUL.txt");
+        assert!(!nul.file_name().unwrap().to_string_lossy().to_ascii_uppercase().starts_with("NUL."));
+        let ctrl = unique_dir(&base, "bad\x01\x1fname");
+        assert!(!ctrl.file_name().unwrap().to_string_lossy().chars().any(|c| c.is_control()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rename_path_rejects_project_root() {
+        let base = std::env::temp_dir().join(format!("vt_test_renroot_{}", crate::util::now_ms()));
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(rename_path(&base, "", "other").is_err());
+        assert!(rename_path(&base, ".", "other").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

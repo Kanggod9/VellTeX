@@ -10,6 +10,7 @@ export interface TexDistro {
   bundled: boolean;
   tools: Record<string, string>;
   texmfLocal: string | null;
+  systemPackaged?: boolean;
 }
 
 export interface CloudFolder { provider: string; path: string }
@@ -22,6 +23,7 @@ export interface EnvInfo {
   cloud: CloudFolder[];
   appVersion: string;
   buildRoot: string;
+  os: string;
 }
 
 export interface ProjectMeta {

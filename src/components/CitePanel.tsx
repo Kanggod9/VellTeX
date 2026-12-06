@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search, Plus, ExternalLink } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../store";
 import { api, errMsg, type Paper } from "../api";
 import { index, rebuildIndex } from "../editor/projectIndex";
-import { docs, currentText, flushDoc } from "../docs";
-import { getActiveView, insertText } from "../editor/commands";
+import { docs, currentText, flushDoc, replaceDocText } from "../docs";
+import { getActiveView, getActiveViewFile, insertText } from "../editor/commands";
 
 /** Find papers (Crossref + arXiv), add their BibTeX to the project's .bib and cite them. */
 export default function CitePanel() {
@@ -26,10 +26,19 @@ export default function CitePanel() {
   const bibs = index.bibFiles;
   const target = bibFile || bibs[0] || "references.bib";
 
+  const searchSeq = useRef(0);
   const search = async () => {
     if (!q.trim()) return;
+    const seq = ++searchSeq.current;
     setBusy(true);
-    try { setRes(await api.papersSearch(q)); } catch (e) { toast(errMsg(e), "error"); } finally { setBusy(false); }
+    try {
+      const results = await api.papersSearch(q);
+      if (seq === searchSeq.current) setRes(results);
+    } catch (e) {
+      if (seq === searchSeq.current) toast(errMsg(e), "error");
+    } finally {
+      if (seq === searchSeq.current) setBusy(false);
+    }
   };
 
   const add = async (p: Paper, i: number) => {
@@ -55,19 +64,22 @@ export default function CitePanel() {
       const doc = docs.get(target);
       const newText = (existing.trimEnd() + "\n\n" + bib.trim() + "\n").trimStart();
       const active = getActiveView();
-      if (useStore.getState().activeFile === target && active) {
+      if (getActiveViewFile() === target && active) {
         // The .bib is open in the editor: append through the editor so undo works and nothing is lost.
         active.dispatch({ changes: { from: active.state.doc.length, insert: "\n\n" + bib.trim() + "\n" } });
         await flushDoc(project.path, target);
       } else if (doc?.state) {
         doc.state = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: newText } }).state;
         await flushDoc(project.path, target);
+      } else if (doc) {
+        await api.writeText(project.path, target, newText);
+        replaceDocText(target, newText);
       } else {
         await api.writeText(project.path, target, newText);
       }
       if (!bibs.length) await useStore.getState().refreshTree();
       await rebuildIndex(project.path, useStore.getState().tree ?? tree);
-      const v = /\.(tex|ltx)$/i.test(useStore.getState().activeFile ?? "") ? getActiveView() : null;
+      const v = /\.(tex|ltx)$/i.test(getActiveViewFile() ?? "") ? getActiveView() : null;
       if (v && key) insertText(v, `\\cite{${key}}`);
       toast(`Added ${key} to ${target}${v ? " and inserted \\cite" : ""}.${!bibs.length ? " Remember to add \\bibliography{references} or \\addbibresource{references.bib}." : ""}`, "success");
     } catch (e) { toast(errMsg(e), "error"); } finally { setAdding(null); }
@@ -105,8 +117,17 @@ export default function CitePanel() {
         {!res && (
           <div className="col" style={{ padding: 10 }}>
             <b className="small">In this project ({index.bib.length})</b>
-            {index.bib.slice(0, 200).map((b) => (
-              <div key={b.key} className="small" style={{ cursor: "pointer", padding: "3px 0" }} onClick={() => { const v = getActiveView(); if (v) insertText(v, `\\cite{${b.key}}`); }} title="Insert \cite">
+            {index.bib.slice(0, 200).map((b, idx) => (
+              <div
+                key={`${b.file}:${b.key}:${idx}`}
+                className="small"
+                style={{ cursor: "pointer", padding: "3px 0" }}
+                onClick={() => {
+                  const v = /\.(tex|ltx)$/i.test(getActiveViewFile() ?? "") ? getActiveView() : null;
+                  if (v) insertText(v, `\\cite{${b.key}}`);
+                }}
+                title="Insert \cite"
+              >
                 <span className="mono" style={{ color: "var(--accent)" }}>{b.key}</span> <span className="muted">{b.title.slice(0, 70)}</span>
               </div>
             ))}

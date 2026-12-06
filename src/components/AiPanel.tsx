@@ -136,7 +136,7 @@ export default function AiPanel() {
       <div className="panel-head">
         <h3>AI assistant</h3>
         <span className="faint small">{settings.ai.model}</span>
-        <button className="btn ghost icon small" title="Clear conversation" onClick={() => setMsgs([])}><Trash2 size={14} /></button>
+        <button className="btn ghost icon small" title="Clear conversation" onClick={() => { cancel.current.cancel?.(); setBusy(false); setMsgs([]); }}><Trash2 size={14} /></button>
       </div>
       {hasKey === false && (
         <div className="col" style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>

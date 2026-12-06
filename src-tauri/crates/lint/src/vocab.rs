@@ -209,13 +209,15 @@ impl WordCheck<'_> {
     }
 
     /// Whether `-s` may be added to the known word `w`: not for nouns that are already plural
-    /// (`data` → `datas`) or uncountable (`software` → `softwares`), unless they are also verbs.
+    /// (`data` → `datas`) or uncountable in academic English (`software` → `softwares`), unless
+    /// they are also verbs. Technical nouns that harper tags as mass nouns (`excitation`,
+    /// `dependence`) remain countable here, matching `harper:MassNouns` filtering.
     fn takes_plural(&self, w: &str) -> bool {
         match self.meta(w) {
             Some(m) => {
                 let plural_only = m.noun.as_ref().is_some_and(|n| {
                     (n.is_plural == Some(true) && n.is_singular != Some(true))
-                        || (n.is_mass == Some(true) && n.is_countable != Some(true))
+                        || (n.is_mass == Some(true) && n.is_countable != Some(true) && is_true_mass_noun(w))
                 });
                 !plural_only || m.verb.is_some()
             }
@@ -255,10 +257,10 @@ impl WordCheck<'_> {
                 return true;
             }
         }
-        if self.any_dialect || self.dialect != Dialect::American {
-            if spelling_variants(w).iter().any(|v| self.derive(v, depth - 1)) {
-                return true;
-            }
+        if (self.any_dialect || self.dialect != Dialect::American)
+            && spelling_variants(w).iter().any(|v| self.derive(v, depth - 1))
+        {
+            return true;
         }
         let lower = w.to_lowercase();
         for p in PREFIXES {

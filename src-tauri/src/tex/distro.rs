@@ -10,7 +10,7 @@
 //! * **Linux:** `/usr/local/texlive/<year>/bin/…` (newest first), TinyTeX (`~/.TinyTeX`), `PATH`,
 //!   then `/usr/bin` (TeX Live packaged by the distribution, where tlmgr is disabled).
 
-use crate::util::{run_capture, which};
+use crate::util::which;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -109,7 +109,7 @@ pub fn texlive_year_bins(base: &Path, platforms: &[&str]) -> Vec<PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    years.sort_by(|a, b| b.0.cmp(&a.0));
+    years.sort_by_key(|b| std::cmp::Reverse(b.0));
     let mut out = Vec::new();
     for (_, dir) in years {
         for p in platforms {
@@ -331,9 +331,15 @@ pub fn detect(override_bin: Option<&Path>) -> Option<TexDistro> {
                 tools.insert((*t).to_string(), p);
             }
         }
-        let version_line = run_capture(&pdflatex, &["--version"], None, Some(&bin))
-            .map(|(_, out, _)| out.lines().next().unwrap_or("").to_string())
-            .unwrap_or_default();
+        let version_line = crate::util::run_capture_timeout(
+            &pdflatex,
+            &["--version"],
+            None,
+            Some(&bin),
+            std::time::Duration::from_secs(10),
+        )
+        .map(|(_, out, _)| out.lines().next().unwrap_or("").to_string())
+        .unwrap_or_default();
         let lower = version_line.to_lowercase();
         #[allow(unused_mut)]
         let (kind, mut name) = if lower.contains("miktex") || tools.contains_key("miktex") || tools.contains_key("mpm") {
@@ -370,11 +376,13 @@ pub fn detect(override_bin: Option<&Path>) -> Option<TexDistro> {
             texmf_local,
             system_packaged,
         };
-        if cfg!(not(windows)) && d.kind == "texlive" {
-            // TeX Live's TEXMFLOCAL is `<TEXDIR>/../texmf-local`, distributions use e.g. /usr/local/share/texmf.
-            d.texmf_local = kpse_var(&d, "TEXMFLOCAL")
-                .or_else(|| d.root.as_ref().map(|r| r.join("texmf-local")))
-                .filter(|p| p.is_dir());
+        if d.kind == "texlive" {
+            // Query kpsewhich on all platforms (including Windows where standard TeX Live uses `<TEXDIR>/../texmf-local`).
+            if let Some(local) = kpse_var(&d, "TEXMFLOCAL").filter(|p| p.is_dir()) {
+                d.texmf_local = Some(local);
+            } else if d.texmf_local.is_none() {
+                d.texmf_local = d.root.as_ref().map(|r| r.join("texmf-local")).filter(|p| p.is_dir());
+            }
         }
         return Some(d);
     }

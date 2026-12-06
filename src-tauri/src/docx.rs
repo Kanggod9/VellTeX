@@ -145,7 +145,7 @@ fn run_pandoc(pandoc: &Path, args: &[String], cwd: &Path) -> anyhow::Result<Vec<
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, _out, err) = run_capture_timeout(pandoc, &a, Some(cwd), None, Duration::from_secs(120))?;
     if code != 0 {
-        let msg = err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim().to_string();
+        let msg = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         anyhow::bail!("Pandoc failed (exit code {code}){}", if msg.is_empty() { String::new() } else { format!(": {msg}") });
     }
     Ok(err
@@ -870,7 +870,12 @@ fn pandoc_export(pandoc: &Path, flat: &str, tmp: &Path, tex_cwd: &Path, root: &P
     if tex_cwd != root {
         res_dirs.push(root.to_path_buf());
     }
-    let resource_path = res_dirs.iter().map(|d| d.to_string_lossy().to_string()).collect::<Vec<_>>().join(";");
+    let resource_path = std::env::join_paths(&res_dirs)
+        .map(|os| os.to_string_lossy().to_string())
+        .unwrap_or_else(|_| {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            res_dirs.iter().map(|d| d.to_string_lossy().to_string()).collect::<Vec<_>>().join(sep)
+        });
     let mut args = vec![
         "--from=latex".to_string(),
         "--to=docx".into(),
@@ -1670,7 +1675,15 @@ const GS_MISSING: &str = "Ghostscript (`gs`) was not found";
 fn find_ghostscript(distro: Option<&TexDistro>) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        distro.map(|d| d.bin_dir.join("rungs.exe")).filter(|p| p.is_file())
+        if let Some(d) = distro {
+            for name in ["rungs.exe", "mgs.exe"] {
+                let p = d.bin_dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        ["gswin64c", "gswin32c", "gs"].into_iter().find_map(crate::util::which)
     }
     #[cfg(not(windows))]
     {
@@ -1718,7 +1731,7 @@ fn kpse_graphic(d: &TexDistro, raw: &str) -> Option<PathBuf> {
 }
 
 fn rasterize(rungs: &Path, input: &Path, out: &Path, page: &str, eps: bool) -> anyhow::Result<()> {
-    let mut in_str = input.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let mut in_str = crate::util::strip_win_verbatim(&input.to_string_lossy());
     if in_str.starts_with('-') {
         in_str = format!("./{in_str}");
     }

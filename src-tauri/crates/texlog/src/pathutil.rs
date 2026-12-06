@@ -114,22 +114,29 @@ pub(crate) fn key(p: &str) -> String {
 /// If `path` (normalized, absolute) lies inside `root` (normalized, absolute), returns the
 /// relative remainder (without leading slash).
 pub(crate) fn strip_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    if root == "/" {
+        return path.strip_prefix('/').filter(|r| !r.is_empty());
+    }
     let root = root.trim_end_matches('/');
-    if root.is_empty() || path.len() <= root.len() {
+    if root.is_empty() {
         return None;
     }
-    let head = path.get(..root.len())?;
-    let tail = path.get(root.len()..)?;
-    let same = if case_insensitive() {
-        head.eq_ignore_ascii_case(root) || head.to_lowercase() == root.to_lowercase()
-    } else {
-        head == root
-    };
-    if same {
-        tail.strip_prefix('/')
-    } else {
-        None
+    if !case_insensitive() {
+        return path.strip_prefix(root)?.strip_prefix('/');
     }
+    // Compare segment-by-segment so Unicode case-length differences (e.g. `İ` vs `i\u{307}`, `ẞ` vs `ß`)
+    // never slice at a wrong byte offset.
+    let root_segs: Vec<&str> = root.split('/').collect();
+    let mut rest = path;
+    for rseg in &root_segs {
+        let (pseg, after) = rest.split_once('/')?;
+        let eq = pseg.eq_ignore_ascii_case(rseg) || pseg.to_lowercase() == rseg.to_lowercase();
+        if !eq {
+            return None;
+        }
+        rest = after;
+    }
+    if rest.is_empty() { None } else { Some(rest) }
 }
 
 #[cfg(test)]
@@ -153,6 +160,8 @@ mod tests {
     fn strip_root_works() {
         assert_eq!(strip_root("D:/p/x/main.tex", "D:/p/x"), Some("main.tex"));
         assert_eq!(strip_root("D:/p/xy/main.tex", "D:/p/x"), None);
+        assert_eq!(strip_root("/a.tex", "/"), Some("a.tex"));
+        assert_eq!(strip_root("/", "/"), None);
         if case_insensitive() {
             assert_eq!(strip_root("d:/P/X/a.tex", "D:/p/x"), Some("a.tex"));
         }

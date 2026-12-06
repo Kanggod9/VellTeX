@@ -4,11 +4,11 @@
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { RangeSetBuilder } from "@codemirror/state";
 import katex from "katex";
-import { katexMacros } from "./projectIndex";
+import { index, katexMacros } from "./projectIndex";
 
 class MathWidget extends WidgetType {
-  constructor(readonly tex: string) { super(); }
-  override eq(o: MathWidget) { return o.tex === this.tex; }
+  constructor(readonly tex: string, readonly ver: number) { super(); }
+  override eq(o: MathWidget) { return o.tex === this.tex && o.ver === this.ver; }
   toDOM() {
     const s = document.createElement("span");
     s.className = "cm-vis-math";
@@ -59,27 +59,43 @@ function matchBrace(text: string, open: number): number {
   return -1;
 }
 
+/** Index of the first unescaped `%` in a line (handles `\\%` properly), or -1. */
+function commentStart(line: string): number {
+  let bs = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\") bs++;
+    else if (line[i] === "%" && bs % 2 === 0) return i;
+    else bs = 0;
+  }
+  return -1;
+}
+
 function build(view: EditorView): DecorationSet {
   const items: { from: number; to: number; deco: Decoration }[] = [];
+  const macroVer = index.version;
   for (const { from, to } of view.visibleRanges) {
     const text = view.state.sliceDoc(from, to);
-    // comments
+    // comments + build a same-length masked string with comment bodies replaced by spaces
     const lines = text.split("\n");
+    const maskedLines: string[] = [];
     let off = from;
     for (const l of lines) {
-      const ci = l.search(/(^|[^\\])%/);
+      const ci = commentStart(l);
       if (ci >= 0) {
-        const s = off + ci + (l[ci] === "%" ? 0 : 1);
-        items.push({ from: s, to: off + l.length, deco: Decoration.mark({ class: "cm-vis-comment" }) });
+        items.push({ from: off + ci, to: off + l.length, deco: Decoration.mark({ class: "cm-vis-comment" }) });
+        maskedLines.push(l.slice(0, ci) + " ".repeat(l.length - ci));
+      } else {
+        maskedLines.push(l);
       }
       off += l.length + 1;
     }
+    const codeText = maskedLines.join("\n");
     // commands with one braced argument
     const re = /\\(part|chapter|section|subsection|subsubsection|paragraph|textbf|textit|emph|underline|texttt|textsc|title|caption|footnote)\*?(\[[^\]]*\])?\{/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) {
+    while ((m = re.exec(codeText))) {
       const open = m.index + m[0].length - 1;
-      const close = matchBrace(text, open);
+      const close = matchBrace(codeText, open);
       if (close < 0) continue;
       const a = from + m.index, b = from + open + 1, c = from + close, d = from + close + 1;
       const cls = HEAD[m[1]] ?? INLINE[m[1]];
@@ -95,7 +111,7 @@ function build(view: EditorView): DecorationSet {
     }
     // \item
     const itemRe = /\\item(\[[^\]]*\])?\s?/g;
-    while ((m = itemRe.exec(text))) {
+    while ((m = itemRe.exec(codeText))) {
       const a = from + m.index, b = a + m[0].length;
       if (!cursorTouches(view, a, b)) {
         items.push({ from: a, to: b, deco: Decoration.replace({ widget: new BulletWidget(m[1] ? m[1].slice(1, -1) + " " : "• ") }) });
@@ -103,7 +119,7 @@ function build(view: EditorView): DecorationSet {
     }
     // \cite / \ref chips
     const refRe = /\\(cite[a-z]*|parencite|textcite|autocite|ref|eqref|autoref|cref|Cref|label)\*?\{([^}]*)\}/g;
-    while ((m = refRe.exec(text))) {
+    while ((m = refRe.exec(codeText))) {
       const a = from + m.index, b = a + m[0].length;
       items.push({ from: a, to: b, deco: Decoration.mark({ class: m[1] === "label" ? "cm-vis-label" : "cm-vis-chip" }) });
     }
@@ -120,7 +136,7 @@ function build(view: EditorView): DecorationSet {
           else {
             const a = lo + start, b = lo + i + 1;
             if (!cursorTouches(view, a, b) && i > start + 1) {
-              items.push({ from: a, to: b, deco: Decoration.replace({ widget: new MathWidget(l.slice(start + 1, i)) }) });
+              items.push({ from: a, to: b, deco: Decoration.replace({ widget: new MathWidget(l.slice(start + 1, i), macroVer) }) });
             }
             start = -1;
           }
@@ -148,11 +164,27 @@ function build(view: EditorView): DecorationSet {
 export const visualMode = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    private ver = index.version;
+    private onIdx: () => void;
     constructor(view: EditorView) {
       this.decorations = build(view);
+      this.onIdx = () => {
+        if (this.ver !== index.version) {
+          this.ver = index.version;
+          this.decorations = build(view);
+          view.requestMeasure();
+        }
+      };
+      window.addEventListener("vt-index-updated", this.onIdx);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || u.selectionSet) this.decorations = build(u.view);
+      if (u.docChanged || u.viewportChanged || u.selectionSet || this.ver !== index.version) {
+        this.ver = index.version;
+        this.decorations = build(u.view);
+      }
+    }
+    destroy() {
+      window.removeEventListener("vt-index-updated", this.onIdx);
     }
   },
   { decorations: (v) => v.decorations },

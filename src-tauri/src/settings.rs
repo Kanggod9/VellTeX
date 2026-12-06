@@ -69,46 +69,48 @@ impl SettingsStore {
 
     pub fn push_recent(&self, p: &std::path::Path) -> anyhow::Result<()> {
         let key = crate::util::normalize_for_compare(p);
-        let mut list: Vec<String> = self
-            .recent_projects()
-            .into_iter()
-            .filter(|x| crate::util::normalize_for_compare(x) != key)
-            .map(|x| x.to_string_lossy().to_string())
-            .collect();
+        let mut v = self.value.write();
+        let mut list: Vec<String> = v
+            .get("recentProjects")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|x| crate::util::normalize_for_compare(std::path::Path::new(x)) != key)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
         list.insert(0, p.to_string_lossy().to_string());
         list.truncate(50);
-        self.patch(serde_json::json!({ "recentProjects": list }))?;
+        let mut next = v.clone();
+        merge(&mut next, serde_json::json!({ "recentProjects": list }));
+        let text = serde_json::to_string_pretty(&next)?;
+        crate::util::write_atomic(&self.path, text.as_bytes())?;
+        *v = next;
         Ok(())
     }
 
     pub fn remove_recent(&self, p: &std::path::Path) -> anyhow::Result<()> {
         let key = crate::util::normalize_for_compare(p);
-        let list: Vec<String> = self
-            .recent_projects()
-            .into_iter()
-            .filter(|x| crate::util::normalize_for_compare(x) != key)
-            .map(|x| x.to_string_lossy().to_string())
-            .collect();
-        // Arrays are replaced, not merged.
-        self.patch(serde_json::json!({ "recentProjects": list }))?;
+        let mut v = self.value.write();
+        let list: Vec<String> = v
+            .get("recentProjects")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|x| crate::util::normalize_for_compare(std::path::Path::new(x)) != key)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut next = v.clone();
+        merge(&mut next, serde_json::json!({ "recentProjects": list }));
+        let text = serde_json::to_string_pretty(&next)?;
+        crate::util::write_atomic(&self.path, text.as_bytes())?;
+        *v = next;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn failed_patch_preserves_the_last_committed_settings() {
-        let initial = serde_json::json!({"theme": "dark"});
-        // A regular file cannot be the parent of settings.json.
-        let store = SettingsStore {
-            path: std::env::current_exe().unwrap().join("settings.json"),
-            value: RwLock::new(initial.clone()),
-        };
-        assert!(store.patch(serde_json::json!({"theme": "light"})).is_err());
-        assert_eq!(store.get(), initial);
-        assert!(store.patch(Value::Null).is_err());
     }
 }
 
@@ -126,5 +128,22 @@ fn merge(dst: &mut Value, src: Value) {
             }
         }
         (d, s) => *d = s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_patch_preserves_the_last_committed_settings() {
+        let initial = serde_json::json!({"theme": "dark"});
+        // A regular file cannot be the parent of settings.json.
+        let store = SettingsStore {
+            path: std::env::current_exe().unwrap().join("settings.json"),
+            value: RwLock::new(initial.clone()),
+        };
+        assert!(store.patch(serde_json::json!({"theme": "light"})).is_err());
+        assert_eq!(store.get(), initial);
+        assert!(store.patch(Value::Null).is_err());
     }
 }

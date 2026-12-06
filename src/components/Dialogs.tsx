@@ -513,35 +513,36 @@ function ProjectSettings() {
   const s = useStore();
   const p = s.project!;
   const texFiles = index.texFiles.length ? index.texFiles : [p.meta.mainFile];
+  const saveMeta = (patch: Partial<typeof p.meta>) => s.updateMeta(patch).catch((e) => s.toast(errMsg(e), "error"));
   return (
     <div className="form-grid">
       <label>Project name</label>
-      <TextSetting value={p.meta.name} onCommit={(v) => { if (v.trim()) s.updateMeta({ name: v.trim() }); }} />
+      <TextSetting value={p.meta.name} onCommit={(v) => { if (v.trim() && v.trim() !== p.meta.name) saveMeta({ name: v.trim() }); }} />
       <label>Main document</label>
-      <select className="select" value={p.meta.mainFile} onChange={(e) => s.updateMeta({ mainFile: e.target.value })}>{texFiles.map((f) => <option key={f}>{f}</option>)}</select>
+      <select className="select" value={p.meta.mainFile} onChange={(e) => saveMeta({ mainFile: e.target.value })}>{texFiles.map((f) => <option key={f}>{f}</option>)}</select>
       <label>Compiler</label>
-      <select className="select" value={p.meta.engine} onChange={(e) => s.updateMeta({ engine: e.target.value })}>
+      <select className="select" value={p.meta.engine} onChange={(e) => saveMeta({ engine: e.target.value })}>
         {Object.entries(ENGINE_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
       <label>Bibliography tool</label>
-      <select className="select" value={p.meta.bibTool} onChange={(e) => s.updateMeta({ bibTool: e.target.value })}>
+      <select className="select" value={p.meta.bibTool} onChange={(e) => saveMeta({ bibTool: e.target.value })}>
         <option value="auto">Automatic (detect BibTeX / Biber)</option><option value="bibtex">BibTeX</option><option value="biber">Biber</option><option value="none">None</option>
       </select>
       <label>Spell-check language</label>
       <select
         className="select"
         value={p.meta.spellLanguageChosen ? p.meta.spellLanguage : ""}
-        onChange={(e) => s.updateMeta(e.target.value ? { spellLanguage: e.target.value, spellLanguageChosen: true } : { spellLanguage: "", spellLanguageChosen: false })}
+        onChange={(e) => saveMeta(e.target.value ? { spellLanguage: e.target.value, spellLanguageChosen: true } : { spellLanguage: "", spellLanguageChosen: false })}
       >
         <option value="">Same as app setting ({dialectLabel(s.settings.lint.dialect)})</option>
         {SPELL_DIALECTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
       <label>Shell escape</label>
-      <label className="check"><input type="checkbox" checked={p.meta.shellEscape} onChange={(e) => s.updateMeta({ shellEscape: e.target.checked })} /> Allow -shell-escape (needed for minted, svg; Overleaf enables it)</label>
+      <label className="check"><input type="checkbox" checked={p.meta.shellEscape} onChange={(e) => saveMeta({ shellEscape: e.target.checked })} /> Allow -shell-escape (needed for minted, svg; Overleaf enables it)</label>
       <label>Project dictionary</label>
-      <LinesTextarea rows={4} values={p.meta.dictionary} onCommit={(dictionary) => s.updateMeta({ dictionary })} />
+      <LinesTextarea rows={4} values={p.meta.dictionary} onCommit={(dictionary) => saveMeta({ dictionary })} />
       <label>Tags</label>
-      <TextSetting value={p.meta.tags.join(", ")} onCommit={(v) => s.updateMeta({ tags: v.split(",").map((x) => x.trim()).filter(Boolean) })} />
+      <TextSetting value={p.meta.tags.join(", ")} onCommit={(v) => saveMeta({ tags: v.split(",").map((x) => x.trim()).filter(Boolean) })} />
     </div>
   );
 }
@@ -552,7 +553,18 @@ function WordCountDialog({ onClose }: { onClose: () => void }) {
   const { project, toast } = useStore();
   const [wc, setWc] = useState<WordCount | null>(null);
   useEffect(() => {
-    if (project) api.wordCount(project.path, project.meta.mainFile).then(setWc).catch((e) => { toast(errMsg(e), "error"); onClose(); });
+    if (!project) return;
+    let alive = true;
+    useStore.getState().saveAll()
+      .catch(() => {})
+      .then(() => api.wordCount(project.path, project.meta.mainFile))
+      .then((res) => { if (alive) setWc(res); })
+      .catch((e) => {
+        if (!alive) return;
+        toast(errMsg(e), "error");
+        onClose();
+      });
+    return () => { alive = false; };
   }, []);
   return (
     <Dialog title="Word count" onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
@@ -654,7 +666,16 @@ function TemplatesDialog({ onClose }: { onClose: () => void }) {
 function CompatDialog({ onClose }: { onClose: () => void }) {
   const { project, toast } = useStore();
   const [r, setR] = useState<CompatReport | null>(null);
-  useEffect(() => { if (project) api.compatCheck(project.path).then(setR).catch((e) => toast(errMsg(e), "error")); }, []);
+  useEffect(() => {
+    if (!project) return;
+    let alive = true;
+    useStore.getState().saveAll()
+      .catch(() => {})
+      .then(() => api.compatCheck(project.path))
+      .then((res) => { if (alive) setR(res); })
+      .catch((e) => { if (alive) toast(errMsg(e), "error"); });
+    return () => { alive = false; };
+  }, []);
   return (
     <Dialog title="Overleaf compatibility check" onClose={onClose} size="medium" footer={
       <>
@@ -727,23 +748,29 @@ function ShareDialog({ onClose }: { onClose: () => void }) {
 function InsertTableDialog({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState(3);
   const [cols, setCols] = useState(3);
+  const [rowsText, setRowsText] = useState("3");
+  const [colsText, setColsText] = useState("3");
   const [cells, setCells] = useState<string[][]>(() => Array.from({ length: 3 }, () => Array(3).fill("")));
   const [caption, setCaption] = useState("Caption");
   const [label, setLabel] = useState("tab:");
   const [align, setAlign] = useState("c");
   const [paste, setPaste] = useState("");
   const resize = (r: number, c: number) => {
-    setRows(r); setCols(c);
-    setCells((old) => Array.from({ length: r }, (_, i) => Array.from({ length: c }, (_, j) => old[i]?.[j] ?? "")));
+    const cr = Math.max(1, Math.min(60, Math.floor(r)));
+    const cc = Math.max(1, Math.min(20, Math.floor(c)));
+    setRows(cr); setCols(cc);
+    setRowsText(String(cr)); setColsText(String(cc));
+    setCells((old) => Array.from({ length: cr }, (_, i) => Array.from({ length: cc }, (_, j) => old[i]?.[j] ?? "")));
   };
   const fromPaste = (t: string) => {
     setPaste(t);
-    const lines = t.trim().split(/\r?\n/).filter(Boolean);
+    const lines = t.trim().split(/\r?\n/).filter(Boolean).slice(0, 60);
     if (!lines.length) return;
     const sep = lines[0].includes("\t") ? "\t" : lines[0].includes(";") ? ";" : ",";
     const data = lines.map((l) => l.split(sep).map((x) => x.trim()));
-    const c = Math.max(...data.map((r) => r.length));
+    const c = Math.max(1, Math.min(20, Math.max(...data.map((r) => r.length))));
     setRows(data.length); setCols(c);
+    setRowsText(String(data.length)); setColsText(String(c));
     setCells(data.map((r) => Array.from({ length: c }, (_, j) => r[j] ?? "")));
   };
   const esc = (x: string) =>
@@ -755,8 +782,9 @@ function InsertTableDialog({ onClose }: { onClose: () => void }) {
   const insert = () => {
     const v = getActiveView();
     if (!v) return onClose();
+    const safeCols = Math.max(1, Math.min(20, cols));
     const body = cells.map((r, i) => "\t\t" + r.map(esc).join(" & ") + " \\\\" + (i === 0 ? "\n\t\t\\midrule" : "")).join("\n");
-    const tex = `\\begin{table}[htbp]\n\t\\centering\n\t\\caption{${caption}}\n\t\\label{${label}}\n\t\\begin{tabular}{${align.repeat(cols)}}\n\t\t\\toprule\n${body}\n\t\t\\bottomrule\n\t\\end{tabular}\n\\end{table}\n`;
+    const tex = `\\begin{table}[htbp]\n\t\\centering\n\t\\caption{${caption}}\n\t\\label{${label}}\n\t\\begin{tabular}{${align.repeat(safeCols)}}\n\t\t\\toprule\n${body}\n\t\t\\bottomrule\n\t\\end{tabular}\n\\end{table}\n`;
     const r = v.state.selection.main;
     v.dispatch({ changes: { from: r.from, to: r.to, insert: tex.replace(/\t/g, "  ") } });
     v.focus();
@@ -767,8 +795,38 @@ function InsertTableDialog({ onClose }: { onClose: () => void }) {
     <Dialog title="Insert table" onClose={onClose} size="medium" footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={insert}>Insert</button></>}>
       <div className="col">
         <div className="row">
-          <label>Rows</label><input className="input" type="number" min={1} max={60} style={{ width: 70 }} value={rows} onChange={(e) => resize(Number(e.target.value), cols)} />
-          <label>Columns</label><input className="input" type="number" min={1} max={20} style={{ width: 70 }} value={cols} onChange={(e) => resize(rows, Number(e.target.value))} />
+          <label>Rows</label>
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={60}
+            style={{ width: 70 }}
+            value={rowsText}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setRowsText(raw);
+              const n = Number(raw);
+              if (raw.trim() !== "" && Number.isFinite(n) && n >= 1) resize(n, cols);
+            }}
+            onBlur={() => setRowsText(String(rows))}
+          />
+          <label>Columns</label>
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={20}
+            style={{ width: 70 }}
+            value={colsText}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setColsText(raw);
+              const n = Number(raw);
+              if (raw.trim() !== "" && Number.isFinite(n) && n >= 1) resize(rows, n);
+            }}
+            onBlur={() => setColsText(String(cols))}
+          />
           <label>Alignment</label>
           <select className="select" value={align} onChange={(e) => setAlign(e.target.value)}><option value="l">Left</option><option value="c">Center</option><option value="r">Right</option></select>
         </div>
@@ -804,6 +862,7 @@ function InsertFigureDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("vt-index-updated", fn);
   }, []);
   const options = file && !index.images.includes(file) ? [file, ...index.images] : index.images;
+  const effectiveFile = file || options[0] || "";
   const upload = async () => {
     const f = await openDialog({ filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "pdf", "eps", "svg"] }] });
     if (!f || !s.project) return;
@@ -819,20 +878,20 @@ function InsertFigureDialog({ onClose }: { onClose: () => void }) {
   };
   const insert = () => {
     const v = getActiveView();
-    if (v) {
+    if (v && effectiveFile) {
       insertText(
         v,
-        `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${width}\\linewidth]{${file}}\n  \\caption{${caption}}\n  \\label{${label}}\n\\end{figure}\n`,
+        `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${width}\\linewidth]{${effectiveFile}}\n  \\caption{${caption}}\n  \\label{${label}}\n\\end{figure}\n`,
       );
     }
     onClose();
   };
   return (
-    <Dialog title="Insert figure" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!file} onClick={insert}>Insert</button></>}>
+    <Dialog title="Insert figure" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!effectiveFile} onClick={insert}>Insert</button></>}>
       <div className="form-grid" style={{ gridTemplateColumns: "110px 1fr" }}>
         <label>Image</label>
         <div className="row">
-          <select className="select grow" value={file} onChange={(e) => setFile(e.target.value)}>
+          <select className="select grow" value={effectiveFile} onChange={(e) => setFile(e.target.value)}>
             {!options.length && <option value="">(no images in the project)</option>}
             {options.map((i) => <option key={i}>{i}</option>)}
           </select>
@@ -852,10 +911,32 @@ function MissingPackageDialog({ file, onClose }: { file: string; onClose: () => 
   const [pkgs, setPkgs] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  useEffect(() => { api.pkgProvides(file).then(setPkgs).catch((e) => { setErr(errMsg(e)); setPkgs([]); }); }, [file]);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setPkgs(null);
+    setErr("");
+    api.pkgProvides(file)
+      .then((res) => { if (!cancelled) setPkgs(res); })
+      .catch((e) => { if (!cancelled) { setErr(errMsg(e)); setPkgs([]); } });
+    return () => { cancelled = true; };
+  }, [file]);
   const install = async (name: string) => {
     setBusy(true);
-    try { await api.pkgInstall([name]); s.toast(`Installed ${name}. Recompiling…`, "success"); onClose(); s.runCompile(); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+    try {
+      await api.pkgInstall([name]);
+      s.toast(`Installed ${name}. Recompiling…`, "success");
+      if (aliveRef.current) onClose();
+      s.runCompile();
+    } catch (e) {
+      if (aliveRef.current) setErr(errMsg(e));
+    } finally {
+      if (aliveRef.current) setBusy(false);
+    }
   };
   return (
     <Dialog title={<><Package size={16} /> Missing file: {file}</>} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>

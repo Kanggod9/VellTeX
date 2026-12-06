@@ -1,0 +1,224 @@
+// Strict static linter & cross-layer contract checker for VellTeX.
+// Runs alongside `tsc --noEmit` via `npm run lint` and in CI.
+// Checks:
+//  1. Valid JSON across config, protocol, examples, and templates.
+//  2. Version parity across package.json, tauri.conf.json, and all workspace Cargo.toml files.
+//  3. Strict validation of agent/protocol/tools.json (names, groups, plain JSON Schema, annotations)
+//     and 1-to-1 parity with agent/webview/handlers.ts.
+//  4. Every invoke("...") call in src/ and agent/webview/ matches a registered Tauri command in main.rs.
+//  5. Static security & cross-platform anti-pattern rules across TS/TSX and Rust sources.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const errors = [];
+
+function fail(category, message) {
+  errors.push(`[${category}] ${message}`);
+}
+
+function readUtf8(relPath) {
+  return readFileSync(join(root, relPath), "utf8");
+}
+
+function walkFiles(relDir, exts) {
+  const out = [];
+  const start = join(root, relDir);
+  function visit(dir) {
+    for (const entry of readdirSync(dir)) {
+      if (entry === "node_modules" || entry === "target" || entry === "dist" || entry === ".git") continue;
+      const full = join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) visit(full);
+      else if (exts.some((ext) => entry.endsWith(ext))) out.push(relative(root, full).replace(/\\/g, "/"));
+    }
+  }
+  visit(start);
+  return out.sort();
+}
+
+// 1. Valid JSON across project metadata, protocol, examples, and templates.
+const jsonFiles = [
+  "package.json",
+  "tsconfig.json",
+  "src-tauri/tauri.conf.json",
+  "agent/protocol/tools.json",
+  ...walkFiles("agent/examples", [".json"]),
+  ...walkFiles("templates", [".json"]),
+];
+const parsedJson = new Map();
+for (const file of jsonFiles) {
+  try {
+    parsedJson.set(file, JSON.parse(readUtf8(file)));
+  } catch (err) {
+    fail("json", `${file}: invalid JSON (${err.message})`);
+  }
+}
+
+// 2. Version parity across JS, Tauri, and every Rust workspace crate.
+const pkgVersion = parsedJson.get("package.json")?.version;
+const tauriVersion = parsedJson.get("src-tauri/tauri.conf.json")?.version;
+if (!pkgVersion) fail("version", "package.json is missing version");
+if (tauriVersion !== pkgVersion) {
+  fail("version", `src-tauri/tauri.conf.json version (${tauriVersion}) != package.json (${pkgVersion})`);
+}
+const cargoTomls = [
+  "src-tauri/Cargo.toml",
+  "src-tauri/crates/texlog/Cargo.toml",
+  "src-tauri/crates/lint/Cargo.toml",
+  "src-tauri/crates/docx/Cargo.toml",
+  "agent/bridge/Cargo.toml",
+];
+for (const toml of cargoTomls) {
+  const text = readUtf8(toml);
+  const pkgSection = text.split(/^\[package\]/m)[1]?.split(/^\[/m)[0] ?? "";
+  const match = /^\s*version\s*=\s*"([^"]+)"/m.exec(pkgSection);
+  if (!match) fail("version", `${toml}: missing [package] version`);
+  else if (match[1] !== pkgVersion) fail("version", `${toml} version (${match[1]}) != package.json (${pkgVersion})`);
+}
+
+// 3. Agent protocol schema validation and 1-to-1 parity with webview handlers.
+const protocol = parsedJson.get("agent/protocol/tools.json");
+if (protocol) {
+  const groups = new Set(Object.keys(protocol.groups ?? {}));
+  const seenTools = new Set();
+  const forbiddenSchemaKeys = new Set(["$ref", "oneOf", "anyOf", "allOf"]);
+
+  function checkSchema(toolName, node, path) {
+    if (!node || typeof node !== "object") return;
+    for (const key of Object.keys(node)) {
+      if (forbiddenSchemaKeys.has(key)) {
+        fail("schema", `${toolName} (${path}): forbidden JSON Schema keyword "${key}"`);
+      }
+    }
+    if (node.type === "object" && node.properties && typeof node.properties === "object") {
+      if (Array.isArray(node.required)) {
+        for (const req of node.required) {
+          if (!(req in node.properties)) {
+            fail("schema", `${toolName} (${path}): required property "${req}" not declared in properties`);
+          }
+        }
+      }
+      for (const [prop, sub] of Object.entries(node.properties)) {
+        checkSchema(toolName, sub, `${path}.${prop}`);
+      }
+    }
+    if (node.type === "array" && node.items) {
+      checkSchema(toolName, node.items, `${path}[]`);
+    }
+  }
+
+  for (const tool of protocol.tools ?? []) {
+    if (!/^[a-z0-9_]{1,64}$/.test(tool.name ?? "")) {
+      fail("protocol", `invalid tool name: ${JSON.stringify(tool.name)}`);
+    }
+    if (seenTools.has(tool.name)) fail("protocol", `duplicate tool name: ${tool.name}`);
+    seenTools.add(tool.name);
+    if (!groups.has(tool.group)) fail("protocol", `${tool.name}: unknown group "${tool.group}"`);
+    if (!tool.title || !tool.description) fail("protocol", `${tool.name}: missing title or description`);
+    if (tool.inputSchema?.type !== "object") fail("protocol", `${tool.name}: inputSchema.type must be "object"`);
+    checkSchema(tool.name, tool.inputSchema, "inputSchema");
+    if (!tool.annotations || typeof tool.annotations !== "object") {
+      fail("protocol", `${tool.name}: missing annotations object`);
+    }
+  }
+
+  // Extract handler keys from `export const handlers: Record<string, Handler> = { ... };`.
+  const handlersSrc = readUtf8("agent/webview/handlers.ts");
+  const handlersBlock = /export const handlers:\s*Record<string,\s*Handler>\s*=\s*\{([\s\S]*)\n\};\s*$/m.exec(handlersSrc);
+  if (!handlersBlock) {
+    fail("protocol", "could not locate `export const handlers` block in agent/webview/handlers.ts");
+  } else {
+    const handlerNames = new Set();
+    for (const match of handlersBlock[1].matchAll(/^  (?:async\s+)?([a-z0-9_]+)\s*\(/gm)) {
+      handlerNames.add(match[1]);
+    }
+    for (const name of seenTools) {
+      if (!handlerNames.has(name)) fail("protocol", `tool "${name}" in tools.json has no handler in agent/webview/handlers.ts`);
+    }
+    for (const name of handlerNames) {
+      if (!seenTools.has(name)) fail("protocol", `handler "${name}" in agent/webview/handlers.ts is not declared in tools.json`);
+    }
+  }
+}
+
+// 4. Every Tauri invoke("...") call in src/ and agent/webview/ must match generate_handler![] in main.rs.
+const mainRs = readUtf8("src-tauri/src/main.rs");
+const registryMatch = /generate_handler!\[([\s\S]*?)\]/.exec(mainRs);
+if (!registryMatch) {
+  fail("ipc", "could not locate tauri::generate_handler![] in src-tauri/src/main.rs");
+} else {
+  const registered = new Set(
+    registryMatch[1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("//"))
+      .map((s) => s.split("::").at(-1)),
+  );
+  const tsFiles = [...walkFiles("src", [".ts", ".tsx"]), ...walkFiles("agent/webview", [".ts", ".tsx"])];
+  for (const file of tsFiles) {
+    const text = readUtf8(file);
+    for (const match of text.matchAll(/\binvoke(?:<[^>]*>)?\(\s*"([a-z0-9_]+)"/g)) {
+      const cmd = match[1];
+      if (!registered.has(cmd)) {
+        fail("ipc", `${file}: invoke("${cmd}") is not registered in src-tauri/src/main.rs`);
+      }
+    }
+  }
+}
+
+// 5. Static security & cross-platform anti-pattern rules.
+const tsFiles = [...walkFiles("src", [".ts", ".tsx"]), ...walkFiles("agent/webview", [".ts", ".tsx"])];
+const tsRules = [
+  { id: "no-dangerous-html", re: /\bdangerouslySetInnerHTML\b/, msg: "avoid dangerouslySetInnerHTML" },
+  { id: "no-eval", re: /\b(?:eval|Function)\s*\(/, msg: "avoid eval / new Function" },
+  { id: "no-naive-tex-comment-re", re: /\(\^\|\[[^\]]*\\\\[^\]]*\]\)%/, msg: "naive % comment regex mishandles \\\\% (use odd/even backslash scan)" },
+  { id: "no-inner-html-assign", re: /\.innerHTML\s*=(?!=)/, msg: "avoid direct .innerHTML assignment (use textContent or DOM APIs)" },
+];
+for (const file of tsFiles) {
+  const lines = readUtf8(file).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes("lint-ignore:")) continue;
+    for (const rule of tsRules) {
+      if (rule.re.test(line)) {
+        // Allow KaTeX's own trusted HTML render in mathPreview.ts / visual.ts only via renderToString (already checked below).
+        if (rule.id === "no-inner-html-assign" && (line.includes("katex.renderToString") || line.includes('= ""'))) continue;
+        fail(rule.id, `${file}:${i + 1}: ${rule.msg}`);
+      }
+    }
+  }
+}
+
+const rustFiles = [...walkFiles("src-tauri/src", [".rs"]), ...walkFiles("src-tauri/crates", [".rs"]), ...walkFiles("agent/bridge/src", [".rs"])];
+const rustRules = [
+  {
+    id: "no-raw-verbatim-strip",
+    re: /trim_start_matches\(\s*r#?"\\\\\?\\"#?\s*\)/,
+    msg: "use strip_win_verbatim() so \\\\?\\UNC\\server\\share paths are preserved",
+  },
+  {
+    id: "no-hardcoded-resource-path-sep",
+    re: /--resource-path=.*join\(\s*";"\s*\)/,
+    msg: "use std::env::join_paths() for --resource-path (';' breaks macOS/Linux)",
+  },
+];
+for (const file of rustFiles) {
+  const lines = readUtf8(file).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("//")) continue;
+    for (const rule of rustRules) {
+      if (rule.re.test(line)) fail(rule.id, `${file}:${i + 1}: ${rule.msg}`);
+    }
+  }
+}
+
+if (errors.length > 0) {
+  console.error(`Strict lint failed with ${errors.length} issue(s):\n` + errors.map((e) => `  - ${e}`).join("\n"));
+  process.exit(1);
+}
+console.log(
+  `Strict lint passed (${jsonFiles.length} JSON files, ${cargoTomls.length + 2} version manifests, ${protocol?.tools?.length ?? 0} agent tools, ${tsFiles.length} TS/TSX files, ${rustFiles.length} Rust files).`,
+);

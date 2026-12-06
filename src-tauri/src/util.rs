@@ -62,9 +62,27 @@ pub fn path_key(p: &Path) -> String {
 /// Linux file systems always are. Paths on macOS/Linux come from the OS (dialogs, `current_exe`,
 /// directory listings) with their on-disk spelling, so comparing them exactly never treats two
 /// different folders as one, which matters for the containment checks below.
+/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`, or forward-slash variants)
+/// without corrupting UNC paths (`\\?\UNC\server\share` -> `\\server\share`).
+pub fn strip_win_verbatim(s: &str) -> String {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 8 && bytes[..4] == *br"\\?\" && bytes[4..8].eq_ignore_ascii_case(b"UNC\\") {
+        return format!(r"\\{}", &s[8..]);
+    }
+    if bytes.len() >= 8 && bytes[..4] == *b"//?/" && bytes[4..8].eq_ignore_ascii_case(b"UNC/") {
+        return format!("//{}", &s[8..]);
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    if let Some(rest) = s.strip_prefix("//?/") {
+        return rest.to_string();
+    }
+    s.to_string()
+}
+
 pub fn normalize_for_compare(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.strip_prefix("//?/UNC/").map(|r| format!("//{r}")).unwrap_or_else(|| s.strip_prefix("//?/").unwrap_or(&s).to_string());
+    let s = strip_win_verbatim(&p.to_string_lossy().replace('\\', "/"));
     let s = s.trim_end_matches('/').to_string();
     if cfg!(windows) {
         s.to_lowercase()
@@ -200,7 +218,10 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
         ".{}.{pid}.{seq}.vt-tmp",
         path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
     ));
-    std::fs::write(&tmp, data)?;
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     match std::fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(_) => {
@@ -294,8 +315,10 @@ pub fn run_capture_timeout(
         if start.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = t_out.join();
-            let _ = t_err.join();
+            // Do not unconditionally join reader threads on timeout: a grandchild process
+            // may still hold stdout/stderr open and would block this worker indefinitely.
+            drop(t_out);
+            drop(t_err);
             anyhow::bail!("{} timed out after {}s", program.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Command".into()), timeout.as_secs());
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -423,6 +446,10 @@ pub fn which(name: &str) -> Option<PathBuf> {
             .map(|s| s.to_lowercase())
             .collect();
         for dir in std::env::split_paths(&path) {
+            let direct = dir.join(name);
+            if direct.is_file() {
+                return Some(direct);
+            }
             for ext in &exts {
                 let cand = dir.join(format!("{name}{ext}"));
                 if cand.is_file() {
@@ -521,9 +548,9 @@ mod tests {
         for d in [&a, &b, &extra] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let got = path_entries(&[a.clone()], &[b.clone(), extra.clone()], &[extra.clone(), missing.clone()]);
+        let got = path_entries(std::slice::from_ref(&a), &[b.clone(), extra.clone()], &[extra.clone(), missing.clone()]);
         assert_eq!(got, vec![a.clone(), b.clone(), extra.clone()]);
-        let got = path_entries(&[a.clone()], &[b.clone()], &[extra.clone(), missing]);
+        let got = path_entries(std::slice::from_ref(&a), std::slice::from_ref(&b), &[extra.clone(), missing]);
         assert_eq!(got, vec![a.clone(), b.clone(), extra.clone()]);
         // Joined with the platform separator and split back losslessly.
         let joined = std::env::join_paths(&got).unwrap();
@@ -639,5 +666,13 @@ mod tests {
         }
         assert!(target.is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_win_verbatim_preserves_unc_and_strips_drive_prefix() {
+        assert_eq!(strip_win_verbatim(r"\\?\UNC\server\share\paper.tex"), r"\\server\share\paper.tex");
+        assert_eq!(strip_win_verbatim(r"\\?\unc\server\share\paper.tex"), r"\\server\share\paper.tex");
+        assert_eq!(strip_win_verbatim(r"\\?\C:\Users\demo\paper.tex"), r"C:\Users\demo\paper.tex");
+        assert_eq!(strip_win_verbatim(r"C:\Users\demo\paper.tex"), r"C:\Users\demo\paper.tex");
     }
 }

@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { GitBranch, GitCommit, ArrowDown, ArrowUp, RefreshCw, UploadCloud as Github, Cloud, AlertTriangle, Check } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg, type Commit, type GitStatus } from "../api";
-import { flushAll } from "../docs";
+import { docs, reloadDocFromDisk } from "../docs";
 import { OS } from "../platform";
 
 export default function GitPanel() {
@@ -27,12 +27,28 @@ export default function GitPanel() {
     if (!project) return;
     setBusy(action);
     try {
-      await flushAll(project.path);
+      await useStore.getState().saveAll();
       const out = await api.gitAction(project.path, action, arg);
+      if (action === "commit") setMsg("");
       if (ok) toast(ok, "success");
       else if (out.trim()) toast(out.trim().split("\n").slice(-2).join(" "), "info");
       await reload();
-      if (action === "pull" || action.startsWith("resolve")) await refreshTree();
+      if (action === "pull" || action.startsWith("resolve")) {
+        await refreshTree();
+        // Reload open docs explicitly: `saveAll()` just ran within the watcher's 1500ms suppression window.
+        let reloaded = false;
+        for (const f of [...docs.keys()]) {
+          try {
+            if (await reloadDocFromDisk(project.path, f)) reloaded = true;
+          } catch {
+            // File may have been deleted by pull.
+          }
+        }
+        if (reloaded) {
+          useStore.getState().markDirty();
+          useStore.getState().scheduleAutoCompile();
+        }
+      }
     } catch (e) {
       toast(errMsg(e), "error");
       await reload();
@@ -94,7 +110,7 @@ export default function GitPanel() {
             </div>
             <textarea className="input" rows={2} placeholder="Commit message (what changed?)" value={msg} onChange={(e) => setMsg(e.target.value)} />
             <div className="row">
-              <button className="btn primary small grow" disabled={!!busy || st.files.length === 0} onClick={() => { act("commit", msg, "Committed."); setMsg(""); }}>{busy === "commit" ? <span className="spinner" /> : <GitCommit size={14} />} Commit all</button>
+              <button className="btn primary small grow" disabled={!!busy || st.files.length === 0} onClick={() => act("commit", msg, "Committed.")}>{busy === "commit" ? <span className="spinner" /> : <GitCommit size={14} />} Commit all</button>
             </div>
             <div className="row">
               <button className="btn small grow" disabled={!!busy || !st.remotes.length} onClick={() => act("pull")}>{busy === "pull" ? <span className="spinner" /> : <ArrowDown size={14} />} Pull</button>

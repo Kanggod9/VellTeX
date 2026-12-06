@@ -34,6 +34,7 @@ pub struct Reply {
 struct Running {
     port: u16,
     stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Sends a request (`{ id, tool, args }`) to the webview.
@@ -76,7 +77,7 @@ pub fn start() -> anyhow::Result<u16> {
         port,
         token: token.clone(),
         version: crate::app_version().into(),
-        exe: std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        exe: std::env::current_exe().map(|p| crate::configs::strip_win_verbatim(&p.to_string_lossy())).unwrap_or_default(),
         started: discovery::now_ms(),
         protocol: PROTOCOL,
     };
@@ -84,16 +85,31 @@ pub fn start() -> anyhow::Result<u16> {
     let tok = token;
     let handler: http::Handler = Arc::new(move |req| handle(port, &tok, req));
     let stop2 = stop.clone();
-    std::thread::Builder::new().name("vt-agent-api".into()).spawn(move || http::serve(listener, stop2, handler))?;
-    *running = Some(Running { port, stop });
+    let handle = match std::thread::Builder::new().name("vt-agent-api".into()).spawn(move || http::serve(listener, stop2, handler)) {
+        Ok(h) => h,
+        Err(e) => {
+            discovery::remove(std::process::id());
+            return Err(e.into());
+        }
+    };
+    *running = Some(Running { port, stop, handle: Some(handle) });
     Ok(port)
 }
 
 pub fn stop() {
-    if let Some(r) = RUNNING.lock().take() {
+    let stopped = RUNNING.lock().take();
+    // Unblock any in-flight tool calls immediately instead of letting them wait for their full timeout.
+    let pending: HashMap<u64, mpsc::SyncSender<Reply>> = std::mem::take(&mut *PENDING.lock());
+    for (_, tx) in pending {
+        let _ = tx.send(Reply { ok: false, result: None, error: Some("VellTeX agent API was stopped".into()) });
+    }
+    if let Some(mut r) = stopped {
         r.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so it sees the flag.
         let _ = std::net::TcpStream::connect(("127.0.0.1", r.port));
+        if let Some(h) = r.handle.take() {
+            let _ = h.join();
+        }
         discovery::remove(std::process::id());
     }
 }
@@ -122,10 +138,14 @@ fn handle(port: u16, token: &str, req: Request) -> Response {
                 Err(e) => return Response::error(400, &format!("invalid JSON: {e}")),
             };
             let name = v["tool"].as_str().unwrap_or("").to_string();
-            call(&name, v.get("arguments").cloned().unwrap_or_else(|| json!({})))
+            let args = match v.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(a) => a.clone(),
+            };
+            call(&name, args)
         }
         ("POST", p) if p.starts_with("/v1/tools/") => {
-            let name = p.trim_start_matches("/v1/tools/").to_string();
+            let name = p.strip_prefix("/v1/tools/").unwrap_or("").to_string();
             let args: Value = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
                 json!({})
             } else {
@@ -136,7 +156,9 @@ fn handle(port: u16, token: &str, req: Request) -> Response {
             };
             call(&name, args)
         }
-        (_, "/v1/hello" | "/v1/tools" | "/v1/call") => Response::error(405, "method not allowed"),
+        (_, p) if matches!(p, "/v1/hello" | "/v1/tools" | "/v1/call") || p.starts_with("/v1/tools/") => {
+            Response::error(405, "method not allowed")
+        }
         _ => Response::error(404, "unknown endpoint; see GET /v1/tools and POST /v1/tools/<name>"),
     }
 }
@@ -265,5 +287,22 @@ mod tests {
         assert!(discovery::list().iter().all(|i| i.pid != std::process::id()), "discovery file removed when turned off");
         assert!(c.hello(Duration::from_secs(2)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn route_method_and_prefix_validation() {
+        let mk = |method: &str, path: &str, body: &[u8]| Request {
+            method: method.into(),
+            path: path.into(),
+            headers: vec![("Host".into(), "127.0.0.1:5000".into()), ("Authorization".into(), "Bearer tok".into())],
+            body: body.to_vec(),
+        };
+        // Non-POST to /v1/tools/<name> must return 405, not 404.
+        assert_eq!(handle(5000, "tok", mk("GET", "/v1/tools/get_state", b"")).status, 405);
+        // Repeated prefix must not match via trim_start_matches.
+        assert_eq!(handle(5000, "tok", mk("POST", "/v1/tools//v1/tools/get_state", b"{}")).status, 404);
+        // POST /v1/call with null arguments treats them as {} instead of 400 (returns 404 for unknown tool, not 400).
+        let r = handle(5000, "tok", mk("POST", "/v1/call", br#"{"tool":"no_such_tool","arguments":null}"#));
+        assert_eq!(r.status, 404);
     }
 }

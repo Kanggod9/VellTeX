@@ -48,9 +48,13 @@ function userCommandOptions(): Completion[] {
 function latexSource(ctx: CompletionContext): CompletionResult | null {
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
-  // inside a comment?
-  const pct = before.search(/(^|[^\\])%/);
-  if (pct >= 0) return null;
+  // inside a comment? (handles `\\%` correctly)
+  let bs = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] === "\\") bs++;
+    else if (before[i] === "%" && bs % 2 === 0) return null;
+    else bs = 0;
+  }
 
   // \begin{  /  \end{
   let m = /\\begin\{([^}]*)$/.exec(before);

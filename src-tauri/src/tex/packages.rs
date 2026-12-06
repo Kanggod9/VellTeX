@@ -41,7 +41,26 @@ fn direct_tlmgr_perl(distro: &TexDistro) -> Option<(PathBuf, PathBuf)> {
     }
 }
 
+fn has_unsafe_batch_char(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b'&' | b'|' | b'<' | b'>' | b'^' | b'%' | b'!' | b'"' | b'\r' | b'\n'))
+}
+
+fn is_arch_subpackage(name: &str) -> bool {
+    let Some((_, suffix)) = name.rsplit_once('.') else { return false };
+    matches!(
+        suffix,
+        "windows" | "win32" | "universal-darwin" | "x86_64-darwin" | "x86_64-darwinlegacy"
+            | "x86_64-linux" | "aarch64-linux" | "i386-linux" | "armhf-linux"
+            | "x86_64-linuxmusl" | "amd64-freebsd" | "amd64-netbsd" | "x86_64-cygwin"
+    )
+}
+
 fn run(distro: &TexDistro, exe: &Path, args: &[&str], cwd: Option<&Path>) -> anyhow::Result<String> {
+    use std::io::Read;
+    const MAX_PKG_OUTPUT: u64 = 16 * 1024 * 1024;
+    const PKG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
     let is_tlmgr = exe
         .file_stem()
         .map(|s| s.eq_ignore_ascii_case("tlmgr"))
@@ -53,32 +72,21 @@ fn run(distro: &TexDistro, exe: &Path, args: &[&str], cwd: Option<&Path>) -> any
     let mut cmd = if is_tlmgr && is_batch {
         if let Some((perl, script)) = direct_tlmgr_perl(distro) {
             let mut c = std::process::Command::new(perl);
-            c.arg(script);
+            c.arg(script).args(args);
             c
         } else {
-            // Fallback for external TeX Live without bundled tlperl: reject any cmd metacharacters.
-            for a in args {
-                if a.bytes().any(|b| matches!(b, b'&' | b'|' | b'<' | b'>' | b'^' | b'%' | b'!' | b'"' | b'\r' | b'\n')) {
-                    anyhow::bail!("unsafe character in batch command argument");
-                }
-            }
-            let mut c = std::process::Command::new("cmd");
-            c.arg("/C").arg(exe);
-            c
+            build_batch_cmd(exe, args)?
         }
     } else if is_batch {
-        for a in args {
-            if a.bytes().any(|b| matches!(b, b'&' | b'|' | b'<' | b'>' | b'^' | b'%' | b'!' | b'"' | b'\r' | b'\n')) {
-                anyhow::bail!("unsafe character in batch command argument");
-            }
-        }
-        let mut c = std::process::Command::new("cmd");
-        c.arg("/C").arg(exe);
-        c
+        build_batch_cmd(exe, args)?
     } else {
-        std::process::Command::new(exe)
+        let mut c = std::process::Command::new(exe);
+        c.args(args);
+        c
     };
-    cmd.args(args).stdin(std::process::Stdio::null());
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     for k in TEX_ENV_REMOVALS {
         cmd.env_remove(k);
     }
@@ -89,12 +97,83 @@ fn run(distro: &TexDistro, exe: &Path, args: &[&str], cwd: Option<&Path>) -> any
         cmd.current_dir(c);
     }
     crate::util::hide_window_std(&mut cmd);
-    let out = cmd.output()?;
-    let s = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() {
+    let mut child = cmd.spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let t_out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout_pipe {
+            let _ = s.take(MAX_PKG_OUTPUT).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr_pipe {
+            let _ = s.take(MAX_PKG_OUTPUT).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() >= PKG_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(t_out);
+            drop(t_err);
+            anyhow::bail!("{} timed out after {}s", exe.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), PKG_TIMEOUT.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    let s = format!(
+        "{}{}",
+        String::from_utf8_lossy(&t_out.join().unwrap_or_default()),
+        String::from_utf8_lossy(&t_err.join().unwrap_or_default())
+    );
+    if !status.success() {
         anyhow::bail!("{} failed:\n{}", exe.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), s.trim());
     }
     Ok(s)
+}
+
+fn build_batch_cmd(exe: &Path, args: &[&str]) -> anyhow::Result<std::process::Command> {
+    let exe_s = exe.to_string_lossy();
+    if has_unsafe_batch_char(&exe_s) {
+        anyhow::bail!("unsafe character in batch executable path");
+    }
+    for a in args {
+        if has_unsafe_batch_char(a) {
+            anyhow::bail!("unsafe character in batch command argument");
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `cmd /D /S /C "..."` preserves inner quoting when both `exe` and args contain spaces.
+        let mut line = format!("\"{exe_s}\"");
+        for a in args {
+            line.push(' ');
+            if a.contains(' ') || a.contains('\t') {
+                line.push('"');
+                line.push_str(a);
+                line.push('"');
+            } else {
+                line.push_str(a);
+            }
+        }
+        let mut c = std::process::Command::new("cmd");
+        c.raw_arg(format!("/D /S /C \"{line}\""));
+        Ok(c)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = std::process::Command::new(exe);
+        c.args(args);
+        Ok(c)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,16 +304,34 @@ pub fn list_installed(distro: &TexDistro) -> anyhow::Result<Vec<PackageInfo>> {
     }
     let tlmgr = tlmgr(distro, &[])?;
     let out = run(distro, &tlmgr, &["info", "--only-installed", "--data", "name,shortdesc"], None)?;
-    Ok(out
+    let mut seen = std::collections::HashSet::new();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut list: Vec<PackageInfo> = out
         .lines()
         .filter_map(|l| {
             let (n, d) = l.split_once(',')?;
-            if n.contains('.') && n.contains("windows") {
+            if is_arch_subpackage(n) || !seen.insert(n.to_string()) {
                 return None; // binary sub-packages
             }
             Some(PackageInfo { name: n.to_string(), description: d.trim_matches('"').to_string(), installed: true })
         })
-        .collect())
+        .collect();
+    // On Unix, merge packages installed via `--usermode` into TEXMFHOME if a user tlpdb exists.
+    #[cfg(unix)]
+    if let Some(home) = super::distro::kpse_var(distro, "TEXMFHOME") {
+        if home.join("tlpkg").join("texlive.tlpdb").is_file() {
+            if let Ok(uout) = run(distro, &tlmgr, &["--usermode", "info", "--only-installed", "--data", "name,shortdesc"], None) {
+                for l in uout.lines() {
+                    if let Some((n, d)) = l.split_once(',') {
+                        if !is_arch_subpackage(n) && seen.insert(n.to_string()) {
+                            list.push(PackageInfo { name: n.to_string(), description: d.trim_matches('"').to_string(), installed: true });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(list)
 }
 
 /// Search the TeX Live / MiKTeX repository (package names + descriptions).
@@ -513,7 +610,8 @@ pub fn import_local(distro: Option<&TexDistro>, sources: &[PathBuf], scope: &str
         for f in &files {
             let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             if tds_subdir(&ext, &pkg_name).is_some() {
-                let dst = root.join(f.file_name().unwrap());
+                let fname = f.file_name().ok_or_else(|| anyhow::anyhow!("bad staged filename"))?;
+                let dst = crate::util::resolve_in(root, &fname.to_string_lossy())?;
                 std::fs::copy(f, &dst)?;
                 installed.push(crate::util::rel_path(root, &dst));
             }

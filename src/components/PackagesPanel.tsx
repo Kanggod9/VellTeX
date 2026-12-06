@@ -52,7 +52,7 @@ export default function PackagesPanel() {
       <div className="col" style={{ padding: 8, borderBottom: "1px solid var(--border)" }}>
         <div className="small">{tex ? <><CheckCircle2 size={12} color="var(--accent)" /> {tex.name} · {installed ? `${installed.length} packages installed` : "…"}</> : "No TeX distribution"}</div>
         <div className="row">
-          <input className="input grow" placeholder="Filter installed / search CTAN…" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && q && searchRemote()} />
+          <input className="input grow" placeholder="Filter installed / search CTAN…" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && q && !busy && searchRemote()} />
           <button className="btn small" title="Search the TeX Live repository" disabled={!q || !!busy} onClick={searchRemote}>{busy === "search" ? <span className="spinner" /> : <Search size={14} />}</button>
         </div>
         <div className="small muted">Downloaded a package (e.g. a journal's .cls)?</div>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Text } from "@codemirror/state";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -19,6 +19,8 @@ export default function LogsPanel() {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [ai, setAi] = useState<Record<string, string>>({});
   const [aiBusy, setAiBusy] = useState<string | null>(null);
+  const aiCancel = useRef<{ cancel?: () => void }>({});
+  useEffect(() => () => { aiCancel.current.cancel?.(); }, []);
 
   // `key` identifies a problem across recompiles (so an AI answer or an expanded entry survives an
   // auto-compile while the same error is still there); `rkey` is unique within this result for React.
@@ -38,28 +40,38 @@ export default function LogsPanel() {
 
   const explain = async (e: LogEntry, key: string) => {
     if (!s.settings.ai.enabled) return s.toast("The AI assistant is disabled in Settings → AI assistant.", "error");
+    aiCancel.current.cancel?.();
+    const sig: { cancel?: () => void } = {};
+    aiCancel.current = sig;
+    const projPath = s.project?.path;
     setAiBusy(key);
     setAi((x) => ({ ...x, [key]: "" }));
     let context = "";
-    if (e.file && e.line) {
-      const text = currentText(e.file) ?? (await api.readText(s.project!.path, e.file).catch(() => ""));
+    if (e.file && e.line && projPath) {
+      const text = currentText(e.file) ?? (await api.readText(projPath, e.file).catch(() => ""));
       const lines = text.split("\n");
       const a = Math.max(0, e.line - 8), b = Math.min(lines.length, e.line + 6);
       context = lines.slice(a, b).map((l, k) => `${a + k + 1}${a + k + 1 === e.line ? ">" : " "} ${l}`).join("\n");
     }
-    const mainText = currentText(s.project!.meta.mainFile) ?? "";
+    const mainText = s.project ? (currentText(s.project.meta.mainFile) ?? "") : "";
     const preamble = mainText.split("\\begin{document}")[0].slice(0, 6000);
     const prompt = `Compiler: ${r.engine}. Error from the ${e.source} log:\n\n${e.content || e.message}\n\n` +
       (context ? `Source (${e.file}, line ${e.line} marked with >):\n\`\`\`latex\n${context}\n\`\`\`\n\n` : "") +
       (preamble ? `Preamble of the main file:\n\`\`\`latex\n${preamble}\n\`\`\`` : "");
     try {
-      const done = await askAI(SYSTEM_DEBUG, [{ role: "user", content: prompt }], (d) => setAi((x) => ({ ...x, [key]: (x[key] ?? "") + d })));
+      const done = await askAI(
+        SYSTEM_DEBUG,
+        [{ role: "user", content: prompt }],
+        (d) => { if (aiCancel.current === sig) setAi((x) => ({ ...x, [key]: (x[key] ?? "") + d })); },
+        sig,
+      );
+      if (aiCancel.current !== sig) return;
       if (done.error) setAi((x) => ({ ...x, [key]: `⚠ ${done.error}` }));
       else if (done.text) setAi((x) => ({ ...x, [key]: x[key] || done.text }));
     } catch (err) {
-      setAi((x) => ({ ...x, [key]: `⚠ ${errMsg(err)}` }));
+      if (aiCancel.current === sig) setAi((x) => ({ ...x, [key]: `⚠ ${errMsg(err)}` }));
     } finally {
-      setAiBusy(null);
+      if (aiCancel.current === sig) setAiBusy(null);
     }
   };
 

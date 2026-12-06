@@ -105,6 +105,8 @@ let compileSeq = 0;
 // The backend watches one project at a time. A second open/close must wait until the
 // previous transition has committed its documents and finished changing the watcher.
 let transition = Promise.resolve();
+let metaChain: Promise<void> = Promise.resolve();
+let gotoSeq = 1;
 function changeProject(action: () => Promise<void>) {
   const next = transition.then(action);
   transition = next.catch(() => {});
@@ -154,23 +156,32 @@ export const useStore = create<Store>((set, get) => ({
         const p = get().project;
         if (!p || e.payload.root !== p.path) return;
         await get().refreshTree();
+        if (get().project?.path !== p.path) return;
         let reloaded = false;
         for (const f of e.payload.paths) {
+          if (get().project?.path !== p.path) return;
           if (docs.has(f)) {
             if (isDirty(f)) {
               get().toast(`${f} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.`, "error");
             } else {
-              if (await reloadDocFromDisk(p.path, f)) reloaded = true;
+              try {
+                if (await reloadDocFromDisk(p.path, f)) reloaded = true;
+              } catch {
+                // File may have been deleted or become temporarily unreadable externally; continue batch.
+              }
             }
           }
         }
-        if (reloaded) {
+        if (reloaded && get().project?.path === p.path) {
+          get().markDirty();
           get().toast("Files updated from disk.", "info");
           get().scheduleAutoCompile();
         }
       });
-      await listen<{ ok: boolean; ms: number | null }>("preamble-cache", (e) => {
-        set((s) => ({ compile: { ...s.compile, preambleCache: e.payload.ok ? "ready" : "incompatible" } }));
+      await listen<{ project?: string; ok: boolean; ms: number | null }>("preamble-cache", (e) => {
+        if (!e.payload.project || e.payload.project === get().project?.path) {
+          set((s) => ({ compile: { ...s.compile, preambleCache: e.payload.ok ? "ready" : "incompatible" } }));
+        }
       });
     }
   },
@@ -193,7 +204,8 @@ export const useStore = create<Store>((set, get) => ({
   openProject: (path) => changeProject(async () => {
     try {
       const prev = get().project;
-      if (prev?.path === path) return;
+      const normP = (x: string) => x.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      if (prev && normP(prev.path) === normP(path)) return;
       window.clearTimeout(autoTimer);
       if (prev) {
         await get().saveAll();
@@ -260,11 +272,18 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  updateMeta: async (patch) => {
-    const p = get().project;
-    if (!p) return;
-    const info = await api.updateProjectMeta(p.path, { ...p.meta, ...patch });
-    if (get().project?.path === p.path) set({ project: info });
+  updateMeta: (patch) => {
+    const run = metaChain.catch(() => {}).then(async () => {
+      const p = get().project;
+      if (!p) return;
+      const info = await api.updateProjectMeta(p.path, { ...p.meta, ...patch });
+      if (get().project?.path === p.path) {
+        set({ project: info });
+        if (patch.name !== undefined) setWindowTitle(`${info.meta.name} — VellTeX`);
+      }
+    });
+    metaChain = run;
+    return run;
   },
 
   openFile: async (file, line, col) => {
@@ -274,7 +293,7 @@ export const useStore = create<Store>((set, get) => ({
       openFiles: s.openFiles.includes(file) ? s.openFiles : [...s.openFiles, file],
       activeFile: file,
       showHistory: false,
-      gotoTarget: line ? { file, line, col, tick: Date.now() } : s.gotoTarget,
+      gotoTarget: line ? { file, line, col, tick: ++gotoSeq } : null,
     }));
   },
 

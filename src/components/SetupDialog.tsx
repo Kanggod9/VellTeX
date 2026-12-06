@@ -52,7 +52,7 @@ function ensureListener() {
       return {
         [p.kind]: {
           ...prev,
-          running: finished ? prev.running : true,
+          running: !finished,
           progress: p,
           log: p.logTail.length ? p.logTail : prev.log,
           error: p.phase === "error" ? p.message : finished ? null : prev.error,
@@ -91,9 +91,9 @@ export const useSetup = create<SetupStore>((set, get) => ({
       const status = await setupApi.status();
       set((s) => ({
         status,
-        // An install may still be running from before the dialog (or the page) was reopened.
-        tex: status.running.tex ? { ...s.tex, running: true } : s.tex,
-        pandoc: status.running.pandoc ? { ...s.pandoc, running: true } : s.pandoc,
+        // Sync running state with backend so a reload mid-install can both attach and clear on completion.
+        tex: { ...s.tex, running: status.running.tex },
+        pandoc: { ...s.pandoc, running: status.running.pandoc },
       }));
     } catch (e) {
       useStore.getState().toast(errMsg(e), "error");

@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
             r
         } else {
             let dir = std::fs::canonicalize(&args[2])?;
-            let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+            let dir = PathBuf::from(velltex_core::util::strip_win_verbatim(&dir.to_string_lossy()));
             let meta = velltex_core::project::read_meta(&dir);
             let distro = distro::detect(None);
             velltex_core::docx::export_docx(&dir, &meta.main_file, &build::build_dir_for(&dir), &target, choice, pandoc.as_deref(), distro.as_ref())?
@@ -56,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let dir = std::fs::canonicalize(&args[2])?;
-    let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+    let dir = PathBuf::from(velltex_core::util::strip_win_verbatim(&dir.to_string_lossy()));
     let tex_override = arg(&args, "--tex").map(PathBuf::from);
     let distro = distro::detect(tex_override.as_deref()).ok_or_else(|| anyhow::anyhow!("no TeX distribution found"))?;
     let meta = velltex_core::project::read_meta(&dir);

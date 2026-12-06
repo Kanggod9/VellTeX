@@ -256,12 +256,10 @@ fn fields_tracked_changes_hidden_text_and_toc() {
 
 #[test]
 fn equations_in_body() {
-    let body = format!(
-        "<w:p><w:r><w:t xml:space=\"preserve\">Inline </w:t></w:r><m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath><w:r><w:t xml:space=\"preserve\"> and display:</w:t></w:r></w:p>\
+    let body = "<w:p><w:r><w:t xml:space=\"preserve\">Inline </w:t></w:r><m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath><w:r><w:t xml:space=\"preserve\"> and display:</w:t></w:r></w:p>\
 <w:p><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f><m:r><m:t>≤∞</m:t></m:r></m:oMath></m:oMathPara></w:p>\
-<w:p><m:oMathPara><m:oMath><m:eqArr><m:e><m:r><m:t>x&amp;=1</m:t></m:r></m:e><m:e><m:r><m:t>y&amp;=2</m:t></m:r></m:e></m:eqArr></m:oMath></m:oMathPara></w:p>"
-    );
-    let (dir, res) = Docx::new(&body).convert("math");
+<w:p><m:oMathPara><m:oMath><m:eqArr><m:e><m:r><m:t>x&amp;=1</m:t></m:r></m:e><m:e><m:r><m:t>y&amp;=2</m:t></m:r></m:e></m:eqArr></m:oMath></m:oMathPara></w:p>";
+    let (dir, res) = Docx::new(body).convert("math");
     let l = &res.latex;
     has(l, "Inline $x^{2}$ and display:");
     has(l, "\\[\n\\frac{a}{b}\\leq\\infty\n\\]");
@@ -340,7 +338,7 @@ fn corrupt_inputs_are_errors_not_panics() {
     assert!(vt_docx::docx_to_latex(&bad_xml, &dir, "figures").is_err());
 
     // missing styles/numbering/footnotes and dangling references are tolerated
-    let body = format!("{}{}<w:p><w:r><w:footnoteReference w:id=\"9\"/></w:r></w:p>", li(7, 0, "No numbering part"), format!("<w:p>{}</w:p>", inline_image("rIdNope", 1, 1)));
+    let body = format!("{}<w:p>{}</w:p><w:p><w:r><w:footnoteReference w:id=\"9\"/></w:r></w:p>", li(7, 0, "No numbering part"), inline_image("rIdNope", 1, 1));
     let (_, res) = Docx::new(&body).convert("dangling");
     assert!(res.latex.contains("No numbering part"));
     assert!(res.warnings.iter().any(|w| w.contains("missing footnote")));

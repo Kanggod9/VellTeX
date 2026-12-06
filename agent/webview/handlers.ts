@@ -9,7 +9,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, type CompileResult, type FileNode, type LogEntry, type LogLevel } from "../../src/api";
 import { useStore } from "../../src/store";
-import { docs, currentText, isDirty, flushDoc } from "../../src/docs";
+import { docs, currentText, isDirty, flushDoc, reloadDocFromDisk, waitPendingLoad } from "../../src/docs";
 import { getActiveView, getActiveViewFile, viewForFile } from "../../src/editor/commands";
 import { effectiveDialect } from "../../src/settings";
 
@@ -18,7 +18,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 type Args = Record<string, any>;
 export type Handler = (args: Args) => Promise<unknown>;
 
-const BINARY = /\.(pdf|png|jpe?g|gif|bmp|tiff?|eps|ps|svg|zip|gz|tgz|docx?|xlsx?|pptx?|ttf|otf|woff2?|dvi|xdv|fmt|synctex)$/i;
+const BINARY = /\.(pdf|png|jpe?g|gif|webp|bmp|tiff?|eps|ps|svg|zip|gz|tgz|docx?|xlsx?|pptx?|ttf|otf|woff2?|dvi|xdv|fmt|synctex)$/i;
 
 // read_file returns at most this much per call, so one call cannot fill an agent's context; longer
 // reads come back in parts (truncated + nextStartLine). The per-line cap only catches generated or
@@ -35,16 +35,48 @@ function project() {
   return p;
 }
 
-/** Normalize a project-relative path given by an agent. */
+/** Normalize a project-relative path given by an agent. Blocks `.git/` and `.velltex/` internals. */
 function rel(file: unknown, what = "file"): string {
   if (typeof file !== "string" || !file.trim()) throw new Error(`${what} is required (a project-relative path such as main.tex)`);
   let f = file.trim().replace(/\\/g, "/");
   const root = useStore.getState().project?.path.replace(/\\/g, "/").replace(/\/+$/, "");
   if (root && f.toLowerCase().startsWith(root.toLowerCase() + "/")) f = f.slice(root.length + 1); // absolute path inside the project
-  f = f.replace(/^(\.\/)+/, "");
+  f = f.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  if (!f || f === ".") throw new Error(`${what} must name a file or subfolder inside the project`);
   if (/^([a-zA-Z]:|\/)/.test(f)) throw new Error(`${file} is outside the open project; use a project-relative path`);
-  if (f.split("/").includes("..")) throw new Error(`${file}: '..' is not allowed`);
+  const segs = f.split("/");
+  if (segs.includes("..")) throw new Error(`${file}: '..' is not allowed`);
+  const blocked = segs.find((s) => {
+    const lc = s.toLowerCase();
+    return lc === ".git" || lc === ".velltex";
+  });
+  if (blocked) {
+    throw new Error(`${file}: access to internal ${blocked}/ directory is not allowed`);
+  }
   return f;
+}
+
+function normPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+// Per-file async serialization queue so concurrent edit_file/write_file/add_citation calls never clobber each other.
+const fileQueues = new Map<string, Promise<unknown>>();
+async function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+  const key = file.toLowerCase();
+  const prev = fileQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const tail = prev.catch(() => {}).then(() => gate);
+  fileQueues.set(key, tail);
+  await prev.catch(() => {});
+  try {
+    await waitPendingLoad(file);
+    return await fn();
+  } finally {
+    release();
+    if (fileQueues.get(key) === tail) fileQueues.delete(key);
+  }
 }
 
 function isAbsolute(p: unknown): boolean {
@@ -175,17 +207,37 @@ function compileSummary(r: CompileResult, maxEntries = 30, stale = false) {
   };
 }
 
-// PDF document cache (one per compiled PDF version).
-let pdfCache: { version: number; doc: PDFDocumentProxy; task: { destroy(): Promise<void> } } | null = null;
+// PDF document cache keyed by the ArrayBuffer identity so switching projects (which resets
+// `pdfVersion` to 0) can never serve a previous project's PDF, and concurrent callers share one load.
+let pdfCache: { data: ArrayBuffer; promise: Promise<PDFDocumentProxy>; task: { destroy(): Promise<void> } } | null = null;
+export function clearAgentPdfCache() {
+  if (pdfCache) {
+    pdfCache.task.destroy().catch(() => {});
+    pdfCache = null;
+  }
+}
+useStore.subscribe((s, prev) => {
+  if (s.compile.pdfData !== prev.compile.pdfData && pdfCache && pdfCache.data !== s.compile.pdfData) {
+    clearAgentPdfCache();
+  }
+});
 async function pdfDoc(): Promise<PDFDocumentProxy> {
   const c = useStore.getState().compile;
-  if (!c.pdfData) throw new Error("There is no PDF yet. Call compile first.");
-  if (pdfCache?.version === c.pdfVersion) return pdfCache.doc;
-  const task = pdfjs.getDocument({ data: new Uint8Array(c.pdfData.slice(0)) });
-  const doc = await task.promise;
-  pdfCache?.task.destroy().catch(() => {});
-  pdfCache = { version: c.pdfVersion, doc, task };
-  return doc;
+  const buf = c.pdfData;
+  if (!buf) throw new Error("There is no PDF yet. Call compile first.");
+  if (pdfCache?.data === buf) return pdfCache.promise;
+  const old = pdfCache;
+  const task = pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) });
+  const entry = { data: buf, promise: task.promise, task };
+  pdfCache = entry;
+  old?.task.destroy().catch(() => {});
+  try {
+    return await entry.promise;
+  } catch (err) {
+    if (pdfCache === entry) pdfCache = null;
+    task.destroy().catch(() => {});
+    throw err;
+  }
 }
 
 function lastResult(): CompileResult {
@@ -239,7 +291,7 @@ export const handlers: Record<string, Handler> = {
     }
     const c = s.compile;
     return {
-      app: { version: s.env?.appVersion ?? null, os: (s.env as any)?.os ?? null },
+      app: { version: s.env?.appVersion ?? null, os: s.env?.os ?? null },
       tex: s.env ? (s.env.tex ? { name: s.env.tex.name, version: s.env.tex.versionLine } : null) : "checking",
       view: s.view,
       project: s.project
@@ -309,7 +361,7 @@ export const handlers: Record<string, Handler> = {
       unsub();
     }
     const p = useStore.getState().project;
-    const same = p && p.path.replace(/[\\/]+$/, "").toLowerCase() === target.replace(/[\\/]+$/, "").toLowerCase();
+    const same = p && normPath(p.path) === normPath(target);
     if (!same) throw new Error(errs[0] ?? `Could not open ${target}`);
     const files = flatten(useStore.getState().tree).map((f) => f.path);
     return {
@@ -350,7 +402,12 @@ export const handlers: Record<string, Handler> = {
     }
     if (a.engine !== undefined) patch.engine = a.engine;
     if (a.bibTool !== undefined) patch.bibTool = a.bibTool === "auto" ? "" : a.bibTool;
-    if (a.shellEscape !== undefined) patch.shellEscape = !!a.shellEscape;
+    if (a.shellEscape !== undefined) {
+      if (a.shellEscape) {
+        throw new Error("shellEscape (\\write18) can only be enabled by the user in Project Settings.");
+      }
+      patch.shellEscape = false;
+    }
     if (a.spellLanguage !== undefined) {
       patch.spellLanguage = a.spellLanguage;
       patch.spellLanguageChosen = true;
@@ -389,7 +446,20 @@ export const handlers: Record<string, Handler> = {
     const text = await textOf(f);
     const lines = text.split("\n");
     const a = Math.max(1, Number(startLine) || 1);
-    const b = Math.min(lines.length, Number(endLine) || lines.length);
+    const reqEnd = endLine !== undefined && endLine !== null ? Number(endLine) : lines.length;
+    if (reqEnd < a) throw new Error(`endLine (${reqEnd}) must be >= startLine (${a})`);
+    const b = Math.min(lines.length, reqEnd);
+    if (a > lines.length) {
+      return {
+        file: f,
+        totalLines: lines.length,
+        startLine: a,
+        endLine: lines.length,
+        note: `startLine (${a}) is past end of file (${lines.length} lines).`,
+        unsaved: isDirty(f) || undefined,
+        _text: "",
+      };
+    }
     const out: string[] = [];
     let chars = 0;
     let shortened = 0;
@@ -430,80 +500,117 @@ export const handlers: Record<string, Handler> = {
     const f = rel(file);
     if (typeof content !== "string") throw new Error("content must be a string");
     if (BINARY.test(f)) throw new Error(`${f}: only text files can be written`);
-    const existed = await exists(f);
-    const before = existed ? await textOf(f) : "";
-    if (existed && before === content) return { file: f, changed: false };
-    const ch = minimalChange(before, content);
-    await applyChanges(f, [ch], before);
-    if (open) await useStore.getState().openFile(f, lineAt(content, ch.from));
-    return { file: f, created: !existed, lines: content.split("\n").length, changedLines: existed ? [lineAt(content, ch.from), lineAt(content, ch.from + ch.insert.length)] : undefined };
+    return withFileLock(f, async () => {
+      let existed = true;
+      let before = "";
+      try {
+        before = await textOf(f);
+      } catch {
+        existed = false;
+      }
+      if (existed && before === content) return { file: f, changed: false };
+      const ch = minimalChange(before, content);
+      await applyChanges(f, [ch], before);
+      if (open) await useStore.getState().openFile(f, lineAt(content, ch.from));
+      return { file: f, created: !existed, lines: content.split("\n").length, changedLines: existed ? [lineAt(content, ch.from), lineAt(content, ch.from + ch.insert.length)] : undefined };
+    });
   },
 
   async edit_file({ file, edits, open }) {
     const f = rel(file);
+    if (BINARY.test(f)) throw new Error(`${f}: only text files can be edited`);
     if (!Array.isArray(edits) || !edits.length) throw new Error("edits must be a non-empty array of {oldText, newText}");
-    const before = await textOf(f);
-    const changes: { from: number; to: number; insert: string }[] = [];
-    edits.forEach((e: any, i: number) => {
-      const old = e?.oldText;
-      const neu = e?.newText;
-      if (typeof old !== "string" || !old) throw new Error(`edits[${i}].oldText must be a non-empty string`);
-      if (typeof neu !== "string") throw new Error(`edits[${i}].newText must be a string`);
-      const hits: number[] = [];
-      for (let k = before.indexOf(old); k !== -1; k = before.indexOf(old, k + old.length)) hits.push(k);
-      if (!hits.length) {
-        const loose = before.replace(/\r\n/g, "\n").indexOf(old.replace(/\r\n/g, "\n"));
-        throw new Error(`edits[${i}]: oldText not found in ${f}${loose !== -1 ? " (line endings differ)" : ""}. Read the file again; it may have changed.`);
+    return withFileLock(f, async () => {
+      const before = await textOf(f);
+      const isCrlf = before.includes("\r\n");
+      const changes: { from: number; to: number; insert: string }[] = [];
+      edits.forEach((e: any, i: number) => {
+        let old = e?.oldText;
+        let neu = e?.newText;
+        if (typeof old !== "string" || !old) throw new Error(`edits[${i}].oldText must be a non-empty string`);
+        if (typeof neu !== "string") throw new Error(`edits[${i}].newText must be a string`);
+        let hits: number[] = [];
+        for (let k = before.indexOf(old); k !== -1; k = before.indexOf(old, k + old.length)) hits.push(k);
+        if (!hits.length && isCrlf && !old.includes("\r\n") && old.includes("\n")) {
+          const oldCrlf = old.replace(/\n/g, "\r\n");
+          for (let k = before.indexOf(oldCrlf); k !== -1; k = before.indexOf(oldCrlf, k + oldCrlf.length)) hits.push(k);
+          if (hits.length) {
+            old = oldCrlf;
+            neu = neu.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+          }
+        }
+        if (!hits.length) {
+          const loose = before.replace(/\r\n/g, "\n").indexOf(old.replace(/\r\n/g, "\n"));
+          throw new Error(`edits[${i}]: oldText not found in ${f}${loose !== -1 ? " (line endings differ)" : ""}. Read the file again; it may have changed.`);
+        }
+        if (hits.length > 1 && !e.replaceAll) {
+          throw new Error(`edits[${i}]: oldText occurs ${hits.length} times in ${f} (lines ${hits.slice(0, 5).map((h) => lineAt(before, h)).join(", ")}). Add surrounding text to make it unique, or set replaceAll.`);
+        }
+        for (const h of hits) changes.push({ from: h, to: h + old.length, insert: neu });
+      });
+      changes.sort((x, y) => x.from - y.from);
+      for (let i = 1; i < changes.length; i++) {
+        if (changes[i].from < changes[i - 1].to) throw new Error("Two edits overlap; combine them into one edit.");
       }
-      if (hits.length > 1 && !e.replaceAll) {
-        throw new Error(`edits[${i}]: oldText occurs ${hits.length} times in ${f} (lines ${hits.slice(0, 5).map((h) => lineAt(before, h)).join(", ")}). Add surrounding text to make it unique, or set replaceAll.`);
+      const after = await applyChanges(f, changes, before);
+      let shift = 0;
+      const ranges = changes.map((c) => {
+        const start = c.from + shift;
+        shift += c.insert.length - (c.to - c.from);
+        return [lineAt(after, start), lineAt(after, start + c.insert.length)];
+      });
+      if (open) {
+        await useStore.getState().openFile(f, ranges[0][0]);
       }
-      for (const h of hits) changes.push({ from: h, to: h + old.length, insert: neu });
+      return { file: f, replacements: changes.length, changedLines: ranges, totalLines: after.split("\n").length };
     });
-    changes.sort((x, y) => x.from - y.from);
-    for (let i = 1; i < changes.length; i++) {
-      if (changes[i].from < changes[i - 1].to) throw new Error("Two edits overlap; combine them into one edit.");
-    }
-    const after = await applyChanges(f, changes, before);
-    // Changed line ranges in the new text.
-    let shift = 0;
-    const ranges = changes.map((c) => {
-      const start = c.from + shift;
-      shift += c.insert.length - (c.to - c.from);
-      return [lineAt(after, start), lineAt(after, start + c.insert.length)];
-    });
-    if (open) {
-      await useStore.getState().openFile(f, ranges[0][0]);
-    }
-    return { file: f, replacements: changes.length, changedLines: ranges, totalLines: after.split("\n").length };
   },
 
   async rename_file({ from, to }) {
     const p = project();
     const a = rel(from, "from");
     const b = rel(to, "to");
-    const st = useStore.getState();
-    // Save open documents first so no later autosave recreates the old path.
-    await st.saveAll();
-    const affected = st.openFiles.filter((f) => f === a || f.startsWith(a + "/"));
-    for (const f of affected) await st.closeFile(f);
-    await api.renamePath(p.path, a, b);
-    await st.refreshTree();
-    for (const f of affected) await st.openFile(b + f.slice(a.length));
-    if (p.meta.mainFile === a) await st.updateMeta({ mainFile: b });
-    return { renamed: a, to: b, mainFileUpdated: p.meta.mainFile === a || undefined };
+    return withFileLock(a, async () => {
+      const st = useStore.getState();
+      await st.saveAll();
+      const wasActive = st.activeFile;
+      const affected = st.openFiles.filter((f) => f === a || f.startsWith(a + "/"));
+      for (const f of affected) await st.closeFile(f);
+      try {
+        await api.renamePath(p.path, a, b);
+      } catch (err) {
+        // Roll back closed tabs so a failed rename never loses the user's open tabs.
+        for (const f of affected) await useStore.getState().openFile(f).catch(() => {});
+        if (wasActive && affected.includes(wasActive)) await useStore.getState().openFile(wasActive).catch(() => {});
+        throw err;
+      }
+      await st.refreshTree();
+      for (const f of affected) await useStore.getState().openFile(b + f.slice(a.length));
+      if (wasActive && affected.includes(wasActive)) {
+        await useStore.getState().openFile(b + wasActive.slice(a.length));
+      }
+      const mainMatches = p.meta.mainFile === a || p.meta.mainFile.startsWith(a + "/");
+      if (mainMatches) {
+        await useStore.getState().updateMeta({ mainFile: b + p.meta.mainFile.slice(a.length) });
+      }
+      return { renamed: a, to: b, mainFileUpdated: mainMatches || undefined };
+    });
   },
 
   async delete_file({ file }) {
     const p = project();
     const f = rel(file);
-    if (f === p.meta.mainFile) throw new Error(`${f} is the project's main file; change mainFile with project_settings first.`);
-    const st = useStore.getState();
-    await st.saveAll();
-    for (const o of st.openFiles.filter((x) => x === f || x.startsWith(f + "/"))) await st.closeFile(o);
-    await api.deletePath(p.path, f);
-    await st.refreshTree();
-    return { deleted: f, recoverable: "from the system trash" };
+    if (f === p.meta.mainFile || p.meta.mainFile.startsWith(f + "/")) {
+      throw new Error(`${f} contains the project's main file (${p.meta.mainFile}); change mainFile with project_settings first.`);
+    }
+    return withFileLock(f, async () => {
+      const st = useStore.getState();
+      await st.saveAll();
+      for (const o of st.openFiles.filter((x) => x === f || x.startsWith(f + "/"))) await st.closeFile(o);
+      await api.deletePath(p.path, f);
+      await st.refreshTree();
+      return { deleted: f, recoverable: "from the system trash" };
+    });
   },
 
   async search({ query, regex, caseSensitive, wholeWord, limit }) {
@@ -538,7 +645,7 @@ export const handlers: Record<string, Handler> = {
     const want: LogLevel[] = Array.isArray(levels) && levels.length ? levels : ["error", "warning"];
     const f = file ? rel(file).toLowerCase() : null;
     const list = r.entries
-      .filter((e) => want.includes(e.level) && (!f || e.file?.toLowerCase() === f))
+      .filter((e) => want.includes(e.level) && (!f || e.file?.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase() === f))
       .sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]);
     const n = Math.max(1, Number(limit) || 100);
     return {
@@ -577,16 +684,29 @@ export const handlers: Record<string, Handler> = {
       });
       lines = out;
     }
-    const t = Math.max(1, Number(tail) || (grep ? 100000 : 200));
+    const t = Math.max(1, Number(tail) || (grep ? 1000 : 200));
     const total = lines.length;
     if (total > t) lines = lines.slice(-t);
-    return { lines: lines.length, ...(total > t ? { omitted: total - t } : {}), _text: lines.join("\n") };
+    let text = lines.join("\n");
+    let truncated = false;
+    if (text.length > READ_MAX_CHARS) {
+      text = "…[earlier output omitted]\n" + text.slice(-READ_MAX_CHARS);
+      truncated = true;
+    }
+    return { lines: lines.length, ...(total > t ? { omitted: total - t } : {}), ...(truncated ? { truncated: true } : {}), _text: text };
   },
 
   async open_file({ file, line, column }) {
-    project();
+    const p = project();
     const f = rel(file);
-    if (!BINARY.test(f)) await textOf(f); // throws if it does not exist
+    if (!BINARY.test(f)) {
+      await textOf(f); // throws if it does not exist
+    } else {
+      const files = flatten(await api.fileTree(p.path));
+      if (!files.some((x) => x.path.toLowerCase() === f.toLowerCase())) {
+        throw new Error(`${f} does not exist`);
+      }
+    }
     await useStore.getState().openFile(f, line ? Number(line) : undefined, column ? Number(column) - 1 : undefined);
     if (!BINARY.test(f)) await viewForFile(f, 5000);
     return { opened: f, line: line ?? undefined };
@@ -597,16 +717,21 @@ export const handlers: Record<string, Handler> = {
     const view = getActiveView();
     const f = getActiveViewFile();
     if (!view || !f) throw new Error("No file is open in the editor. Use open_file first.");
-    const r = view.state.selection.main;
-    const from = keepSelection ? r.to : r.from;
-    view.dispatch({ changes: { from, to: r.to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.agent", scrollIntoView: true });
-    await flushDoc(project().path, f);
-    return { file: f, line: view.state.doc.lineAt(from).number, inserted: text.length };
+    return withFileLock(f, async () => {
+      const r = view.state.selection.main;
+      const from = keepSelection ? r.to : r.from;
+      view.dispatch({ changes: { from, to: r.to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.agent", scrollIntoView: true });
+      await flushDoc(project().path, f);
+      useStore.getState().markDirty();
+      useStore.getState().scheduleAutoCompile();
+      return { file: f, line: view.state.doc.lineAt(from).number, inserted: text.length };
+    });
   },
 
   async select_text({ file, startLine, endLine, startColumn, endColumn }) {
     project();
     const f = rel(file);
+    if (BINARY.test(f)) throw new Error(`${f} is a binary file and cannot be selected as text.`);
     await textOf(f);
     await useStore.getState().openFile(f);
     const view = await viewForFile(f, 5000);
@@ -626,8 +751,13 @@ export const handlers: Record<string, Handler> = {
     const doc = await pdfDoc();
     const sizes: string[] = [];
     for (let i = 1; i <= Math.min(doc.numPages, 3); i++) {
-      const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
-      sizes.push(`${Math.round(vp.width)}×${Math.round(vp.height)} pt`);
+      const pg = await doc.getPage(i);
+      try {
+        const vp = pg.getViewport({ scale: 1 });
+        sizes.push(`${Math.round(vp.width)}×${Math.round(vp.height)} pt`);
+      } finally {
+        pg.cleanup();
+      }
     }
     const r = c.result;
     return {
@@ -644,33 +774,52 @@ export const handlers: Record<string, Handler> = {
     const n = Number(page);
     if (!(n >= 1 && n <= doc.numPages)) throw new Error(`page must be between 1 and ${doc.numPages}`);
     const pg = await doc.getPage(n);
-    const base = pg.getViewport({ scale: 1 });
-    const W = Math.min(2400, Math.max(200, Number(width) || 1000));
-    const rg = region && typeof region === "object" ? { x: Number(region.x) || 0, y: Number(region.y) || 0, w: Number(region.w) || base.width, h: Number(region.h) || base.height } : null;
-    const scale = W / (rg ? rg.w : base.width);
-    const vp = rg ? pg.getViewport({ scale, offsetX: -rg.x * scale, offsetY: -rg.y * scale }) : pg.getViewport({ scale });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(rg ? rg.w * scale : vp.width);
-    canvas.height = Math.min(6000, Math.round(rg ? rg.h * scale : vp.height));
-    await pg.render({ canvas, viewport: vp, background: "#ffffff" } as any).promise;
-    const data = canvas.toDataURL("image/png").split(",")[1];
-    return { _image: { data, mimeType: "image/png" }, page: n, pages: doc.numPages, width: canvas.width, height: canvas.height };
+    try {
+      const base = pg.getViewport({ scale: 1 });
+      const W = Math.min(2400, Math.max(200, Number(width) || 1000));
+      let rg: { x: number; y: number; w: number; h: number } | null = null;
+      if (region && typeof region === "object") {
+        const x = Number(region.x) || 0;
+        const y = Number(region.y) || 0;
+        const w = region.w !== undefined ? Number(region.w) : base.width;
+        const h = region.h !== undefined ? Number(region.h) : base.height;
+        if (!(w > 0 && h > 0)) throw new Error("region.w and region.h must be positive numbers");
+        rg = { x, y, w, h };
+      }
+      const scale = Math.min(8, W / (rg ? rg.w : base.width));
+      const vp = rg ? pg.getViewport({ scale, offsetX: -rg.x * scale, offsetY: -rg.y * scale }) : pg.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.min(2400, Math.round(rg ? rg.w * scale : vp.width)));
+      canvas.height = Math.max(1, Math.min(6000, Math.round(rg ? rg.h * scale : vp.height)));
+      await pg.render({ canvas, viewport: vp, background: "#ffffff" } as any).promise;
+      const data = canvas.toDataURL("image/png").split(",")[1];
+      return { _image: { data, mimeType: "image/png" }, page: n, pages: doc.numPages, width: canvas.width, height: canvas.height };
+    } finally {
+      pg.cleanup();
+    }
   },
 
   async pdf_text({ fromPage, toPage }) {
-    const doc = await pdfDoc();
     const a = Math.max(1, Number(fromPage) || 1);
-    const b = Math.min(doc.numPages, Number(toPage) || a + 4);
+    const reqTo = toPage !== undefined && toPage !== null ? Number(toPage) : a + 4;
+    if (reqTo < a) throw new Error(`toPage (${reqTo}) must be >= fromPage (${a})`);
+    const doc = await pdfDoc();
+    const b = Math.min(doc.numPages, reqTo);
     if (a > doc.numPages) throw new Error(`The PDF has ${doc.numPages} pages`);
     const parts: string[] = [];
     for (let i = a; i <= b; i++) {
-      const tc = await (await doc.getPage(i)).getTextContent();
-      let s = "";
-      for (const it of tc.items as any[]) {
-        if (typeof it.str !== "string") continue;
-        s += it.str + (it.hasEOL ? "\n" : "");
+      const pg = await doc.getPage(i);
+      try {
+        const tc = await pg.getTextContent();
+        let s = "";
+        for (const it of tc.items as any[]) {
+          if (typeof it.str !== "string") continue;
+          s += it.str + (it.hasEOL ? "\n" : "");
+        }
+        parts.push(`=== Page ${i} ===\n${s.trim()}`);
+      } finally {
+        pg.cleanup();
       }
-      parts.push(`=== Page ${i} ===\n${s.trim()}`);
     }
     return { pages: doc.numPages, fromPage: a, toPage: b, _text: parts.join("\n\n") };
   },
@@ -738,7 +887,11 @@ export const handlers: Record<string, Handler> = {
 
   async history_read({ hash }) {
     if (typeof hash !== "string" || !hash) throw new Error("hash is required (from history_list)");
-    return { _text: await api.historyGet(project().path, hash) };
+    const text = await api.historyGet(project().path, hash);
+    if (text.length > READ_MAX_CHARS) {
+      return { truncated: true, totalChars: text.length, _text: text.slice(0, READ_MAX_CHARS) + "\n…[truncated]" };
+    }
+    return { _text: text };
   },
 
   async history_checkpoint({ label }) {
@@ -762,6 +915,20 @@ export const handlers: Record<string, Handler> = {
     await useStore.getState().saveAll();
     const out = await api.gitAction(p.path, action, action === "commit" ? message : undefined);
     await useStore.getState().refreshTree();
+    if (action === "pull") {
+      let reloaded = false;
+      for (const f of [...docs.keys()]) {
+        try {
+          if (await reloadDocFromDisk(p.path, f)) reloaded = true;
+        } catch {
+          // File may have been deleted by pull.
+        }
+      }
+      if (reloaded) {
+        useStore.getState().markDirty();
+        useStore.getState().scheduleAutoCompile();
+      }
+    }
     return { action, output: out.length > 4000 ? "…" + out.slice(-4000) : out };
   },
 
@@ -778,21 +945,23 @@ export const handlers: Record<string, Handler> = {
     if (!key) throw new Error("The BibTeX returned has no citation key");
     let target = bibFile ? rel(bibFile, "bibFile") : flatten(useStore.getState().tree).find((f) => /\.bib$/i.test(f.path))?.path ?? "refs.bib";
     if (!/\.bib$/i.test(target)) target += ".bib";
-    const had = await exists(target);
-    const before = had ? await textOf(target) : "";
-    const already = new RegExp(`@\\w+\\s*\\{\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*,`).test(before);
-    if (!already) {
-      const sep = before && !before.endsWith("\n") ? "\n\n" : before ? "\n" : "";
-      await applyChanges(target, [{ from: before.length, to: before.length, insert: sep + bib + "\n" }], before);
-    }
-    return {
-      key,
-      bibFile: target,
-      added: !already,
-      cite: `\\cite{${key}}`,
-      ...(had ? {} : { note: `Created ${target}. Make sure the document loads it (\\bibliography{${target.replace(/\.bib$/i, "")}} or \\addbibresource{${target}}).` }),
-      bibtex: bib,
-    };
+    return withFileLock(target, async () => {
+      const had = await exists(target);
+      const before = had ? await textOf(target) : "";
+      const already = new RegExp(`@\\w+\\s*[{(]\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*,`, "i").test(before);
+      if (!already) {
+        const sep = before && !before.endsWith("\n") ? "\n\n" : before ? "\n" : "";
+        await applyChanges(target, [{ from: before.length, to: before.length, insert: sep + bib + "\n" }], before);
+      }
+      return {
+        key,
+        bibFile: target,
+        added: !already,
+        cite: `\\cite{${key}}`,
+        ...(had ? {} : { note: `Created ${target}. Make sure the document loads it (\\bibliography{${target.replace(/\.bib$/i, "")}} or \\addbibresource{${target}}).` }),
+        bibtex: bib,
+      };
+    });
   },
 
   async export({ format, dest }) {
@@ -800,16 +969,19 @@ export const handlers: Record<string, Handler> = {
     const out = absPath(dest, "dest");
     const st = useStore.getState();
     if (format === "pdf") {
+      if (!/\.pdf$/i.test(out)) throw new Error("dest must end in .pdf for pdf export");
       if (!st.compile.pdfPath) throw new Error("There is no PDF yet. Call compile first.");
       await api.copyFileOut(st.compile.pdfPath, out);
       return { exported: out };
     }
     await st.saveAll();
     if (format === "docx") {
+      if (!/\.docx$/i.test(out)) throw new Error("dest must end in .docx for docx export");
       const rep = await api.docxExport(p.path, out);
       return { exported: out, converter: rep.converter, warnings: rep.warnings };
     }
     if (format === "zip") {
+      if (!/\.zip$/i.test(out)) throw new Error("dest must end in .zip for zip export");
       const n = await api.exportZip(p.path, out, st.compile.pdfPath);
       return { exported: out, files: n };
     }
@@ -869,7 +1041,15 @@ export const handlers: Record<string, Handler> = {
   async update_settings({ patch }) {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("patch must be an object");
     if ("agent" in patch) throw new Error("Agent access settings can only be changed by the user in Settings → AI agents.");
+    if ("setup" in patch) throw new Error("Setup/installer settings can only be changed by the user in Settings.");
+    if ("projectsRoot" in patch) throw new Error("projectsRoot can only be changed by the user in Settings.");
     if ("ai" in patch && patch.ai && typeof patch.ai === "object" && "apiKey" in patch.ai) throw new Error("API keys cannot be set through settings.");
+    if ("tex" in patch && patch.tex && typeof patch.tex === "object" && "binDir" in patch.tex) {
+      throw new Error("tex.binDir can only be changed by the user in Settings → TeX distribution.");
+    }
+    if ("docx" in patch && patch.docx && typeof patch.docx === "object" && "pandocPath" in patch.docx) {
+      throw new Error("docx.pandocPath can only be changed by the user in Settings → Word.");
+    }
     await useStore.getState().setSettings(patch);
     return useStore.getState().settings;
   },

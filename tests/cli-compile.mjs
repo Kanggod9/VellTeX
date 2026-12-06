@@ -26,6 +26,6 @@ test("the debug CLI emits parseable JSON and an exit code reflecting the TeX res
       assert.equal(report.errors === 0, valid);
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

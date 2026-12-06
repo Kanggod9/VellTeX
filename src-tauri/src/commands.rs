@@ -139,13 +139,25 @@ pub async fn update_project_meta(path: String, meta: project::ProjectMeta) -> Cm
 pub async fn create_project(state: St<'_>, name: String, template_id: Option<String>, location: Option<String>) -> CmdResult<project::ProjectInfo> {
     let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
-        let parent = location.map(PathBuf::from).unwrap_or_else(|| s.settings.projects_root());
+        let parent = match location {
+            Some(loc) => {
+                let p = PathBuf::from(loc);
+                if !p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                    anyhow::bail!("project location must be an absolute path without `..`");
+                }
+                p
+            }
+            None => s.settings.projects_root(),
+        };
         let templates = project::list_templates(builtin_dir(&s).as_deref());
-        let tid = template_id.unwrap_or_else(|| "blank".into());
+        let explicit_tid = template_id.filter(|t| !t.trim().is_empty());
+        let tid = explicit_tid.as_deref().unwrap_or("blank");
         let dst = if let Some(t) = templates.iter().find(|t| t.id == tid) {
             project::create_from_template(Path::new(&t.path), &parent, &name)?
+        } else if explicit_tid.is_some() && tid != "blank" {
+            anyhow::bail!("unknown template `{tid}`");
         } else {
-            // Minimal fallback when templates are missing.
+            // Minimal fallback when built-in templates are missing.
             std::fs::create_dir_all(&parent)?;
             let dst = project::unique_dir(&parent, &name);
             std::fs::create_dir_all(&dst)?;
@@ -256,6 +268,12 @@ pub async fn duplicate_project(state: St<'_>, path: String, name: String) -> Cmd
 pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdResult<project::ProjectInfo> {
     let r = root(&path)?;
     let s = state.inner().clone();
+    let key = crate::util::path_key(&r);
+    if let Some((_, tx)) = s.compiles.lock().remove(&key) {
+        let _ = tx.send(true);
+    }
+    let lock = s.compile_lock(&r);
+    let _guard = lock.lock().await;
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
         let parent = r.parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
         let dst = project::unique_dir(parent, &name);
@@ -281,6 +299,12 @@ pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdRes
 pub async fn trash_project(state: St<'_>, path: String) -> CmdResult<()> {
     let r = root(&path)?;
     let s = state.inner().clone();
+    let key = crate::util::path_key(&r);
+    if let Some((_, tx)) = s.compiles.lock().remove(&key) {
+        let _ = tx.send(true);
+    }
+    let lock = s.compile_lock(&r);
+    let _guard = lock.lock().await;
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         {
             let mut w = s.watcher.lock();
@@ -358,6 +382,9 @@ pub async fn write_text(state: St<'_>, path: String, file: String, content: Stri
             );
             s.watcher.lock().note_own_write(&abs);
             project::write_text(&r, &file, &content)?;
+            if file.to_ascii_lowercase().ends_with(".bib") {
+                s.bib_words.invalidate(&r);
+            }
             // Local history: coalesce edits made within 2 minutes into one version.
             let _ = history::snapshot(&r, &file, &content, 120_000);
         }
@@ -411,28 +438,28 @@ pub async fn write_binary(state: St<'_>, path: String, file: String, data: Vec<u
 #[tauri::command]
 pub async fn create_file(path: String, file: String, content: Option<String>) -> CmdResult<()> {
     let r = root(&path)?;
-    project::create_file(&r, &file, content.as_deref().unwrap_or(""))?;
+    tokio::task::spawn_blocking(move || project::create_file(&r, &file, content.as_deref().unwrap_or(""))).await??;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn create_folder(path: String, folder: String) -> CmdResult<()> {
     let r = root(&path)?;
-    project::create_folder(&r, &folder)?;
+    tokio::task::spawn_blocking(move || project::create_folder(&r, &folder)).await??;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn rename_path(path: String, from: String, to: String) -> CmdResult<()> {
     let r = root(&path)?;
-    project::rename_path(&r, &from, &to)?;
+    tokio::task::spawn_blocking(move || project::rename_path(&r, &from, &to)).await??;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_path(path: String, file: String) -> CmdResult<()> {
     let r = root(&path)?;
-    project::delete_path(&r, &file)?;
+    tokio::task::spawn_blocking(move || project::delete_path(&r, &file)).await??;
     Ok(())
 }
 
@@ -440,7 +467,7 @@ pub async fn delete_path(path: String, file: String) -> CmdResult<()> {
 pub async fn import_paths(path: String, target_dir: String, sources: Vec<String>) -> CmdResult<Vec<String>> {
     let r = root(&path)?;
     let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
-    Ok(project::import_paths(&r, &target_dir, &src)?)
+    Ok(tokio::task::spawn_blocking(move || project::import_paths(&r, &target_dir, &src)).await??)
 }
 
 // ------------------------------------------------------------------ compile
@@ -490,6 +517,7 @@ pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options
             m.remove(&key);
         }
     }
+    let clean_before = s.clean_seq(&r);
     drop(_guard);
     if let Some(job) = fmt_job {
         let bkey = key.clone();
@@ -499,11 +527,12 @@ pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options
             let s2 = s.clone();
             let app3 = app.clone();
             let r_fmt = r.clone();
+            let proj_fmt = path.clone();
             tauri::async_runtime::spawn(async move {
                 let fmt_lock = s2.compile_lock(&r_fmt);
                 let _fmt_guard = fmt_lock.lock().await;
-                let res = if s2.compiles.lock().contains_key(&bkey) {
-                    Err(anyhow::anyhow!("skipped: new compile queued"))
+                let res = if s2.compiles.lock().contains_key(&bkey) || s2.clean_seq(&r_fmt) != clean_before || !job.bd.is_dir() {
+                    Err(anyhow::anyhow!("skipped: new compile or clean queued"))
                 } else {
                     build::build_preamble_format(job).await
                 };
@@ -511,7 +540,7 @@ pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options
                 s2.fmt_building.lock().remove(&bkey);
                 let _ = app3.emit(
                     "preamble-cache",
-                    serde_json::json!({ "ok": res.is_ok(), "ms": res.as_ref().ok(), "error": res.err().map(|e| e.to_string()) }),
+                    serde_json::json!({ "project": proj_fmt, "ok": res.is_ok(), "ms": res.as_ref().ok(), "error": res.err().map(|e| e.to_string()) }),
                 );
             });
         }
@@ -562,6 +591,7 @@ pub async fn clean_build(state: St<'_>, path: String) -> CmdResult<()> {
     }
     let lock = state.compile_lock(&r);
     let _guard = lock.lock().await;
+    state.bump_clean_seq(&r);
     let bd = build::build_dir_for(&r);
     let bd_norm = crate::util::normalize_for_compare(&bd);
     state.synctex_cache.lock().retain(|k, _| {
@@ -761,7 +791,7 @@ pub async fn history_list(state: St<'_>, path: String, file: Option<String>) -> 
         if let Some(f) = file {
             v.retain(|e| e.file == f);
         }
-        v.reverse();
+        v.sort_by_key(|e| std::cmp::Reverse(e.ts));
         v.truncate(2000);
         v
     })
@@ -1009,9 +1039,26 @@ pub async fn cloud_status(path: String) -> CmdResult<CloudStatus> {
 pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, copy: bool) -> CmdResult<project::ProjectInfo> {
     let r = root(&path)?;
     let s = state.inner().clone();
+    if !copy {
+        let key = crate::util::path_key(&r);
+        if let Some((_, tx)) = s.compiles.lock().remove(&key) {
+            let _ = tx.send(true);
+        }
+    }
+    let lock = s.compile_lock(&r);
+    let _guard = if !copy { Some(lock.lock().await) } else { None };
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
         let parent = PathBuf::from(&dest_parent);
-        if crate::util::is_within_dir(&r, &parent, true) {
+        if !parent.is_absolute() || parent.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            anyhow::bail!("destination must be an absolute path without `..`");
+        }
+        let canon_r = std::fs::canonicalize(&r).unwrap_or_else(|_| r.clone());
+        let check_parent = parent
+            .ancestors()
+            .find(|a| a.exists())
+            .and_then(|a| std::fs::canonicalize(a).ok())
+            .unwrap_or_else(|| parent.clone());
+        if crate::util::is_within_dir(&r, &parent, true) || crate::util::is_within_dir(&canon_r, &check_parent, true) {
             anyhow::bail!("cannot move or copy a project into itself");
         }
         std::fs::create_dir_all(&parent)?;
@@ -1026,7 +1073,7 @@ pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, c
         }
         project::copy_tree(&r, &dst, &[])?;
         if !copy {
-            let _ = trash::delete(&r);
+            trash::delete(&r).map_err(|e| anyhow::anyhow!("copied to {}, but could not remove original folder: {e}", dst.display()))?;
             s.settings.remove_recent(&r)?;
         }
         s.settings.push_recent(&dst)?;
@@ -1046,9 +1093,10 @@ pub async fn pkg_installed(state: St<'_>, refresh: Option<bool>) -> CmdResult<Ve
     }
     let s = state.inner().clone();
     let list = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<packages::PackageInfo>> {
+        let gen = s.pkg_cache_gen();
         let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
         let list = packages::list_installed(&d)?;
-        *s.pkg_cache.lock() = Some(list.clone());
+        s.set_pkg_cache_if_current(gen, list.clone());
         Ok(list)
     })
     .await??;
@@ -1082,7 +1130,7 @@ pub async fn pkg_install(state: St<'_>, names: Vec<String>) -> CmdResult<String>
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
         let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
         let out = packages::install(&d, &names)?;
-        *s.pkg_cache.lock() = None;
+        s.invalidate_pkg_cache();
         Ok(out)
     })
     .await??)
@@ -1094,7 +1142,7 @@ pub async fn pkg_update_all(state: St<'_>) -> CmdResult<String> {
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
         let d = s.distro().ok_or_else(|| anyhow::anyhow!("No TeX distribution found"))?;
         let out = packages::update_all(&d)?;
-        *s.pkg_cache.lock() = None;
+        s.invalidate_pkg_cache();
         Ok(out)
     })
     .await??)
@@ -1103,7 +1151,10 @@ pub async fn pkg_update_all(state: St<'_>) -> CmdResult<String> {
 #[tauri::command]
 pub async fn pkg_import(state: St<'_>, sources: Vec<String>, scope: String, project: Option<String>) -> CmdResult<packages::ImportResult> {
     let s = state.inner().clone();
-    let proj = project.map(PathBuf::from);
+    let proj = match project {
+        Some(p) => Some(root(&p)?),
+        None => None,
+    };
     let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
     Ok(tokio::task::spawn_blocking(move || {
         let d = s.distro();

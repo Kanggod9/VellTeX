@@ -18,7 +18,7 @@ const MAX_ENTRIES: usize = 20_000;
 
 #[derive(Default)]
 pub struct BibWordsCache {
-    projects: Mutex<HashMap<PathBuf, Project>>,
+    projects: Mutex<HashMap<String, Project>>,
 }
 
 struct Project {
@@ -40,17 +40,23 @@ fn skip_dir(name: &str) -> bool {
 }
 
 impl BibWordsCache {
+    pub fn invalidate(&self, root: &Path) {
+        let key = crate::util::normalize_for_compare(root);
+        self.projects.lock().remove(&key);
+    }
+
     /// The bibliography words of the project at `root` (empty if it has none).
     pub fn words(&self, root: &Path) -> Arc<WordSet> {
+        let key = crate::util::normalize_for_compare(root);
         {
             let map = self.projects.lock();
-            if let Some(p) = map.get(root) {
+            if let Some(p) = map.get(&key) {
                 if p.scanned.elapsed() < RESCAN {
                     return p.words.clone();
                 }
             }
         }
-        let old = self.projects.lock().get(root).map(|p| p.files.clone()).unwrap_or_default();
+        let old = self.projects.lock().get(&key).map(|p| p.files.clone()).unwrap_or_default();
         let files = scan(root, &old);
         let mut all: Vec<String> = Vec::new();
         for f in files.values() {
@@ -62,7 +68,7 @@ impl BibWordsCache {
         if map.len() > 16 {
             map.retain(|_, p| p.scanned.elapsed() < Duration::from_secs(600));
         }
-        map.insert(root.to_path_buf(), Project { scanned: Instant::now(), files, words: words.clone() });
+        map.insert(key, Project { scanned: Instant::now(), files, words: words.clone() });
         words
     }
 }

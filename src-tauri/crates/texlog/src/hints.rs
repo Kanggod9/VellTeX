@@ -1204,8 +1204,8 @@ fn build_rules() -> Vec<Rule> {
         rule(TEX, r"(\\[A-Za-z@]+) allowed only in math mode", |e, c| {
             let cmd = c.get(1).map(|m| m.as_str()).unwrap_or("This command");
             hint(
-                &format!("{cmd} used outside math"),
-                &format!("{cmd} only works inside a formula, but at {} it appears in normal text.", loc(e)),
+                format!("{cmd} used outside math"),
+                format!("{cmd} only works inside a formula, but at {} it appears in normal text.", loc(e)),
                 sv![
                     format!("Wrap the formula in dollar signs, e.g. ${cmd}{{R}}^n$ (inline) or \\[ ... \\] (display)."),
                     "If the formula is already in $...$, check for an earlier unbalanced $ that ended math mode too soon."

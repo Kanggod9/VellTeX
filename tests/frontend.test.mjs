@@ -15,7 +15,7 @@ after(() => server.close());
 globalThis.window = Object.assign(new EventTarget(), {
   crypto: globalThis.crypto, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(),
 });
-globalThis.document = { title: "" };
+globalThis.document = { title: "", documentElement: { style: {} } };
 const load = (path) => server.ssrLoadModule(path);
 const documents = await load("/src/docs.ts");
 const { useStore } = await load("/src/store.ts");
@@ -336,4 +336,122 @@ test("the native close request keeps an unsaved draft open and succeeds on retry
   await requestClose();
   assert.deepEqual(calls, [["write", "draft"], ["write", "draft"], ["close", "main"]]);
   assert.equal(doc.savedText, "draft");
+});
+
+test("overlapping updateMeta calls are serialized and preserve all fields", async () => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const saved = [];
+  let idx = 0;
+  mockIPC((cmd, args) => {
+    if (cmd === "update_project_meta") {
+      const meta = structuredClone(args.meta);
+      saved.push(meta);
+      return gates[idx++]?.promise.then(() => ({ ...project, meta }));
+    }
+    throw Error(`unexpected ${cmd}`);
+  });
+  const first = state().updateMeta({ engine: "xelatex" });
+  const second = state().updateMeta({ name: "Renamed" });
+  gates[0].resolve();
+  await new Promise((r) => setImmediate(r));
+  gates[1].resolve();
+  await Promise.all([first, second]);
+  assert.equal(state().project.meta.engine, "xelatex");
+  assert.equal(state().project.meta.name, "Renamed");
+  assert.equal(globalThis.document.title, "Renamed — VellTeX");
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].engine, "xelatex");
+  assert.equal(saved[1].name, "Renamed");
+});
+
+test("fs-changed and preamble-cache isolate projects and recover from per-file read failures", async () => {
+  // Load a fresh store instance so listeners register against this test's mocked Tauri event bus.
+  const freshServer = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    const freshDocs = await freshServer.ssrLoadModule("/src/docs.ts");
+    const { useStore: freshStore } = await freshServer.ssrLoadModule("/src/store.ts");
+    mockWindows("main");
+    const disk = new Map([["a.tex", "a-v1"], ["b.tex", "b-v1"]]);
+    mockIPC((cmd, args) => {
+      if (cmd === "get_settings") return {};
+      if (cmd === "read_text") {
+        if (!disk.has(args.file)) throw Error(`ENOENT ${args.file}`);
+        return disk.get(args.file);
+      }
+      if (cmd === "file_tree") return { name: "A", path: "", isDir: true, size: 0, children: [] };
+      if (cmd === "env_info") return { os: "windows" };
+      if (cmd === "warm_linter") return undefined;
+    }, { shouldMockEvents: true });
+    freshStore.setState({ ...freshStore.getInitialState(), project, view: "editor", openFiles: ["a.tex", "b.tex"], activeFile: "a.tex" }, true);
+    await freshStore.getState().init();
+    await freshDocs.loadDoc("A", "a.tex");
+    await freshDocs.loadDoc("A", "b.tex");
+    disk.delete("a.tex");
+    disk.set("b.tex", "b-v2");
+    const beforeTick = freshStore.getState().dirtyTick;
+    await emit("fs-changed", { root: "A", paths: ["a.tex", "b.tex"] });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(freshDocs.currentText("b.tex"), "b-v2");
+    assert.ok(freshStore.getState().dirtyTick > beforeTick);
+
+    freshStore.setState({ compile: { ...freshStore.getState().compile, preambleCache: "off" } });
+    await emit("preamble-cache", { project: "OTHER", ok: true, ms: 50 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(freshStore.getState().compile.preambleCache, "off");
+    await emit("preamble-cache", { project: "A", ok: true, ms: 50 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(freshStore.getState().compile.preambleCache, "ready");
+    for (const f of freshDocs.docs.keys()) freshDocs.closeDoc(f);
+  } finally {
+    await freshServer.close();
+  }
+});
+
+test("joinPath preserves Windows UNC prefixes when running on Windows", async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }, configurable: true });
+  const winServer = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    const { joinPath, OS } = await winServer.ssrLoadModule("/src/platform.ts");
+    assert.equal(OS, "windows");
+    assert.equal(joinPath("\\\\server\\share\\dir", "sub/file.tex"), "\\\\server\\share\\dir\\sub\\file.tex");
+    assert.equal(joinPath("C:\\Users\\demo\\", "paper/main.tex"), "C:\\Users\\demo\\paper\\main.tex");
+  } finally {
+    await winServer.close();
+    if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav);
+  }
+});
+
+test("openFile increments gotoTarget tick with line and clears stale gotoTarget without line", async () => {
+  await state().openFile("main.tex", 12, 3);
+  const first = state().gotoTarget;
+  assert.equal(first?.line, 12);
+  assert.equal(first?.col, 3);
+  await state().openFile("main.tex", 12, 3);
+  assert.ok((state().gotoTarget?.tick ?? 0) > (first?.tick ?? 0));
+  await state().openFile("other.tex");
+  assert.equal(state().gotoTarget, null);
+});
+
+test("insertSnippet preserves braces, backslashes, dollar signs, and snippet-like text from selection", async () => {
+  const { EditorState } = await load("@codemirror/state");
+  const { insertSnippet } = await load("/src/editor/commands.ts");
+  for (const sample of ["\\frac{1}{2} + $x$", "\\{x\\}", "${foo}", "#{1:bar}"]) {
+    let st = EditorState.create({ doc: sample, selection: { anchor: 0, head: sample.length } });
+    const fakeView = {
+      get state() { return st; },
+      dispatch(tr) { st = st.update(tr).state; },
+      focus() {},
+    };
+    insertSnippet(fakeView, "\\textbf{${SELECTION}}");
+    assert.equal(st.doc.toString(), `\\textbf{${sample}}`);
+  }
 });

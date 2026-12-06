@@ -14,7 +14,13 @@ export const IS_MAC = OS === "macos";
 
 /** Path separator for paths shown to the user and built in the UI. */
 export const SEP = OS === "windows" ? "\\" : "/";
-export const joinPath = (...parts: string[]) => parts.filter(Boolean).join(SEP).replace(/[\\/]+/g, SEP);
+export const joinPath = (...parts: string[]) => {
+  const joined = parts.filter(Boolean).join(SEP);
+  if (OS === "windows" && /^\\\\/.test(joined)) {
+    return "\\\\" + joined.slice(2).replace(/[\\/]+/g, SEP);
+  }
+  return joined.replace(/[\\/]+/g, SEP);
+};
 
 /** Where deleted files go. */
 export const TRASH = OS === "windows" ? "Recycle Bin" : "Trash";

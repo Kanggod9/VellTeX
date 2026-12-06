@@ -165,9 +165,9 @@ export default function Dashboard() {
             </thead>
             <tbody>
               {list.map((p) => (
-                <tr key={p.path} onDoubleClick={() => openProject(p.path)}>
+                <tr key={p.path} onDoubleClick={() => { if (p.exists) openProject(p.path); else toast("This folder no longer exists.", "error"); }}>
                   <td>
-                    <div className="pname" onClick={() => p.exists ? openProject(p.path) : toast("This folder no longer exists.", "error")}>{p.meta.name}</div>
+                    <div className="pname" onClick={(e) => { e.stopPropagation(); if (p.exists) openProject(p.path); else toast("This folder no longer exists.", "error"); }} onDoubleClick={(e) => e.stopPropagation()}>{p.meta.name}</div>
                     <div className="faint small">{p.meta.mainFile}{p.meta.tags.map((t) => <span key={t} className="chip" style={{ marginLeft: 6 }}>{t}</span>)}</div>
                   </td>
                   <td className="muted">{ENGINE_LABEL[p.meta.engine] ?? p.meta.engine}</td>
@@ -182,7 +182,7 @@ export default function Dashboard() {
                   <td className="muted">{fmtTime(p.modified)}</td>
                   <td>
                     <div className="actions">
-                      <button className="btn ghost icon small" title={`Show in ${FILE_MANAGER}`} onClick={() => openPath(p.path)}><FolderInput size={14} /></button>
+                      <button className="btn ghost icon small" title={`Show in ${FILE_MANAGER}`} onClick={() => openPath(p.path).catch((e) => toast(errMsg(e), "error"))}><FolderInput size={14} /></button>
                       <button className="btn ghost icon small" title="Rename" onClick={() => setDialog({ kind: "prompt", title: "Rename project", label: "New name", value: p.meta.name, onOk: (v) => act(() => api.renameProject(p.path, v)) })}><Pencil size={14} /></button>
                       <button className="btn ghost icon small" title="Duplicate" onClick={() => setDialog({ kind: "prompt", title: "Duplicate project", label: "Name of the copy", value: `${p.meta.name} (copy)`, onOk: (v) => act(() => api.duplicateProject(p.path, v), "Project duplicated.") })}><Copy size={14} /></button>
                       <button className="btn ghost icon small" title="Download as Overleaf-ready zip" onClick={async () => {

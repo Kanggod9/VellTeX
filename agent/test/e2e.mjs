@@ -34,7 +34,14 @@ child.on("error", disconnect);
 child.on("close", (code, signal) => disconnect(new Error(`MCP exited (${signal ?? code})`)));
 child.stdin.on("error", disconnect);
 rl.on("line", (line) => {
-  const msg = JSON.parse(line);
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch (error) {
+    disconnect(new Error(`Invalid JSON from MCP server: ${error.message}`));
+    return;
+  }
   const w = waiting.get(msg.id);
   if (w) {
     waiting.delete(msg.id);
@@ -48,7 +55,7 @@ function rpc(method, params) {
     const t = setTimeout(() => {
       waiting.delete(id);
       reject(new Error(`${method} timed out`));
-    }, 600_000);
+    }, 960_000);
     waiting.set(id, {
       resolve(msg) { clearTimeout(t); resolve(msg); },
       reject(error) { clearTimeout(t); reject(error); },

@@ -1,7 +1,7 @@
 {
   "name": "velltex",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "VellTeX: a fast, local, Overleaf-compatible LaTeX editor",
   "license": "MIT",
   "repository": {
@@ -14,11 +14,11 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit && node scripts/lint-strict.mjs",
     "test": "node --test --test-timeout=120000 tests/*.test.mjs",
     "test:templates": "node --test tests/templates.mjs",
     "test:cli": "cargo build --locked --manifest-path src-tauri/Cargo.toml --bin velltex-cli && node --test tests/cli-compile.mjs",
-    "check": "npm run lint && npm test && vite build && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --locked -- -D clippy::correctness -D clippy::suspicious && cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked"
+    "check": "npm run lint && npm test && vite build && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --locked -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

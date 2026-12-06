@@ -14,12 +14,21 @@ pub struct Snippet {
     pub text: String,
 }
 
+/// Strip Windows extended-length prefixes (`\\?\` and `\\?\UNC\`) without corrupting UNC paths.
+pub(crate) fn strip_win_verbatim(s: &str) -> String {
+    let b = s.as_bytes();
+    if b.len() >= 8 && b[..4] == *br"\\?\" && b[4..8].eq_ignore_ascii_case(b"UNC\\") {
+        return format!(r"\\{}", &s[8..]);
+    }
+    s.strip_prefix(r"\\?\").unwrap_or(s).to_string()
+}
+
 /// Path of the executable that serves MCP (this app's own executable).
 pub fn app_command() -> String {
     std::env::var("VELLTEX_APP")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string()))
+        .or_else(|| std::env::current_exe().ok().map(|p| strip_win_verbatim(&p.to_string_lossy())))
         .unwrap_or_else(|| "velltex".into())
 }
 
@@ -30,7 +39,10 @@ fn mcp_servers(exe: &str) -> String {
 /// `exe` quoted for a terminal: PowerShell/cmd on Windows, POSIX shells elsewhere.
 fn shell_quote(exe: &str) -> String {
     if cfg!(windows) {
-        if exe.contains([' ', '&', '(', ')', ';', '\'']) || exe.contains('\\') {
+        if exe.contains(['$', '`', '"', '%', '|', '^', '!']) {
+            // Single quotes in PowerShell prevent `$`/`` ` `` expansion; double single-quotes inside.
+            format!("'{}'", exe.replace('\'', "''"))
+        } else if exe.contains([' ', '&', '(', ')', ';', '\'']) || exe.contains('\\') {
             format!("\"{exe}\"")
         } else {
             exe.to_string()
@@ -46,7 +58,7 @@ pub fn snippets(exe: &str) -> Vec<Snippet> {
     let q = serde_json::to_string(exe).unwrap_or_default(); // quoted + escaped; valid in TOML basic strings too
     let sh = shell_quote(exe);
     // In PowerShell a quoted command must be invoked with `&`.
-    let run = if cfg!(windows) && sh.starts_with('"') { format!("& {sh}") } else { sh.clone() };
+    let run = if cfg!(windows) && (sh.starts_with('"') || sh.starts_with('\'')) { format!("& {sh}") } else { sh.clone() };
     vec![
         Snippet {
             id: "claude-code",
@@ -107,6 +119,16 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(shell_quote("/usr/bin/velltex"), "/usr/bin/velltex");
             assert_eq!(shell_quote("/home/a b/VellTeX.AppImage"), "'/home/a b/VellTeX.AppImage'");
+        }
+    }
+
+    #[test]
+    fn strip_win_verbatim_and_powershell_metachar_quoting() {
+        assert_eq!(strip_win_verbatim(r"\\?\UNC\server\share\velltex.exe"), r"\\server\share\velltex.exe");
+        assert_eq!(strip_win_verbatim(r"\\?\C:\VellTeX\velltex.exe"), r"C:\VellTeX\velltex.exe");
+        if cfg!(windows) {
+            let quoted = shell_quote(r"C:\Users\me$test\velltex.exe");
+            assert!(quoted.starts_with('\'') && quoted.ends_with('\''), "expected PowerShell single-quoted path, got {quoted}");
         }
     }
 }

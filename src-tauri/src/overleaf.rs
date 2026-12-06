@@ -456,7 +456,7 @@ pub fn check_compat(root: &Path) -> CompatReport {
             severity: "info".into(),
             file: None,
             line: None,
-            message: format!("Overleaf stores the compiler in its project settings, not in files."),
+            message: "Overleaf stores the compiler in its project settings, not in files.".to_string(),
             fix: format!("After uploading, set Menu → Compiler → {setting} on Overleaf."),
         });
     }

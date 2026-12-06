@@ -69,7 +69,7 @@ function render(range: MathRange): HTMLElement {
       throwOnError: false,
       strict: "ignore",
       trust: false,
-      macros: { ...katexMacros(), "\\R": "\\mathbb{R}", "\\N": "\\mathbb{N}", "\\Z": "\\mathbb{Z}", "\\C": "\\mathbb{C}" },
+      macros: { "\\R": "\\mathbb{R}", "\\N": "\\mathbb{N}", "\\Z": "\\mathbb{Z}", "\\C": "\\mathbb{C}", ...katexMacros() },
       maxExpand: 500,
     });
   } catch (e) {

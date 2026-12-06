@@ -82,6 +82,12 @@ pub(crate) fn check(src: &str, out: &mut Vec<RawDiag>) {
                     "verb" => {
                         i = skip_verb(src, i, end);
                     }
+                    "Verb" | "lstinline" => {
+                        i = skip_inline_verbatim(src, i, end, false);
+                    }
+                    "mintinline" => {
+                        i = skip_inline_verbatim(src, i, end, true);
+                    }
                     "begin" | "end" => {
                         let Some((env, name_end)) = read_env_name(src, i, end) else {
                             continue;
@@ -249,6 +255,72 @@ fn skip_verb(src: &str, mut i: usize, end: usize) -> usize {
         Some(k) => from + k + delim.len_utf8(),
         None => line_end,
     }
+}
+
+/// Skips `\Verb[opts]<d>...<d>`, `\lstinline[opts]<d>...<d>` / `{...}`, and
+/// `\mintinline[opts]{lang}<d>...<d>` / `{...}`.
+fn skip_inline_verbatim(src: &str, mut i: usize, end: usize, has_lang: bool) -> usize {
+    let b = src.as_bytes();
+    if i < end && b[i] == b'*' {
+        i += 1;
+    }
+    while i < end && matches!(b[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i < end && b[i] == b'[' {
+        let mut d = 0usize;
+        while i < end {
+            if b[i] == b'[' {
+                d += 1;
+            } else if b[i] == b']' {
+                d -= 1;
+                if d == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+    }
+    if has_lang {
+        while i < end && matches!(b[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i < end && b[i] == b'{' {
+            let mut d = 0usize;
+            while i < end {
+                if b[i] == b'{' {
+                    d += 1;
+                } else if b[i] == b'}' {
+                    d -= 1;
+                    if d == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    while i < end && matches!(b[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i < end && b[i] == b'{' {
+        let mut d = 0usize;
+        while i < end {
+            if b[i] == b'{' {
+                d += 1;
+            } else if b[i] == b'}' {
+                d -= 1;
+                if d == 0 {
+                    return i + 1;
+                }
+            }
+            i += 1;
+        }
+        return end;
+    }
+    skip_verb(src, i, end)
 }
 
 /// Number of groups (name + bodies) taken by a definition command, 0 if not one.

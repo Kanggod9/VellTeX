@@ -33,10 +33,13 @@ impl Options {
         while i < args.len() {
             match args[i].as_str() {
                 "--toolsets" | "--tools" => {
-                    groups = args.get(i + 1).cloned();
-                    i += 1;
+                    if let Some(val) = args.get(i + 1) {
+                        groups = Some(val.clone());
+                        i += 1;
+                    }
                 }
                 s if s.starts_with("--toolsets=") => groups = Some(s["--toolsets=".len()..].to_string()),
+                s if s.starts_with("--tools=") => groups = Some(s["--tools=".len()..].to_string()),
                 "--no-launch" => launch = false,
                 _ => {}
             }
@@ -77,7 +80,8 @@ impl Server {
     }
 
     fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
-        // Reuse the connection; on a transport error (VellTeX restarted), reconnect once.
+        // Reuse the connection; only retry once if connecting was refused BEFORE any request bytes
+        // were sent (VellTeX restarted), so non-idempotent tools are never re-executed on timeout.
         for attempt in 0..2 {
             let mut guard = self.conn.lock();
             if guard.is_none() {
@@ -89,8 +93,15 @@ impl Server {
             match inst.call(name, args) {
                 Ok(outcome) => return outcome,
                 Err(e) => {
-                    *self.conn.lock() = None;
-                    if attempt == 1 {
+                    let can_retry = attempt == 0 && e.downcast_ref::<crate::http::ConnectRefused>().is_some();
+                    // Only clear `self.conn` if it still holds the failed instance (avoid clobbering
+                    // a healthy connection concurrently established by another thread).
+                    let mut guard = self.conn.lock();
+                    if guard.as_ref().map(|c| (c.inst.pid, c.inst.port)) == Some((inst.inst.pid, inst.inst.port)) {
+                        *guard = None;
+                    }
+                    drop(guard);
+                    if !can_retry {
                         return Err(format!("lost the connection to VellTeX: {e}"));
                     }
                 }
@@ -193,15 +204,23 @@ pub fn run(opts: Options) -> i32 {
             continue;
         }
         match serde_json::from_str::<Value>(line) {
-            Ok(Value::Array(batch)) => batch.into_iter().for_each(|m| server.handle(m)),
+            Ok(Value::Array(batch)) if !batch.is_empty() => batch.into_iter().for_each(|m| server.handle(m)),
             Ok(msg @ Value::Object(_)) => server.handle(msg),
-            _ => server.error(&Value::Null, -32700, "Parse error"),
+            Ok(_) => server.error(&Value::Null, -32600, "Invalid Request"),
+            Err(_) => server.error(&Value::Null, -32700, "Parse error"),
         }
     }
-    // Input closed: answer the calls still running before exiting.
+    // Input closed: wait briefly for fast in-flight calls to finish without hanging indefinitely on
+    // long-running tools after the client exited.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let running: Vec<_> = std::mem::take(&mut *server.in_flight.lock());
     for h in running {
-        let _ = h.join();
+        while !h.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if h.is_finished() {
+            let _ = h.join();
+        }
     }
     0
 }
@@ -227,5 +246,7 @@ mod tests {
         let o = Options::from_args(&["--toolsets".into(), "core, pdf".into(), "--no-launch".into()]);
         assert_eq!(o.groups.unwrap(), vec!["core", "pdf"]);
         assert!(!o.launch);
+        let o2 = Options::from_args(&["--tools=core,pdf".into()]);
+        assert_eq!(o2.groups.unwrap(), vec!["core", "pdf"]);
     }
 }

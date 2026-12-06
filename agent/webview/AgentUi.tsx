@@ -1,5 +1,5 @@
 // The agent's visible footprint in the window: an activity indicator, and Settings → AI agents.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, Copy, Check } from "lucide-react";
 import { useAgentActivity } from "./bridge";
@@ -13,7 +13,7 @@ export function AgentActivity() {
   const [, tick] = useState(0);
   useEffect(() => {
     if (!last) return;
-    const t = window.setTimeout(() => tick((n) => n + 1), 6000);
+    const t = window.setTimeout(() => tick((n) => n + 1), 6050);
     return () => window.clearTimeout(t);
   }, [last?.at]);
   const recent = last && Date.now() - last.at < 6000;
@@ -33,13 +33,24 @@ interface AgentInfo { running: boolean; port: number | null; exe: string; discov
 
 function CopyBox({ text }: { text: string }) {
   const [done, setDone] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   return (
     <div className="agent-snippet">
       <pre>{text}</pre>
       <button
         className="btn ghost icon small"
         title="Copy"
-        onClick={() => navigator.clipboard.writeText(text).then(() => { setDone(true); window.setTimeout(() => setDone(false), 1500); })}
+        onClick={() => {
+          navigator.clipboard
+            .writeText(text)
+            .then(() => {
+              setDone(true);
+              if (timer.current !== null) window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setDone(false), 1500);
+            })
+            .catch(() => {});
+        }}
       >
         {done ? <Check size={14} /> : <Copy size={14} />}
       </button>
@@ -60,8 +71,9 @@ export function AgentSettings() {
 
   const toggle = async (on: boolean) => {
     try {
+      const next = await invoke<AgentInfo>("agent_set_enabled", { enabled: on });
+      setInfo(next);
       await s.setSettings({ agent: { enabled: on } });
-      setInfo(await invoke<AgentInfo>("agent_set_enabled", { enabled: on }));
     } catch (e) {
       s.toast(errMsg(e), "error");
     }

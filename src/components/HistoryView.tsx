@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Tag, RotateCcw, X } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg, type DiffLine, type HistoryEntry } from "../api";
 import { docs, flushDoc, replaceDocText } from "../docs";
+import { rebuildIndex } from "../editor/projectIndex";
 import { fmtTime } from "./ui";
 
 /** Overleaf-style history: versions of the current file on the right, diff against the current text. */
@@ -12,36 +13,63 @@ export default function HistoryView() {
   const [sel, setSel] = useState<HistoryEntry | null>(null);
   const [diff, setDiff] = useState<DiffLine[] | null>(null);
   const [onlyFile, setOnlyFile] = useState(true);
+  const listSeq = useRef(0);
 
   const reload = () => {
     if (!project) return;
-    api.historyList(project.path, onlyFile && activeFile ? activeFile : undefined).then(setEntries).catch((e) => toast(errMsg(e), "error"));
+    const seq = ++listSeq.current;
+    api.historyList(project.path, onlyFile && activeFile ? activeFile : undefined)
+      .then((res) => { if (seq === listSeq.current) setEntries(res); })
+      .catch((e) => { if (seq === listSeq.current) toast(errMsg(e), "error"); });
   };
-  useEffect(reload, [project?.path, activeFile, onlyFile]);
+  useEffect(() => {
+    setSel(null);
+    setDiff(null);
+    reload();
+  }, [project?.path, activeFile, onlyFile]);
 
   useEffect(() => {
-    if (!project || !sel) return setDiff(null);
-    api.historyDiff(project.path, sel.hash, null, sel.file).then(setDiff).catch((e) => toast(errMsg(e), "error"));
-  }, [sel]);
+    if (!project || !sel) {
+      setDiff(null);
+      return;
+    }
+    let cancelled = false;
+    setDiff(null);
+    api.historyDiff(project.path, sel.hash, null, sel.file)
+      .then((res) => { if (!cancelled) setDiff(res); })
+      .catch((e) => { if (!cancelled) toast(errMsg(e), "error"); });
+    return () => { cancelled = true; };
+  }, [project?.path, sel]);
 
   const changed = useMemo(() => diff?.filter((d) => d.kind !== "eq").length ?? 0, [diff]);
 
   const restore = async () => {
     if (!project || !sel) return;
-    const text = await api.historyGet(project.path, sel.hash);
+    let text: string;
+    try {
+      text = await api.historyGet(project.path, sel.hash);
+    } catch (e) {
+      toast(errMsg(e), "error");
+      return;
+    }
+    const target = sel;
     setDialog({
       kind: "confirm", title: "Restore this version?", okText: "Restore",
-      message: `${sel.file} will be replaced with the version from ${new Date(sel.ts).toLocaleString()}. The current text is kept in history, so you can undo this.`,
+      message: `${target.file} will be replaced with the version from ${new Date(target.ts).toLocaleString()}. The current text is kept in history, so you can undo this.`,
       onOk: async () => {
         try {
           // Save unsaved edits, then pin the current text as a labelled version: without the label,
           // the restore's own save (within 2 minutes) would overwrite that version in history.
-          if (docs.has(sel.file)) await flushDoc(project.path, sel.file);
-          await api.historyCheckpoint(project.path, sel.file, `Before restoring the version from ${new Date(sel.ts).toLocaleString()}`).catch(() => false);
-          await api.writeText(project.path, sel.file, text);
-          if (docs.has(sel.file)) replaceDocText(sel.file, text);
+          if (docs.has(target.file)) await flushDoc(project.path, target.file);
+          await api.historyCheckpoint(project.path, target.file, `Before restoring the version from ${new Date(target.ts).toLocaleString()}`).catch(() => false);
+          await api.writeText(project.path, target.file, text);
+          if (docs.has(target.file)) replaceDocText(target.file, text);
+          const st = useStore.getState();
           useStore.setState({ showHistory: false });
-          useStore.getState().openFile(sel.file);
+          st.openFile(target.file);
+          st.markDirty();
+          st.scheduleAutoCompile();
+          rebuildIndex(project.path, st.tree).catch(() => {});
           toast("Version restored.", "success");
         } catch (e) { toast(errMsg(e), "error"); }
       },
@@ -81,7 +109,13 @@ export default function HistoryView() {
           <div className="grow" />
           <button className="btn small" onClick={() => setDialog({
             kind: "prompt", title: "Label this version", label: "Label (e.g. 'Submitted to supervisor')", value: "", okText: "Add label",
-            onOk: (label) => project && api.historyLabel(project.path, label).then((n) => { toast(`Labelled ${n} files.`, "success"); reload(); }),
+            onOk: (label) => {
+              if (!project) return;
+              useStore.getState().saveAll()
+                .then(() => api.historyLabel(project.path, label))
+                .then((n) => { toast(`Labelled ${n} files.`, "success"); reload(); })
+                .catch((e) => toast(errMsg(e), "error"));
+            },
           })}><Tag size={13} /> Label version</button>
         </div>
         {entries.length === 0 && <div className="empty small">No saved versions yet.</div>}

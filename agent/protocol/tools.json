@@ -46,7 +46,8 @@
           "path": { "type": "string", "description": "Absolute path of the project folder, or a project name from list_projects." }
         },
         "required": ["path"]
-      }
+      },
+      "annotations": { "destructiveHint": true }
     },
     {
       "name": "create_project",
@@ -61,7 +62,8 @@
           "location": { "type": "string", "description": "Absolute parent folder; default: VellTeX's projects folder." }
         },
         "required": ["name"]
-      }
+      },
+      "annotations": { "destructiveHint": true }
     },
     {
       "name": "list_templates",
@@ -76,7 +78,8 @@
       "group": "core",
       "title": "Close project",
       "description": "Save everything and close the open project (back to the project dashboard).",
-      "inputSchema": { "type": "object", "properties": {} }
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
       "name": "project_settings",
@@ -93,7 +96,8 @@
           "spellLanguage": { "type": "string", "enum": ["en", "en-US", "en-GB", "en-CA", "en-AU"], "description": "Spell-check language for this project." },
           "addWords": { "type": "array", "items": { "type": "string" }, "description": "Words to add to the project's spelling dictionary." }
         }
-      }
+      },
+      "annotations": { "destructiveHint": true }
     },
     {
       "name": "list_files",
@@ -284,7 +288,8 @@
           "column": { "type": "integer", "minimum": 1 }
         },
         "required": ["file"]
-      }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
       "name": "insert_text",
@@ -316,7 +321,8 @@
           "endColumn": { "type": "integer", "minimum": 1, "description": "Default: end of endLine." }
         },
         "required": ["file", "startLine"]
-      }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
       "name": "pdf_info",
@@ -375,7 +381,7 @@
         },
         "required": ["file", "line"]
       },
-      "annotations": { "readOnlyHint": true }
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
       "name": "sync_to_source",
@@ -392,7 +398,7 @@
         },
         "required": ["page", "x", "y"]
       },
-      "annotations": { "readOnlyHint": true }
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
       "name": "check_file",
@@ -460,7 +466,8 @@
         "type": "object",
         "properties": { "label": { "type": "string" } },
         "required": ["label"]
-      }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false }
     },
     {
       "name": "git_status",
@@ -528,6 +535,7 @@
         },
         "required": ["format", "dest"]
       },
+      "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 600
     },
     {
@@ -545,6 +553,7 @@
         },
         "required": ["kind", "paths"]
       },
+      "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 600
     },
     {
@@ -574,7 +583,7 @@
         },
         "required": ["names"]
       },
-      "annotations": { "openWorldHint": true },
+      "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 900
     },
     {
@@ -596,7 +605,8 @@
           "patch": { "type": "object", "description": "Partial settings object (see get_settings for the shape)." }
         },
         "required": ["patch"]
-      }
+      },
+      "annotations": { "destructiveHint": true }
     },
     {
       "name": "show",
@@ -612,7 +622,8 @@
           "rightView": { "type": "string", "enum": ["pdf", "logs"] },
           "layout": { "type": "string", "enum": ["split", "editor", "pdf"] }
         }
-      }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     }
   ]
 }

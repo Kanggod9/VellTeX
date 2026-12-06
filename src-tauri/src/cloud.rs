@@ -11,8 +11,10 @@ pub struct CloudFolder {
     pub path: String,
 }
 
+type CloudFolderCache = Option<(std::time::Instant, Vec<CloudFolder>)>;
+
 pub fn detect_cloud_folders() -> Vec<CloudFolder> {
-    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<Option<(std::time::Instant, Vec<CloudFolder>)>>> =
+    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<CloudFolderCache>> =
         once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(None));
     if let Some((t, v)) = CACHE.lock().as_ref() {
         if t.elapsed() < std::time::Duration::from_secs(60) {

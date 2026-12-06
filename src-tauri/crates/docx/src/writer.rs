@@ -311,8 +311,13 @@ fn tokenize(src: &str) -> Vec<Tok> {
                         }
                         if k < n && c[k] == '{' {
                             let (s, e) = raw_group(&c, k);
-                            out.push(Tok::Verb(s));
-                            i = e;
+                            let has_macro_param = s.as_bytes().windows(2).any(|w| w[0] == b'#' && (b'1'..=b'9').contains(&w[1]));
+                            if has_macro_param {
+                                i = skip_ws_after_cmd(&c, i);
+                            } else {
+                                out.push(Tok::Verb(s));
+                                i = e;
+                            }
                         } else {
                             i = skip_ws_after_cmd(&c, i);
                         }
@@ -1659,13 +1664,13 @@ fn parse_bib(src: &str, strings: &mut HashMap<String, String>) -> Vec<BibEntry> 
 fn split_and(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let chars: Vec<char> = s.chars().collect();
-    let mut depth = 0;
+    let mut depth = 0i32;
     let mut start = 0;
     let mut k = 0;
     while k < chars.len() {
         match chars[k] {
             '{' => depth += 1,
-            '}' => depth -= 1,
+            '}' => depth = (depth - 1).max(0),
             c if c.is_whitespace() && depth == 0 && k + 4 < chars.len() => {
                 let w: String = chars[k + 1..k + 4].iter().collect();
                 if w.eq_ignore_ascii_case("and") && chars[k + 4].is_whitespace() {
@@ -1687,7 +1692,7 @@ fn split_and(s: &str) -> Vec<String> {
 fn split_words(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
     for c in s.chars() {
         match c {
             '{' => {
@@ -1695,7 +1700,7 @@ fn split_words(s: &str) -> Vec<String> {
                 cur.push(c);
             }
             '}' => {
-                depth -= 1;
+                depth = (depth - 1).max(0);
                 cur.push(c);
             }
             c if c.is_whitespace() && depth == 0 => {
@@ -1714,12 +1719,12 @@ fn split_words(s: &str) -> Vec<String> {
 
 /// (first names, last name) of a BibTeX name.
 fn split_name(name: &str) -> (String, String) {
-    let mut depth = 0;
+    let mut depth = 0i32;
     let mut parts: Vec<String> = vec![String::new()];
     for c in name.chars() {
         match c {
             '{' => depth += 1,
-            '}' => depth -= 1,
+            '}' => depth = (depth - 1).max(0),
             ',' if depth == 0 => {
                 parts.push(String::new());
                 continue;
@@ -2058,7 +2063,7 @@ fn image_info(d: &[u8]) -> Option<ImgInfo> {
         while k + 8 <= d.len() {
             let len = be32(d, k)? as usize;
             let ty = &d[k + 4..k + 8];
-            if ty == b"pHYs" && len >= 9 && k.checked_add(17).map_or(false, |e| e <= d.len()) {
+            if ty == b"pHYs" && len >= 9 && k.checked_add(17).is_some_and(|e| e <= d.len()) {
                 let x = be32(d, k + 8)? as f64;
                 let y = be32(d, k + 12)? as f64;
                 if d[k + 16] == 1 && x > 0.0 && y > 0.0 {
@@ -2252,7 +2257,7 @@ fn escape_bib_percent(s: &str) -> String {
         if c == '\\' {
             bs += 1;
             out.push(c);
-        } else if c == '%' && bs % 2 == 0 {
+        } else if c == '%' && bs.is_multiple_of(2) {
             out.push('\\');
             out.push('%');
             bs = 0;
@@ -2282,13 +2287,12 @@ fn sanitize_hyperlink_url(raw: &str) -> Option<String> {
         r
     } else if let Some(r) = lower.strip_prefix("ftp://") {
         r
-    } else if let Some(r) = lower.strip_prefix("mailto:") {
+    } else {
+        let r = lower.strip_prefix("mailto:")?;
         if r.is_empty() {
             return None;
         }
         r
-    } else {
-        return None;
     };
     if !lower.starts_with("mailto:") && (rest.is_empty() || rest.starts_with('/')) {
         return None;
@@ -2642,8 +2646,8 @@ impl<'a> Conv<'a> {
 
     fn bump_section(&mut self, level: usize) {
         self.sec[level] = self.sec[level].saturating_add(1);
-        for l in level + 1..7 {
-            self.sec[l] = 0;
+        for slot in self.sec.iter_mut().skip(level + 1) {
+            *slot = 0;
         }
         let reset: Vec<String> = self.within.iter().filter(|(_, w)| **w >= level).map(|(c, _)| c.clone()).collect();
         for c in reset {
@@ -2707,11 +2711,11 @@ impl<'a> Conv<'a> {
 fn split_top(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
     for c in s.chars() {
         match c {
             '{' | '[' => depth += 1,
-            '}' | ']' => depth -= 1,
+            '}' | ']' => depth = (depth - 1).max(0),
             ',' if depth == 0 => {
                 out.push(std::mem::take(&mut cur));
                 continue;
@@ -2815,11 +2819,11 @@ fn list_level(label: &str, bullet: bool, ilvl: u32) -> Option<(u32, String, Stri
 
 fn split_authors(toks: &[Tok]) -> Vec<Vec<Tok>> {
     let mut out = vec![Vec::new()];
-    let mut depth = 0;
+    let mut depth = 0i32;
     for t in toks {
         match t {
             Tok::Open => depth += 1,
-            Tok::Close => depth -= 1,
+            Tok::Close => depth = (depth - 1).max(0),
             Tok::Cmd(c) if depth == 0 && (c == "and" || c == "And" || c == "AND") => {
                 out.push(Vec::new());
                 continue;
@@ -3043,24 +3047,52 @@ impl<'a> Conv<'a> {
                     if toks.get(i + 1) == Some(&Tok::Ch('$')) {
                         let start = i + 2;
                         let mut j = start;
-                        while j + 1 < n && !(toks[j] == Tok::Ch('$') && toks[j + 1] == Tok::Ch('$')) {
+                        let mut depth = 0usize;
+                        let mut found = false;
+                        while j < n {
+                            if depth == 0 && toks[j] == Tok::Par {
+                                break;
+                            }
+                            if depth == 0 && j + 1 < n && toks[j] == Tok::Ch('$') && toks[j + 1] == Tok::Ch('$') {
+                                found = true;
+                                break;
+                            }
+                            match toks[j] {
+                                Tok::Open => depth += 1,
+                                Tok::Close => depth = depth.saturating_sub(1),
+                                _ => {}
+                            }
                             j += 1;
                         }
-                        let end = if j + 1 < n { j } else { n };
-                        let src = math_src(&toks[start.min(end)..end]);
-                        if st.safe_inline || st.inline_only {
-                            self.inline_math(&src, b);
+                        if found {
+                            let src = math_src(&toks[start.min(j)..j]);
+                            if st.safe_inline || st.inline_only {
+                                self.inline_math(&src, b);
+                            } else {
+                                self.display("displaymath", &src, st, b);
+                            }
+                            i = (j + 2).min(n);
                         } else {
-                            self.display("displaymath", &src, st, b);
+                            self.warn("An unmatched $$ was kept as text.");
+                            b.text("$$", st.fmt);
+                            i += 2;
                         }
-                        i = (end + 2).min(n);
                     } else {
                         let start = i + 1;
                         let mut j = start;
-                        while j < n && toks[j] != Tok::Ch('$') && toks[j] != Tok::Par {
+                        let mut depth = 0usize;
+                        while j < n {
+                            if depth == 0 && (toks[j] == Tok::Ch('$') || toks[j] == Tok::Par) {
+                                break;
+                            }
+                            match toks[j] {
+                                Tok::Open => depth += 1,
+                                Tok::Close => depth = depth.saturating_sub(1),
+                                _ => {}
+                            }
                             j += 1;
                         }
-                        if j < n && toks[j] == Tok::Ch('$') {
+                        if j < n && depth == 0 && toks[j] == Tok::Ch('$') {
                             let src = math_src(&toks[start..j]);
                             self.inline_math(&src, b);
                             i = j + 1;
@@ -3116,10 +3148,8 @@ impl<'a> Conv<'a> {
                 }
                 Tok::Begin(name) => {
                     let j = match_end(toks, i, name);
-                    if j >= toks.len() {
-                        if !st.safe_inline {
-                            self.warn(format!("\\begin{{{name}}} has no matching \\end."));
-                        }
+                    if j >= toks.len() && !st.safe_inline {
+                        self.warn(format!("\\begin{{{name}}} has no matching \\end."));
                     }
                     if !st.safe_inline {
                         let name = name.clone();
@@ -3315,7 +3345,8 @@ impl<'a> Conv<'a> {
             return;
         }
         if let Some(level) = sec_level(name) {
-            self.heading(level, toks, i, st, b);
+            let force_unnumbered = matches!(name, "addchap" | "addsec");
+            self.heading(level, force_unnumbered, toks, i, st, b);
             return;
         }
         if accent_table(name).is_some() {
@@ -3492,6 +3523,7 @@ impl<'a> Conv<'a> {
                 opt(toks, i);
             }
             "href" => {
+                opt(toks, i);
                 let url = match toks.get(*i) {
                     Some(Tok::Verb(s)) => {
                         *i += 1;
@@ -3810,8 +3842,8 @@ impl<'a> Conv<'a> {
         b.push(Inline::Note(nb.blocks));
     }
 
-    fn heading(&mut self, level: usize, toks: &[Tok], i: &mut usize, st: &mut St, b: &mut Builder) {
-        let starred = star(toks, i);
+    fn heading(&mut self, level: usize, force_unnumbered: bool, toks: &[Tok], i: &mut usize, st: &mut St, b: &mut Builder) {
+        let starred = star(toks, i) || force_unnumbered;
         opt(toks, i);
         let title = arg(toks, i);
         b.flush(st);
@@ -4179,9 +4211,9 @@ impl<'a> Conv<'a> {
                 names.push(format!("{p}{e}"));
             }
             if matches!(ext.as_str(), "pdf" | "eps" | "ps" | "svg") {
-                let stem = &p[..p.len() - ext.len() - 1];
-                for e in [".png", ".jpg"] {
-                    names.push(format!("{stem}{e}"));
+                for e in ["png", "jpg"] {
+                    let swapped = Path::new(p).with_extension(e);
+                    names.push(swapped.to_string_lossy().to_string());
                 }
             }
         }
@@ -4857,8 +4889,7 @@ impl<'a> Conv<'a> {
         let mut i = 0;
         let note = opt(body, &mut i).map(|n| n.to_vec());
         let label_fmt = if t.style == ThmStyle::Remark { Fmt { i: true, ..Fmt::default() } } else { Fmt { b: true, ..Fmt::default() } };
-        let mut lst = St::default();
-        lst.fmt = label_fmt;
+        let lst = St { fmt: label_fmt, ..St::default() };
         let title = self.inlines(&t.title, &lst);
         b.cur.extend(title);
         if t.numbered && !st.in_note {
@@ -4930,6 +4961,7 @@ impl<'a> Conv<'a> {
         let mut body_rows: Vec<Vec<Tok>> = Vec::new();
         let mut last_foot: Vec<Vec<Tok>> = Vec::new();
         let mut seg: Vec<Vec<Tok>> = Vec::new();
+        let mut seg_captions: Vec<Vec<Tok>> = Vec::new();
         let mut captions: Vec<Vec<Tok>> = Vec::new();
         for row in rows_toks {
             // a marker (\endhead, ...) ends the segment; tokens after it start the next one
@@ -4953,27 +4985,39 @@ impl<'a> Conv<'a> {
                 let (clean, _) = strip_rules(&piece);
                 let has_caption = clean.iter().any(|t| matches!(t, Tok::Cmd(c) if c == "caption"));
                 if has_caption {
-                    captions.push(clean.clone());
+                    seg_captions.push(clean.clone());
                 } else if clean.iter().any(|t| !matches!(t, Tok::Space | Tok::Par)) {
                     seg.push(clean);
                 }
                 if let Some(m) = marker {
                     match m.as_str() {
-                        "endfirsthead" => header_rows.append(&mut seg),
+                        "endfirsthead" => {
+                            header_rows.append(&mut seg);
+                            captions.append(&mut seg_captions);
+                        }
                         "endhead" => {
                             if has_firsthead {
                                 seg.clear();
+                                seg_captions.clear();
                             } else {
                                 header_rows.append(&mut seg);
+                                captions.append(&mut seg_captions);
                             }
                         }
-                        "endfoot" => seg.clear(),
-                        _ => last_foot.append(&mut seg),
+                        "endfoot" => {
+                            seg.clear();
+                            seg_captions.clear();
+                        }
+                        _ => {
+                            last_foot.append(&mut seg);
+                            captions.append(&mut seg_captions);
+                        }
                     }
                 }
             }
         }
         body_rows.append(&mut seg);
+        captions.append(&mut seg_captions);
         for c in captions {
             let mut k = 0;
             while k < c.len() && !matches!(&c[k], Tok::Cmd(s) if s == "caption") {
@@ -5015,8 +5059,8 @@ impl<'a> Conv<'a> {
                     g += vspan as usize;
                     continue;
                 }
-                for col in g..g + span as usize {
-                    vm[col] = (0, 1);
+                for slot in vm.iter_mut().skip(g).take(span as usize) {
+                    *slot = (0, 1);
                 }
                 let mut cb = Builder::default();
                 let mut cst = St {
@@ -5049,8 +5093,8 @@ impl<'a> Conv<'a> {
                 cells.push(Cell { span, vmerge, blocks });
                 g += span as usize;
             }
-            for col in g..vm.len() {
-                vm[col] = (0, 1);
+            for slot in vm.iter_mut().skip(g) {
+                *slot = (0, 1);
             }
             ncols = ncols.max(g);
             rows.push(Row { cells, header: ri < nheader });
@@ -5087,9 +5131,9 @@ impl<'a> Conv<'a> {
             if flex && fixed < avail as i64 {
                 let nflex = cols.iter().filter(|c| c.2).count().max(1) as i64;
                 let flex_w = ((avail as i64 - fixed) / nflex).clamp(144, TW as i64) as i32;
-                for c in 0..ncols {
+                for (c, gw) in grid.iter_mut().enumerate().take(ncols) {
                     if cols.get(c).map(|x| x.2).unwrap_or(false) {
-                        grid[c] = flex_w;
+                        *gw = flex_w;
                     }
                 }
             }
@@ -5694,7 +5738,11 @@ impl<'m> Emitter<'m> {
                     o.push_str("<w:vAlign w:val=\"center\"/>");
                 }
                 o.push_str("</w:tcPr>");
-                self.blocks(&c.blocks, note, o);
+                if self.depth >= MAX_EMIT_DEPTH || c.blocks.is_empty() {
+                    o.push_str("<w:p/>");
+                } else {
+                    self.blocks(&c.blocks, note, o);
+                }
                 o.push_str("</w:tc>");
             }
             o.push_str("</w:tr>");
@@ -5743,14 +5791,15 @@ impl<'a> Conv<'a> {
         let has_note_rels = !em.note_rels.items.is_empty();
         drop(em);
 
-        let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
-        parts.push(("[Content_Types].xml".into(), content_types().into_bytes()));
-        parts.push(("_rels/.rels".into(), ROOT_RELS.as_bytes().to_vec()));
-        parts.push(("word/document.xml".into(), doc.into_bytes()));
-        parts.push(("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()));
-        parts.push(("word/styles.xml".into(), styles_xml().into_bytes()));
-        parts.push(("word/numbering.xml".into(), self.numbering_xml().into_bytes()));
-        parts.push(("word/footnotes.xml".into(), footnotes.into_bytes()));
+        let mut parts: Vec<(String, Vec<u8>)> = vec![
+            ("[Content_Types].xml".into(), content_types().into_bytes()),
+            ("_rels/.rels".into(), ROOT_RELS.as_bytes().to_vec()),
+            ("word/document.xml".into(), doc.into_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
+            ("word/styles.xml".into(), styles_xml().into_bytes()),
+            ("word/numbering.xml".into(), self.numbering_xml().into_bytes()),
+            ("word/footnotes.xml".into(), footnotes.into_bytes()),
+        ];
         if has_note_rels {
             parts.push(("word/_rels/footnotes.xml.rels".into(), note_rels.into_bytes()));
         }
@@ -5983,7 +6032,7 @@ mod tests {
         assert_eq!(t[0], Tok::Ch('a'));
         assert!(t.contains(&Tok::Cmd("%".into())));
         assert!(t.contains(&Tok::Par));
-        assert!(!t.iter().any(|x| *x == Tok::Ch('m')), "comment text removed: {t:?}");
+        assert!(!t.contains(&Tok::Ch('m')), "comment text removed: {t:?}");
         // control word eats following spaces
         let k = t.iter().position(|x| *x == Tok::Cmd("foo".into())).unwrap();
         assert_eq!(t[k + 1], Tok::Ch('e'));
@@ -6585,5 +6634,24 @@ mod tests {
         // \title / \author not double-parsed with duplicate unresolved_refs
         let (_, w) = doc("\\title{T \\ref{m}}\\begin{document}\\maketitle\\end{document}");
         assert!(w.iter().any(|x| x.contains("1 cross-reference")), "{w:?}");
+
+        // Nested math inside \text{...} inside inline $...$ keeps the full formula intact
+        let (d, _) = doc("\\begin{document}$f(x) = 0 \\text{ for $x > 0$}$\\end{document}");
+        assert!(d.contains("m:oMath") && d.contains("for ") && !text(&d).contains("text{"), "{d}");
+
+        // \href with optional argument and \url inside macro parameter #1
+        let (d, _) = doc("\\newcommand{\\myurl}[1]{\\url{#1}}\\begin{document}\\href[pdfnewwindow=true]{https://example.com}{Link} \\myurl{https://example.org}\\end{document}");
+        let t = text(&d);
+        assert!(t.contains("Link") && t.contains("https://example.org"), "{t}");
+
+        // KOMA-Script \addsec is unnumbered
+        let (d, _) = doc("\\begin{document}\\addsec{Unnumbered}\\end{document}");
+        let t = text(&d);
+        assert!(t.contains("Unnumbered") && !t.contains("1 Unnumbered"), "{t}");
+
+        // longtable \endhead caption does not duplicate \endfirsthead caption
+        let (d, _) = doc("\\begin{document}\\begin{longtable}{ll}\\caption{Once}\\\\\\endfirsthead\\caption{Once (cont.)}\\\\\\endhead a & b\\\\\\end{longtable}\\end{document}");
+        let t = text(&d);
+        assert_eq!(t.matches("Once").count(), 1, "{t}");
     }
 }

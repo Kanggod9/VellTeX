@@ -16,10 +16,24 @@ import urllib.request
 
 def instance():
     folder = pathlib.Path.home() / ".velltex" / "agent" / "instances"
-    found = [json.loads(p.read_text()) for p in folder.glob("*.json")]
-    if not found:
-        sys.exit("VellTeX is not running (or agent access is off in Settings -> AI agents).")
-    return max(found, key=lambda i: i["started"])
+    found = []
+    for p in folder.glob("*.json"):
+        try:
+            found.append(json.loads(p.read_text()))
+        except Exception:
+            continue
+    for inst in sorted(found, key=lambda i: i.get("started", 0), reverse=True):
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{inst['port']}/v1/hello",
+                headers={"Authorization": f"Bearer {inst['token']}"},
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                if r.status == 200:
+                    return inst
+        except Exception:
+            continue
+    sys.exit("VellTeX is not running (or agent access is off in Settings -> AI agents).")
 
 
 INST = instance()
