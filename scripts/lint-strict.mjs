@@ -6,7 +6,8 @@
 //     and a sound updater configuration (release public key, https endpoint, signed versions).
 //  3. Strict validation of agent/protocol/tools.json (names, groups, plain JSON Schema, annotations)
 //     and 1-to-1 parity with agent/webview/handlers.ts.
-//  4. Every invoke("...") call in src/ and agent/webview/ matches a registered Tauri command in main.rs.
+//  4. Every invoke("...") call in src/ and agent/webview/ matches a registered Tauri command in main.rs,
+//     and every Tauri plugin function used in src/ is granted by src-tauri/capabilities.
 //  5. Static security & cross-platform anti-pattern rules across TS/TSX and Rust sources.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -185,6 +186,49 @@ if (!registryMatch) {
       const cmd = match[1];
       if (!registered.has(cmd)) {
         fail("ipc", `${file}: invoke("${cmd}") is not registered in src-tauri/src/main.rs`);
+      }
+    }
+  }
+}
+
+// 4b. Every plugin function the window calls must be granted by src-tauri/capabilities: a missing
+// permission only shows up when someone clicks ("Command plugin:opener|open_path not allowed by ACL").
+// For each plugin: the permission each function needs and what the plugin's `:default` set grants.
+const PLUGIN_PERMISSIONS = {
+  "@tauri-apps/plugin-opener": {
+    plugin: "opener",
+    defaults: ["allow-open-url", "allow-reveal-item-in-dir", "allow-default-urls"],
+    needs: { openUrl: "allow-open-url", openPath: "allow-open-path", revealItemInDir: "allow-reveal-item-in-dir" },
+  },
+  "@tauri-apps/plugin-dialog": {
+    plugin: "dialog",
+    defaults: ["allow-open", "allow-save", "allow-message"],
+    needs: { open: "allow-open", save: "allow-save", message: "allow-message", ask: "allow-message", confirm: "allow-message" },
+  },
+};
+const granted = new Set();
+for (const name of readdirSync(join(root, "src-tauri/capabilities")).filter((f) => f.endsWith(".json"))) {
+  const cap = JSON.parse(readUtf8(`src-tauri/capabilities/${name}`));
+  if (!(cap.windows ?? []).some((w) => w === "main" || w === "*")) continue;
+  for (const p of cap.permissions ?? []) granted.add(typeof p === "string" ? p : p.identifier);
+}
+for (const spec of Object.values(PLUGIN_PERMISSIONS)) {
+  if (granted.has(`${spec.plugin}:default`)) for (const d of spec.defaults) granted.add(`${spec.plugin}:${d}`);
+}
+for (const file of walkFiles("src", [".ts", ".tsx"])) {
+  for (const m of readUtf8(file).matchAll(/import\s*\{([^}]*)\}\s*from\s*"(@tauri-apps\/plugin-[a-z-]+)"/g)) {
+    const spec = PLUGIN_PERMISSIONS[m[2]];
+    if (!spec) {
+      fail("acl", `${file}: add the permissions of ${m[2]} to PLUGIN_PERMISSIONS in scripts/lint-strict.mjs`);
+      continue;
+    }
+    for (const part of m[1].split(",").map((s) => s.trim())) {
+      if (!part || part.startsWith("type ")) continue;
+      const fn = part.split(/\s+as\s+/)[0];
+      const need = spec.needs[fn];
+      if (!need) fail("acl", `${file}: add ${fn} from ${m[2]} to PLUGIN_PERMISSIONS in scripts/lint-strict.mjs`);
+      else if (!granted.has(`${spec.plugin}:${need}`)) {
+        fail("acl", `${file}: ${fn}() needs "${spec.plugin}:${need}", which src-tauri/capabilities does not grant the main window`);
       }
     }
   }

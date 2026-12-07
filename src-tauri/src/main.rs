@@ -52,6 +52,7 @@ fn main() {
             rename_path,
             delete_path,
             import_paths,
+            open_folder,
             compile,
             cancel_compile,
             clean_build,

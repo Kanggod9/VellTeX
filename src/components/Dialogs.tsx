@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openUrl, openPath } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, AlertTriangle, Info, Cloud, GitBranch, FileArchive, Package, Image as ImageIcon } from "lucide-react";
 import { useStore, ENGINE_LABEL, type Dialog as D } from "../store";
 import { api, errMsg, type CompatReport, type TemplateInfo, type WordCount } from "../api";
@@ -327,7 +327,7 @@ function GeneralSettings() {
         </>
       ) : null}
       <label>Build cache</label>
-      <div className="row"><span className="faint grow small">{s.env?.buildRoot}</span><button className="btn small" onClick={() => s.env && openPath(s.env.buildRoot)}>Open</button></div>
+      <div className="row"><span className="faint grow small">{s.env?.buildRoot}</span><button className="btn small" onClick={() => s.env && api.openFolder(s.env.buildRoot).catch((e) => s.toast(errMsg(e), "error"))}>Open</button></div>
     </div>
   );
 }

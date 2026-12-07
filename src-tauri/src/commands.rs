@@ -470,6 +470,16 @@ pub async fn import_paths(path: String, target_dir: String, sources: Vec<String>
     Ok(tokio::task::spawn_blocking(move || project::import_paths(&r, &target_dir, &src)).await??)
 }
 
+/// Shows a folder (a project, the build folder) in Explorer, Finder or the file manager. The window
+/// can open folders only this way: it has no permission for the opener plugin's `open_path`, which
+/// would open (and so run) any file.
+#[tauri::command]
+pub async fn open_folder(path: String) -> CmdResult<()> {
+    let dir = crate::util::folder_to_open(&path)?;
+    tokio::task::spawn_blocking(move || tauri_plugin_opener::open_path(&dir, None::<&str>)).await??;
+    Ok(())
+}
+
 // ------------------------------------------------------------------ compile
 
 fn is_build_output(p: &Path) -> bool {

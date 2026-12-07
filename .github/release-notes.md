@@ -1,9 +1,9 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.8
+### What's new in 0.1.9
 
-* **AI agents always use the newest VellTeX.** The MCP server that agents (Claude Code, Codex, Cursor, Gemini CLI, …) start now follows the newest installed release: it connects to a release in preference to a development build, starts the installed release when VellTeX is not running, and takes its tool list from the running app, so agents keep working across updates without changing their configuration.
-* **Windows:** agents now run `%USERPROFILE%\.velltex\agent\bin\velltex-mcp.exe`, a copy of VellTeX that it refreshes after every update, so an update no longer disconnects running agents. **Settings → AI agents** shows the new command; if you added VellTeX to an agent before, replace the old path with this one once.
+* **Opening project folders works again.** *Show in File Explorer* (Finder, file manager) on the projects page, *Show project folder* in the editor menu and *Open* next to the build cache in Settings now open the folder. Before, the first showed "not allowed by ACL" and the other two did nothing.
+* VellTeX's window can now only open folders, never run a file, and a check in the build makes sure every button the window uses has the permission it needs.
 
 ### Downloads
 

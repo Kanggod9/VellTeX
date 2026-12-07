@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
 import {
   Plus, FolderOpen, FileArchive, GitBranch, Search, Archive, Clock, Layers, Cloud, Settings as Gear, Copy,
   Download, Trash2, Pencil, ArchiveRestore, FolderInput, CheckCircle2, AlertTriangle, LayoutTemplate, FileText,
@@ -182,7 +181,7 @@ export default function Dashboard() {
                   <td className="muted">{fmtTime(p.modified)}</td>
                   <td>
                     <div className="actions">
-                      <button className="btn ghost icon small" title={`Show in ${FILE_MANAGER}`} onClick={() => openPath(p.path).catch((e) => toast(errMsg(e), "error"))}><FolderInput size={14} /></button>
+                      <button className="btn ghost icon small" title={`Show in ${FILE_MANAGER}`} onClick={() => api.openFolder(p.path).catch((e) => toast(errMsg(e), "error"))}><FolderInput size={14} /></button>
                       <button className="btn ghost icon small" title="Rename" onClick={() => setDialog({ kind: "prompt", title: "Rename project", label: "New name", value: p.meta.name, onOk: (v) => act(() => api.renameProject(p.path, v)) })}><Pencil size={14} /></button>
                       <button className="btn ghost icon small" title="Duplicate" onClick={() => setDialog({ kind: "prompt", title: "Duplicate project", label: "Name of the copy", value: `${p.meta.name} (copy)`, onOk: (v) => act(() => api.duplicateProject(p.path, v), "Project duplicated.") })}><Copy size={14} /></button>
                       <button className="btn ghost icon small" title="Download as Overleaf-ready zip" onClick={async () => {

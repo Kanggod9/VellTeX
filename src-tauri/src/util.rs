@@ -498,6 +498,19 @@ pub fn is_text_file(p: &Path) -> bool {
     }
 }
 
+/// A folder the `open_folder` command may show in the file manager: an existing absolute folder that
+/// is not an application bundle (opening a macOS `.app` folder would start the program, not show it).
+pub fn folder_to_open(p: &str) -> anyhow::Result<PathBuf> {
+    let pb = PathBuf::from(p);
+    if !pb.is_absolute() || !pb.is_dir() {
+        anyhow::bail!("folder not found: {p}");
+    }
+    if pb.join("Contents").join("Info.plist").is_file() {
+        anyhow::bail!("{p} is an application, not a folder");
+    }
+    Ok(pb)
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -527,6 +540,20 @@ mod tests {
         #[cfg(unix)]
         assert!(resolve_in(root, "/etc/passwd").is_err());
         assert_eq!(resolve_in(root, "./a/b.tex").unwrap(), Path::new("C:/proj/a/b.tex"));
+    }
+
+    #[test]
+    fn folder_to_open_accepts_only_real_folders() {
+        let tmp = std::env::temp_dir().join(format!("vt_test_openfolder_{}", now_ms()));
+        std::fs::create_dir_all(tmp.join("Tool.app").join("Contents")).unwrap();
+        std::fs::write(tmp.join("Tool.app").join("Contents").join("Info.plist"), "<plist/>").unwrap();
+        std::fs::write(tmp.join("main.tex"), "x").unwrap();
+        assert_eq!(folder_to_open(&tmp.to_string_lossy()).unwrap(), tmp);
+        assert!(folder_to_open(&tmp.join("main.tex").to_string_lossy()).is_err(), "a file");
+        assert!(folder_to_open(&tmp.join("missing").to_string_lossy()).is_err(), "a missing folder");
+        assert!(folder_to_open("relative").is_err(), "a relative path");
+        assert!(folder_to_open(&tmp.join("Tool.app").to_string_lossy()).is_err(), "an app bundle");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -149,6 +149,8 @@ export const api = {
   renamePath: (path: string, from: string, to: string) => invoke<void>("rename_path", { path, from, to }),
   deletePath: (path: string, file: string) => invoke<void>("delete_path", { path, file }),
   importPaths: (path: string, targetDir: string, sources: string[]) => invoke<string[]>("import_paths", { path, targetDir, sources }),
+  /** Shows a folder in Explorer / Finder / the file manager (folders only). */
+  openFolder: (path: string) => invoke<void>("open_folder", { path }),
 
   compile: (path: string, options: CompileOptions) => invoke<CompileResult>("compile", { path, options }),
   cancelCompile: (path: string) => invoke<boolean>("cancel_compile", { path }),

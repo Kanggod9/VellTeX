@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { save as saveDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Files, Search, GitBranch, Sparkles, Package, BookMarked, Settings as Gear, HelpCircle, History as HistoryIcon,
   Columns2, Share2, PanelLeft, FileText, Home,
@@ -116,7 +116,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     { label: "Save as template…", onClick: () => s.setDialog({ kind: "prompt", title: "Save as template", label: "Template name", value: project.meta.name, onOk: (name) => s.saveAll().then(() => api.saveAsTemplate(project.path, name, "My templates", "")).then(() => s.toast("Template saved.", "success")).catch((e) => s.toast(errMsg(e), "error")) }) },
     { divider: true },
     { label: "Word count", onClick: () => s.setDialog({ kind: "wordcount" }) },
-    { label: "Show project folder", onClick: () => openPath(project.path) },
+    { label: "Show project folder", onClick: () => api.openFolder(project.path).catch((e) => s.toast(errMsg(e), "error")) },
     { label: "Project settings…", onClick: () => s.setDialog({ kind: "settings", tab: "project" }) },
     { divider: true },
     { label: "Back to projects", onClick: backToProjects },
