@@ -91,8 +91,8 @@ impl Server {
     }
 
     /// Adopt the catalogue of the running VellTeX `c`; returns whether it differed. Announces the
-    /// change to a host that has already listed the tools.
-    fn adopt_catalog(&self, c: &Conn) -> bool {
+    /// change to a host that has already listed the tools when `notify` is true.
+    fn adopt_catalog(&self, c: &Conn, notify: bool) -> bool {
         let Ok(cat) = c.catalog() else { return false };
         let changed = {
             let mut cur = self.catalog.lock();
@@ -103,7 +103,7 @@ impl Server {
                 true
             }
         };
-        if changed && self.listed.load(Ordering::SeqCst) {
+        if notify && changed && self.listed.load(Ordering::SeqCst) {
             self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
         }
         changed
@@ -111,7 +111,8 @@ impl Server {
 
     fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
         // Reuse the connection; only retry once if connecting was refused BEFORE any request bytes
-        // were sent (VellTeX restarted), so non-idempotent tools are never re-executed on timeout.
+        // were sent (VellTeX restarted), or if an older pinned instance returned `unknown tool`
+        // while a newer preferred instance is now available.
         for attempt in 0..2 {
             let mut guard = self.conn.lock();
             let fresh = guard.is_none();
@@ -122,10 +123,20 @@ impl Server {
             let inst = Conn { inst: c.inst.clone() };
             drop(guard); // don't hold the lock during a long call (compile)
             if fresh {
-                self.adopt_catalog(&inst);
+                self.adopt_catalog(&inst, true);
             }
             let timeout = tools::timeout_secs_in(&self.catalog(), name);
             match inst.call_with_timeout(name, args, timeout) {
+                Ok(Err(ref msg)) if attempt == 0 && msg.starts_with("unknown tool") => {
+                    // A newer release may have started while `self.conn` was pinned to an older window.
+                    if let Some(better) = client::find() {
+                        if (better.inst.pid, better.inst.port) != (inst.inst.pid, inst.inst.port) {
+                            *self.conn.lock() = Some(better);
+                            continue;
+                        }
+                    }
+                    return Err(msg.clone());
+                }
                 Ok(outcome) => return outcome,
                 Err(e) => {
                     let can_retry = attempt == 0 && e.downcast_ref::<crate::http::ConnectRefused>().is_some();
@@ -171,7 +182,13 @@ impl Server {
             "tools/list" => {
                 // Use the running VellTeX's catalogue when it already runs (never start it here).
                 if let Some(c) = client::find() {
-                    self.adopt_catalog(&c);
+                    // Don't emit a redundant `list_changed` right before returning the fresh list.
+                    self.adopt_catalog(&c, false);
+                    // Also refresh pinned connection if a higher-ranked instance is now running.
+                    let mut guard = self.conn.lock();
+                    if guard.as_ref().is_none_or(|cur| client::rank(&c.inst) > client::rank(&cur.inst)) {
+                        *guard = Some(c);
+                    }
                 }
                 self.listed.store(true, Ordering::SeqCst);
                 let cat = self.catalog();
@@ -180,22 +197,35 @@ impl Server {
             }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("").to_string();
-                // A tool the running (newer) VellTeX has but our list lacks yet.
-                if !self.allowed(&name) {
-                    if let Some(c) = client::find() {
-                        self.adopt_catalog(&c);
-                    }
-                }
-                if !self.allowed(&name) {
-                    self.error(&id, -32602, &format!("Unknown tool: {name}"));
-                    return;
-                }
                 let args = match params.get("arguments") {
                     None | Some(Value::Null) => json!({}),
                     Some(a) => a.clone(),
                 };
                 let me = self.clone();
                 let handle = std::thread::spawn(move || {
+                    // Refresh catalogue off the stdin loop so slow/hung probes never block other requests.
+                    if !me.allowed(&name) {
+                        if let Some(c) = client::find() {
+                            me.adopt_catalog(&c, true);
+                        } else if me.opts.launch {
+                            // If a newer installed release exists and isn't running yet, start it
+                            // so tools added in that release are recognised on the very first call.
+                            let newer_installed = crate::release::installed().is_some_and(|r| {
+                                !r.version.is_empty()
+                                    && crate::release::version_key(&r.version) > crate::release::version_key(crate::app_version())
+                            });
+                            if newer_installed {
+                                if let Ok(c) = client::connect(true) {
+                                    me.adopt_catalog(&c, true);
+                                    *me.conn.lock() = Some(c);
+                                }
+                            }
+                        }
+                    }
+                    if !me.allowed(&name) {
+                        me.error(&id, -32602, &format!("Unknown tool: {name}"));
+                        return;
+                    }
                     let result = match me.call_tool(&name, &args) {
                         Ok(v) => to_content(v),
                         Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),

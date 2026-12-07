@@ -27,13 +27,17 @@ interface UpdatesStore {
   dismiss: () => void;
 }
 
-let listening = false;
-function ensureListener() {
-  if (listening) return;
-  listening = true;
-  listen<UpdateProgress>("update-progress", (e) => {
+let listenerPromise: Promise<void> | null = null;
+function ensureListener(): Promise<void> {
+  if (listenerPromise) return listenerPromise;
+  listenerPromise = listen<UpdateProgress>("update-progress", (e) => {
     if (useUpdates.getState().phase === "downloading") useUpdates.setState({ progress: e.payload });
-  }).catch(() => { listening = false; });
+  })
+    .then(() => {})
+    .catch(() => {
+      listenerPromise = null;
+    });
+  return listenerPromise;
 }
 
 export const useUpdates = create<UpdatesStore>((set, get) => ({
@@ -59,7 +63,10 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
     if (before === "checking" || before === "downloading" || before === "installing") return;
     if (quiet && before === "ready") return;
     void get().loadInfo();
-    set({ phase: "checking", error: quiet ? get().error : null });
+    // Keep existing available update UI visible during quiet background checks.
+    if (!(quiet && before === "available")) {
+      set({ phase: "checking", error: quiet ? get().error : null });
+    }
     try {
       const u = await updatesApi.check();
       set({ update: u, phase: !u ? "upToDate" : u.downloaded ? "ready" : "available", checkedAt: Date.now(), error: null });
@@ -71,14 +78,14 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
 
   download: async () => {
     if (get().phase !== "available") return;
-    ensureListener();
+    await ensureListener();
     set({ phase: "downloading", progress: { downloaded: 0, total: null }, error: null });
     try {
       await updatesApi.download();
       set({ phase: "ready", progress: null, update: { ...get().update!, downloaded: true } });
     } catch (e) {
       const msg = errMsg(e);
-      set({ phase: "available", progress: null, error: /cancelled/i.test(msg) ? null : msg });
+      set({ phase: "available", progress: null, error: msg === "Download cancelled." ? null : msg });
     }
   },
 
@@ -89,13 +96,14 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
   install: async () => {
     if (get().phase !== "ready") return;
     set({ phase: "installing", error: null });
-    // Every open file is saved before VellTeX quits.
-    await useStore.getState().saveAll();
-    if (anyDirty()) {
-      set({ phase: "ready", error: "Some open files could not be saved, so the update was not installed. Save them (or close them), then try again." });
-      return;
-    }
     try {
+      // Every open file is saved and any running compile is stopped before VellTeX quits.
+      await useStore.getState().saveAll();
+      if (anyDirty()) {
+        set({ phase: "ready", error: "Some open files could not be saved, so the update was not installed. Save them (or close them), then try again." });
+        return;
+      }
+      await useStore.getState().stopCompile();
       await updatesApi.install();
       // VellTeX quits or restarts here; nothing after this normally runs.
     } catch (e) {

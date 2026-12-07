@@ -660,7 +660,7 @@
           "scheme": { "type": "string", "enum": ["small", "full"], "description": "TeX Live install: small (common packages, more install on demand) or full (everything). Default: small." }
         }
       },
-      "annotations": { "destructiveHint": false, "openWorldHint": true }
+      "annotations": { "destructiveHint": true, "openWorldHint": true }
     },
     {
       "name": "get_settings",

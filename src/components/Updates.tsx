@@ -2,6 +2,7 @@
 import { useEffect, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, CheckCircle2, Download, ExternalLink, RefreshCw, RotateCcw, X as XIcon } from "lucide-react";
+import { errMsg } from "../api";
 import { useStore } from "../store";
 import { INSTALL_KIND_LABEL, INSTALL_NOTE, useUpdates } from "../updates";
 import { ProgressBar } from "./SetupDialog";
@@ -13,7 +14,7 @@ const fmtDate = (iso: string | null) => {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 };
 
-const releasePage = (version: string) => `https://github.com/Kanggod9/VellTeX/releases/tag/v${version}`;
+const releasePage = (version: string) => `https://github.com/Kanggod9/VellTeX/releases/tag/v${encodeURIComponent(version)}`;
 
 /** `**bold**` and `code` inside a release-notes line. */
 function inline(text: string): ReactNode[] {
@@ -29,7 +30,7 @@ export function ReleaseNotes({ markdown }: { markdown: string }) {
   const lines = markdown.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
   if (!lines.length) return null;
   return (
-    <div className="small" style={{ maxHeight: 220, overflow: "auto", background: "var(--panel-2)", border: "1px solid var(--border)", borderRadius: 6, padding: "8px 12px", userSelect: "text" }}>
+    <div className="small" style={{ maxHeight: 220, overflow: "auto", overflowWrap: "anywhere", background: "var(--panel-2)", border: "1px solid var(--border)", borderRadius: 6, padding: "8px 12px", userSelect: "text" }}>
       {lines.map((l, i) => {
         const h = /^#{1,6}\s+(.*)$/.exec(l);
         if (h) return <div key={i} style={{ fontWeight: 600, margin: i ? "8px 0 4px" : "0 0 4px" }}>{inline(h[1])}</div>;
@@ -73,13 +74,15 @@ export function UpdateSettings() {
                 <div className="row small">
                   <Download size={14} />
                   <span className="grow"><b>VellTeX {u.update.version}</b> is available{u.update.date ? ` (released ${fmtDate(u.update.date)})` : ""}.</span>
-                  <a href="#" onClick={(e) => { e.preventDefault(); void openUrl(releasePage(u.update!.version)); }}>Release page <ExternalLink size={11} style={{ verticalAlign: "-1px" }} /></a>
+                  <a href="#" onClick={(e) => { e.preventDefault(); openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error")); }}>Release page <ExternalLink size={11} style={{ verticalAlign: "-1px" }} /></a>
                 </div>
                 <ReleaseNotes markdown={u.update.notes} />
-                {info && !info.canInstall ? (
+                {!info ? (
+                  <div className="row small muted"><span className="spinner" /> Checking install type…</div>
+                ) : !info.canInstall ? (
                   <div className="col" style={{ gap: 6 }}>
                     <div className="small muted">{INSTALL_NOTE.unbundled}</div>
-                    <div><button className="btn primary" onClick={() => void openUrl(releasePage(u.update!.version))}><ExternalLink size={14} /> Open the download page</button></div>
+                    <div><button className="btn primary" onClick={() => openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error"))}><ExternalLink size={14} /> Open the download page</button></div>
                   </div>
                 ) : (
                   <>
@@ -120,7 +123,7 @@ export function UpdateSettings() {
 
       <label>Automatic checks</label>
       <label className="check">
-        <input type="checkbox" checked={s.settings.updates.autoCheck} onChange={(e) => s.setSettings({ updates: { autoCheck: e.target.checked } })} /> Check for updates when VellTeX starts, and once a day
+        <input type="checkbox" checked={s.settings.updates.autoCheck} onChange={(e) => { s.setSettings({ updates: { autoCheck: e.target.checked } }).catch((err) => s.toast(errMsg(err), "error")); }} /> Check for updates when VellTeX starts, and once a day
       </label>
       <div />
       <div className="hint-text">
@@ -135,7 +138,7 @@ export function UpdateNotice() {
   const u = useUpdates();
   const dialog = useStore((s) => s.dialog);
   const setDialog = useStore((s) => s.setDialog);
-  const show = u.update && (u.phase === "available" || u.phase === "downloading" || u.phase === "ready") && u.dismissed !== u.update.version && dialog?.kind !== "settings";
+  const show = u.update && (u.phase === "available" || u.phase === "downloading" || u.phase === "ready") && u.dismissed !== u.update.version && !dialog;
   if (!show || !u.update) return null;
   return (
     <div className="update-notice" role="status">

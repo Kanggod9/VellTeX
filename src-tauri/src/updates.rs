@@ -77,15 +77,20 @@ impl InstallKind {
 pub fn install_kind() -> InstallKind {
     let Ok(exe) = std::env::current_exe() else { return InstallKind::Unbundled };
     let exe = dunce_path(&exe);
-    detect_install_kind(&exe, tauri::utils::platform::bundle_type(), std::env::var_os("APPIMAGE").is_some())
+    let has_appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+    detect_install_kind(&exe, tauri::utils::platform::bundle_type(), has_appimage)
 }
 
 fn detect_install_kind(exe: &Path, bundle: Option<tauri::utils::config::BundleType>, appimage_env: bool) -> InstallKind {
     use tauri::utils::config::BundleType as B;
     let dir = exe.parent().unwrap_or(Path::new(""));
+    if is_agent_launcher(exe) {
+        return InstallKind::Unbundled;
+    }
     if cfg!(windows) && dir.join(PORTABLE_MARKER).is_file() {
         return InstallKind::Portable;
     }
+    let exe_str = exe.to_string_lossy();
     match bundle {
         // The NSIS installer writes its uninstaller into the install folder.
         Some(B::Nsis) if dir.join("uninstall.exe").is_file() => InstallKind::Nsis,
@@ -93,17 +98,39 @@ fn detect_install_kind(exe: &Path, bundle: Option<tauri::utils::config::BundleTy
         Some(B::AppImage) if appimage_env => InstallKind::AppImage,
         Some(B::Deb) if exe.starts_with("/usr") => InstallKind::Deb,
         Some(B::Rpm) if exe.starts_with("/usr") => InstallKind::Rpm,
-        Some(B::App) | Some(B::Dmg) if exe.to_string_lossy().contains(".app/Contents/MacOS/") => InstallKind::App,
+        Some(B::App) | Some(B::Dmg)
+            if exe_str.contains(".app/Contents/MacOS/")
+                && !exe_str.contains("/AppTranslocation/")
+                && !exe_str.starts_with("/Volumes/") =>
+        {
+            InstallKind::App
+        }
         _ => InstallKind::Unbundled,
     }
 }
 
-/// A Cargo build folder (`…/target/release`, `…/target-rel/debug`, …).
+/// The Windows MCP launcher copy (`~/.velltex/agent/bin/velltex-mcp.exe`) is not an install folder.
+fn is_agent_launcher(exe: &Path) -> bool {
+    exe.to_string_lossy()
+        .rsplit(['/', '\\'])
+        .next()
+        .map(|n| n.eq_ignore_ascii_case("velltex-mcp.exe"))
+        .unwrap_or(false)
+}
+
+/// A Cargo build folder (`…/target/release`, `…/target-rel/debug`, `…/target/<triple>/release`, …).
 fn is_build_output(dir: &Path) -> bool {
     let mut parts = dir.components().rev().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
     let leaf = parts.next().unwrap_or_default();
+    if leaf != "release" && leaf != "debug" {
+        return false;
+    }
     let parent = parts.next().unwrap_or_default();
-    (leaf == "release" || leaf == "debug") && parent.starts_with("target")
+    if parent.starts_with("target") {
+        return true;
+    }
+    let grandparent = parts.next().unwrap_or_default();
+    grandparent.starts_with("target")
 }
 
 /// `current_exe` can return a `\\?\` path on Windows; strip it for comparisons and display.
@@ -155,9 +182,35 @@ struct Progress {
     total: Option<u64>,
 }
 
+/// Maximum update archive/installer size buffered in memory (256 MiB).
+const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
+
+fn validate_download_url(url: &reqwest::Url) -> anyhow::Result<()> {
+    if cfg!(debug_assertions) && std::env::var_os("VELLTEX_UPDATE_ENDPOINT").is_some() {
+        return Ok(());
+    }
+    if url.scheme() != "https" {
+        anyhow::bail!("refusing non-HTTPS update download URL: {url}");
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let allowed = host == "github.com" || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        anyhow::bail!("refusing update download from untrusted host: {host}");
+    }
+    Ok(())
+}
+
 fn updater<R: Runtime>(app: &AppHandle<R>, kind: InstallKind) -> anyhow::Result<tauri_plugin_updater::Updater> {
-    // Windows installers: the plugin exits the process itself, so close the agent API first.
-    let mut b = app.updater_builder().timeout(Duration::from_secs(30)).on_before_exit(vt_agent::relay::shutdown);
+    // Windows installers: the plugin exits the process itself, so preserve Tauri's own cleanup and
+    // close the agent API before exit.
+    let app_for_exit = app.clone();
+    let mut b = app
+        .updater_builder()
+        .timeout(Duration::from_secs(60))
+        .on_before_exit(move || {
+            vt_agent::relay::shutdown();
+            app_for_exit.cleanup_before_exit();
+        });
     if let Some(target) = kind.manifest_target() {
         b = b.target(target);
     }
@@ -216,7 +269,11 @@ pub async fn update_info() -> CmdResult<UpdateInfo> {
 /// Ask GitHub for the newest release. `None` means this copy is up to date.
 #[tauri::command]
 pub async fn update_check<R: Runtime>(app: AppHandle<R>, updates: State<'_, UpdateState>) -> CmdResult<Option<AvailableUpdate>> {
+    let _busy = updates.busy.lock().await;
     let found = updater(&app, install_kind())?.check().await.map_err(friendly)?;
+    if let Some(u) = &found {
+        validate_download_url(&u.download_url)?;
+    }
     let downloaded = match &found {
         Some(u) => updates.bytes.lock().as_ref().is_some_and(|(v, _)| *v == u.version),
         None => false,
@@ -240,20 +297,29 @@ pub async fn update_download<R: Runtime>(app: AppHandle<R>, updates: State<'_, U
         return Err(anyhow!("An update is already being downloaded or installed.").into());
     };
     let update = updates.found.lock().clone().ok_or_else(|| anyhow!("Check for updates first."))?;
+    validate_download_url(&update.download_url)?;
     if updates.bytes.lock().as_ref().is_some_and(|(v, _)| *v == update.version) {
         return Ok(());
     }
     let (tx, mut rx) = watch::channel(false);
+    let tx_limit = tx.clone();
     *updates.cancel.lock() = Some(tx);
 
+    let oversize = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let oversize_cb = oversize.clone();
     let mut done: u64 = 0;
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
     let progress_app = app.clone();
     let download = update.download(
         move |chunk, total| {
-            done += chunk as u64;
-            if last.elapsed() >= Duration::from_millis(120) || total.is_some_and(|t| done >= t) {
-                last = Instant::now();
+            done = done.saturating_add(chunk as u64);
+            if done > MAX_UPDATE_BYTES || total.is_some_and(|t| t > MAX_UPDATE_BYTES) {
+                oversize_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = tx_limit.send(true);
+                return;
+            }
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(120)) || total.is_some_and(|t| done >= t) {
+                last = Some(Instant::now());
                 let _ = progress_app.emit("update-progress", Progress { downloaded: done, total });
             }
         },
@@ -261,7 +327,13 @@ pub async fn update_download<R: Runtime>(app: AppHandle<R>, updates: State<'_, U
     );
     let result = tokio::select! {
         r = download => r.map_err(friendly),
-        _ = rx.wait_for(|c| *c) => Err(anyhow!("Download cancelled.")),
+        _ = rx.wait_for(|c| *c) => {
+            if oversize.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(anyhow!("The update download exceeded the {} MiB safety limit.", MAX_UPDATE_BYTES / (1024 * 1024)))
+            } else {
+                Err(anyhow!("Download cancelled."))
+            }
+        }
     };
     *updates.cancel.lock() = None;
     let bytes = result?;
@@ -279,7 +351,11 @@ pub async fn update_cancel(updates: State<'_, UpdateState>) -> CmdResult<bool> {
 
 /// Install the downloaded update and restart. The webview saves every open file first.
 #[tauri::command]
-pub async fn update_install<R: Runtime>(app: AppHandle<R>, updates: State<'_, UpdateState>) -> CmdResult<()> {
+pub async fn update_install<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, crate::state::AppState>,
+    updates: State<'_, UpdateState>,
+) -> CmdResult<()> {
     let kind = install_kind();
     if !kind.can_install() {
         return Err(anyhow!("This copy of VellTeX cannot update itself. Download the new version from {RELEASES_PAGE}.").into());
@@ -293,15 +369,19 @@ pub async fn update_install<R: Runtime>(app: AppHandle<R>, updates: State<'_, Up
         _ => return Err(anyhow!("Download the update first.").into()),
     };
 
+    let agent_was_enabled = state.settings.bool_at("/agent/enabled").unwrap_or(true);
     let version = update.version.clone();
     let exe = dunce_path(&std::env::current_exe()?);
     let target = exe.clone();
     // Windows installers: the plugin starts the installer and exits this process. macOS/Linux: it
-    // replaces the app. Portable copies: swap the files here. The bytes come back on failure so the
-    // install can be retried without downloading again.
+    // replaces the app. Portable copies: swap the files here after re-verifying the signature. The
+    // bytes come back on failure so the install can be retried without downloading again.
     let (result, bytes) = tauri::async_runtime::spawn_blocking(move || {
         let r = if kind == InstallKind::Portable {
-            install_portable(&bytes, &target)
+            update
+                .verify(&bytes)
+                .map_err(friendly)
+                .and_then(|()| install_portable(&bytes, &target))
         } else {
             update.install(&bytes).map_err(|e| anyhow!("The update could not be installed: {e}"))
         };
@@ -310,12 +390,22 @@ pub async fn update_install<R: Runtime>(app: AppHandle<R>, updates: State<'_, Up
     .await?;
     if let Err(e) = result {
         *updates.bytes.lock() = Some((version, bytes));
+        // If `on_before_exit` shut down the agent relay before a cancelled/failed Windows UAC prompt,
+        // bring the agent server back up so the still-running app remains usable.
+        if agent_was_enabled {
+            let _ = vt_agent::relay::set_enabled(true);
+        }
         return Err(e.into());
     }
     vt_agent::relay::shutdown();
     if kind == InstallKind::Portable {
         // Start the new executable (now at the old path) and quit this one.
-        std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn().context("the update is installed, but VellTeX could not restart; start it again by hand")?;
+        if let Err(e) = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn() {
+            if agent_was_enabled {
+                let _ = vt_agent::relay::set_enabled(true);
+            }
+            return Err(anyhow!("The update is installed, but VellTeX could not restart automatically ({e}). Close and reopen VellTeX to use the new version.").into());
+        }
         app.exit(0);
         return Ok(());
     }
@@ -428,17 +518,26 @@ fn swap_in(new_root: &Path, dir: &Path, exe: &Path) -> anyhow::Result<()> {
 pub fn cleanup_after_update() {
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(dir) = exe.parent() else { return };
-    cleanup_dir(dir);
-}
-
-fn cleanup_dir(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir.join(STAGING_DIR));
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        if e.file_name().to_string_lossy().ends_with(OLD_SUFFIX) {
-            let _ = remove_any(&e.path());
+    for delay_ms in [0u64, 150, 400, 1000] {
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+        if cleanup_dir(dir) {
+            break;
         }
     }
+}
+
+fn cleanup_dir(dir: &Path) -> bool {
+    let _ = std::fs::remove_dir_all(dir.join(STAGING_DIR));
+    let Ok(entries) = std::fs::read_dir(dir) else { return true };
+    let mut all_gone = true;
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().ends_with(OLD_SUFFIX) && remove_any(&e.path()).is_err() {
+            all_gone = false;
+        }
+    }
+    all_gone
 }
 
 #[cfg(test)]
@@ -495,11 +594,30 @@ mod tests {
         assert_eq!(detect_install_kind(Path::new("/tmp/.mount_x/usr/bin/velltex"), Some(BundleType::AppImage), true), InstallKind::AppImage);
         assert_eq!(detect_install_kind(Path::new("/tmp/.mount_x/usr/bin/velltex"), Some(BundleType::AppImage), false), InstallKind::Unbundled);
         assert_eq!(detect_install_kind(Path::new("/Applications/VellTeX.app/Contents/MacOS/velltex"), Some(BundleType::App), false), InstallKind::App);
+        assert_eq!(detect_install_kind(Path::new("/Volumes/VellTeX/VellTeX.app/Contents/MacOS/velltex"), Some(BundleType::App), false), InstallKind::Unbundled);
+        assert_eq!(
+            detect_install_kind(
+                Path::new("/private/var/folders/x/AppTranslocation/ABC/d/VellTeX.app/Contents/MacOS/velltex"),
+                Some(BundleType::App),
+                false,
+            ),
+            InstallKind::Unbundled
+        );
+        assert_eq!(detect_install_kind(Path::new("/home/me/.velltex/agent/bin/velltex-mcp.exe"), Some(BundleType::Msi), false), InstallKind::Unbundled);
         if cfg!(windows) {
             std::fs::write(d.join(PORTABLE_MARKER), "x").unwrap();
             assert_eq!(detect_install_kind(&exe, Some(BundleType::Nsis), false), InstallKind::Portable);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn updates_download_url_requires_https_github() {
+        assert!(validate_download_url(&reqwest::Url::parse("https://github.com/Kanggod9/VellTeX/releases/download/v0.1.10/a.exe").unwrap()).is_ok());
+        assert!(validate_download_url(&reqwest::Url::parse("https://objects.githubusercontent.com/github-production-release-asset/a.exe").unwrap()).is_ok());
+        assert!(validate_download_url(&reqwest::Url::parse("http://github.com/Kanggod9/VellTeX/a.exe").unwrap()).is_err());
+        assert!(validate_download_url(&reqwest::Url::parse("https://evil.example.com/a.exe").unwrap()).is_err());
+        assert!(validate_download_url(&reqwest::Url::parse("https://evil-github.com/a.exe").unwrap()).is_err());
     }
 
     #[test]
@@ -555,6 +673,7 @@ mod tests {
     fn updates_cargo_build_folders_are_recognised() {
         assert!(is_build_output(Path::new("/x/target/release")));
         assert!(is_build_output(Path::new("/x/target-rel/release")));
+        assert!(is_build_output(Path::new("/x/target/x86_64-pc-windows-msvc/release")));
         assert!(is_build_output(Path::new("/x/target/debug")));
         assert!(!is_build_output(Path::new("/opt/VellTeX")));
     }

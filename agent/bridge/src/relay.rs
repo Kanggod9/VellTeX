@@ -77,10 +77,10 @@ pub fn start() -> anyhow::Result<u16> {
         port,
         token: token.clone(),
         version: crate::app_version().into(),
-        exe: std::env::current_exe().map(|p| crate::configs::strip_win_verbatim(&p.to_string_lossy())).unwrap_or_default(),
+        exe: crate::release::current_app_exe().unwrap_or_default(),
         started: discovery::now_ms(),
         protocol: PROTOCOL,
-        release: crate::is_release(),
+        release: Some(crate::is_release()),
     };
     discovery::write(&inst)?;
     let tok = token;

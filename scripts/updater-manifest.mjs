@@ -40,7 +40,17 @@ export function parsePublicKey(configPubkey) {
 
 /** The fields of a signature's trusted comment (`timestamp:…\tfile:…\tversion:…`). */
 function trustedFields(comment) {
-  return Object.fromEntries(comment.split("\t").map((f) => { const i = f.indexOf(":"); return i < 0 ? [f, ""] : [f.slice(0, i), f.slice(i + 1)]; }));
+  const out = {};
+  for (const f of comment.split("\t")) {
+    const i = f.indexOf(":");
+    const k = i < 0 ? f : f.slice(0, i);
+    const v = i < 0 ? "" : f.slice(i + 1);
+    if (k === "version" && k in out) {
+      throw new Error("duplicate version field in trusted comment");
+    }
+    if (!(k in out)) out[k] = v;
+  }
+  return out;
 }
 
 /**
@@ -50,7 +60,9 @@ function trustedFields(comment) {
 export function verifySignature(data, sigBase64, configPubkey, version) {
   const pub = parsePublicKey(configPubkey);
   const lines = b64(sigBase64).toString("utf8").split(/\r?\n/);
-  if (lines.length < 4 || !lines[2].startsWith("trusted comment: ")) throw new Error("malformed signature file");
+  if (lines.length < 4 || !lines[0].startsWith("untrusted comment: ") || !lines[2].startsWith("trusted comment: ")) {
+    throw new Error("malformed signature file");
+  }
   const sig = b64(lines[1]);
   if (sig.length !== 74) throw new Error("malformed signature");
   const alg = sig.subarray(0, 2).toString("latin1");

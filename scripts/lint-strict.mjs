@@ -202,8 +202,8 @@ const PLUGIN_PERMISSIONS = {
   },
   "@tauri-apps/plugin-dialog": {
     plugin: "dialog",
-    defaults: ["allow-open", "allow-save", "allow-message"],
-    needs: { open: "allow-open", save: "allow-save", message: "allow-message", ask: "allow-message", confirm: "allow-message" },
+    defaults: ["allow-open", "allow-save", "allow-message", "allow-ask", "allow-confirm"],
+    needs: { open: "allow-open", save: "allow-save", message: "allow-message", ask: "allow-ask", confirm: "allow-confirm" },
   },
 };
 const granted = new Set();
@@ -215,8 +215,9 @@ for (const name of readdirSync(join(root, "src-tauri/capabilities")).filter((f) 
 for (const spec of Object.values(PLUGIN_PERMISSIONS)) {
   if (granted.has(`${spec.plugin}:default`)) for (const d of spec.defaults) granted.add(`${spec.plugin}:${d}`);
 }
-for (const file of walkFiles("src", [".ts", ".tsx"])) {
-  for (const m of readUtf8(file).matchAll(/import\s*\{([^}]*)\}\s*from\s*"(@tauri-apps\/plugin-[a-z-]+)"/g)) {
+for (const file of [...walkFiles("src", [".ts", ".tsx"]), ...walkFiles("agent/webview", [".ts", ".tsx"])]) {
+  const srcText = readUtf8(file);
+  for (const m of srcText.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'](@tauri-apps\/plugin-[a-z-]+)["']/g)) {
     const spec = PLUGIN_PERMISSIONS[m[2]];
     if (!spec) {
       fail("acl", `${file}: add the permissions of ${m[2]} to PLUGIN_PERMISSIONS in scripts/lint-strict.mjs`);
@@ -231,6 +232,10 @@ for (const file of walkFiles("src", [".ts", ".tsx"])) {
         fail("acl", `${file}: ${fn}() needs "${spec.plugin}:${need}", which src-tauri/capabilities does not grant the main window`);
       }
     }
+  }
+  for (const m of srcText.matchAll(/import\s*\*\s*as\s+\w+\s+from\s*["'](@tauri-apps\/plugin-[a-z-]+)["']|import\(\s*["'](@tauri-apps\/plugin-[a-z-]+)["']\s*\)/g)) {
+    const pkg = m[1] || m[2];
+    fail("acl", `${file}: use named imports from ${pkg} so scripts/lint-strict.mjs can verify ACL permissions`);
   }
 }
 

@@ -43,6 +43,18 @@ test("tampered files, other keys and other versions are refused", () => {
   // Changing the trusted comment (e.g. the version) breaks the global signature.
   const text = Buffer.from(sig, "base64").toString().replace("version:1.2.3", "version:1.2.4");
   assert.throws(() => verifySignature(data, Buffer.from(text).toString("base64"), kp.pubkey, "1.2.4"), /altered/);
+  // Missing "untrusted comment: " header is refused.
+  const badHeader = Buffer.from(sig, "base64").toString().replace("untrusted comment: ", "bogus: ");
+  assert.throws(() => verifySignature(data, Buffer.from(badHeader).toString("base64"), kp.pubkey, "1.2.3"), /malformed signature file/);
+  // Duplicate version: fields in trusted comment are refused even if validly signed.
+  const message = createHash("blake2b512").update(data).digest();
+  const rawSig = sign(null, message, kp.privateKey);
+  const dupComment = "timestamp:1700000000\tfile:app.bin\tversion:1.2.3\tversion:9.9.9";
+  const dupGlobal = sign(null, Buffer.concat([rawSig, Buffer.from(dupComment)]), kp.privateKey);
+  const dupSig = Buffer.from(
+    `untrusted comment: signature from tauri secret key\n${Buffer.concat([Buffer.from("ED"), kp.keyId, rawSig]).toString("base64")}\ntrusted comment: ${dupComment}\n${dupGlobal.toString("base64")}\n`,
+  ).toString("base64");
+  assert.throws(() => verifySignature(data, dupSig, kp.pubkey, "1.2.3"), /duplicate version/);
 });
 
 test("the public key must be a minisign key", () => {

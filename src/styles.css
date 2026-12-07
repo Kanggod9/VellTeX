@@ -132,6 +132,8 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); }
 .spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes vt-setup-indet { from { left: -30%; } to { left: 100%; } }
+.vt-setup-indet { animation: vt-setup-indet 1.2s ease-in-out infinite; }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
 .selectable { user-select: text; }
 .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
@@ -358,6 +360,7 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .dialog-body { padding: 16px 18px; overflow: auto; flex: 1; user-select: text; }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
 .form-grid { display: grid; grid-template-columns: 200px 1fr; gap: 10px 16px; align-items: center; }
+.form-grid > * { min-width: 0; }
 .form-grid .hint-text { grid-column: 2; font-size: 11.5px; color: var(--faint); margin-top: -6px; }
 .settings { display: flex; height: 100%; }
 .settings .snav { width: 190px; border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }

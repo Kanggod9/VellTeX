@@ -28,7 +28,7 @@ pub fn app_command() -> String {
     std::env::var("VELLTEX_APP")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::current_exe().ok().map(|p| strip_win_verbatim(&p.to_string_lossy())))
+        .or_else(|| crate::release::current_app_exe().ok())
         .unwrap_or_else(|| "velltex".into())
 }
 
@@ -45,11 +45,12 @@ pub fn launch_target() -> String {
 /// on Windows the launcher copy (`~/.velltex/agent/bin/velltex-mcp.exe`, which survives updates),
 /// elsewhere the installed release itself; this executable when no release is installed.
 pub fn mcp_command() -> String {
+    let installed = crate::release::installed();
     let launcher = crate::release::launcher_path();
-    if cfg!(windows) && launcher.is_file() {
+    if cfg!(windows) && installed.is_some() && launcher.is_file() {
         return launcher.to_string_lossy().to_string();
     }
-    crate::release::installed().map(|r| r.exe).unwrap_or_else(app_command)
+    installed.map(|r| r.exe).unwrap_or_else(app_command)
 }
 
 fn mcp_servers(exe: &str) -> String {

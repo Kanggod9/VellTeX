@@ -498,15 +498,25 @@ pub fn is_text_file(p: &Path) -> bool {
     }
 }
 
-/// A folder the `open_folder` command may show in the file manager: an existing absolute folder that
-/// is not an application bundle (opening a macOS `.app` folder would start the program, not show it).
+/// A folder the `open_folder` command may show in the file manager: an existing absolute local
+/// folder without `..` segments that is not an application/package bundle (opening a macOS `.app`
+/// folder would launch the program, and Windows UNC paths can trigger outbound SMB auth).
 pub fn folder_to_open(p: &str) -> anyhow::Result<PathBuf> {
+    if p.starts_with(r"\\") || p.starts_with("//") {
+        anyhow::bail!("network paths cannot be opened: {p}");
+    }
     let pb = PathBuf::from(p);
-    if !pb.is_absolute() || !pb.is_dir() {
+    if !pb.is_absolute()
+        || pb.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        || !pb.is_dir()
+    {
         anyhow::bail!("folder not found: {p}");
     }
-    if pb.join("Contents").join("Info.plist").is_file() {
-        anyhow::bail!("{p} is an application, not a folder");
+    let ext = pb.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if pb.join("Contents").join("Info.plist").is_file()
+        || matches!(ext.as_str(), "app" | "pkg" | "bundle" | "framework" | "kext" | "xpc" | "prefpane" | "saver" | "plugin" | "wdgt")
+    {
+        anyhow::bail!("{p} is an application or package bundle, not a folder");
     }
     Ok(pb)
 }
@@ -701,5 +711,29 @@ mod tests {
         assert_eq!(strip_win_verbatim(r"\\?\unc\server\share\paper.tex"), r"\\server\share\paper.tex");
         assert_eq!(strip_win_verbatim(r"\\?\C:\Users\demo\paper.tex"), r"C:\Users\demo\paper.tex");
         assert_eq!(strip_win_verbatim(r"C:\Users\demo\paper.tex"), r"C:\Users\demo\paper.tex");
+    }
+
+    #[test]
+    fn folder_to_open_rejects_unc_traversal_and_bundles() {
+        let base = std::env::temp_dir().join(format!("vt_test_open_{}", now_ms()));
+        let normal = base.join("paper");
+        let app_bundle = base.join("Fake.app");
+        let pkg_bundle = base.join("Pack.bundle");
+        let plist_dir = base.join("CustomApp");
+        std::fs::create_dir_all(&normal).unwrap();
+        std::fs::create_dir_all(&app_bundle).unwrap();
+        std::fs::create_dir_all(&pkg_bundle).unwrap();
+        std::fs::create_dir_all(plist_dir.join("Contents")).unwrap();
+        std::fs::write(plist_dir.join("Contents").join("Info.plist"), "<plist/>").unwrap();
+
+        assert!(folder_to_open(&normal.to_string_lossy()).is_ok());
+        assert!(folder_to_open(r"\\server\share\dir").is_err());
+        assert!(folder_to_open("//server/share/dir").is_err());
+        assert!(folder_to_open(&normal.join("..").join("paper").to_string_lossy()).is_err());
+        assert!(folder_to_open(&app_bundle.to_string_lossy()).is_err());
+        assert!(folder_to_open(&pkg_bundle.to_string_lossy()).is_err());
+        assert!(folder_to_open(&plist_dir.to_string_lossy()).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

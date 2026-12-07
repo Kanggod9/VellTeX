@@ -644,9 +644,33 @@ pub fn write_imported_template_json(dir: &Path) -> anyhow::Result<()> {
     write_atomic(&tj, serde_json::to_string_pretty(&t)?.as_bytes())
 }
 
-/// Save a project as a user template.
-pub fn save_as_template(project: &Path, name: &str, category: &str, description: &str) -> anyhow::Result<PathBuf> {
-    let dir = unique_dir(&user_templates_dir(), name);
+/// Save a project as a user template. Avoids folder/template IDs already used by built-in templates
+/// so a user template named e.g. "article" is never shadowed when creating a project from it.
+pub fn save_as_template(
+    project: &Path,
+    name: &str,
+    category: &str,
+    description: &str,
+    builtin: Option<&Path>,
+) -> anyhow::Result<PathBuf> {
+    let taken: std::collections::HashSet<String> = builtin
+        .map(|b| list_templates(Some(b)).into_iter().filter(|t| !t.user).map(|t| t.id.to_lowercase()).collect())
+        .unwrap_or_default();
+    let user_dir = user_templates_dir();
+    let mut dir = unique_dir(&user_dir, name);
+    let base = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if taken.contains(&base.to_lowercase()) {
+        let mut i = 2;
+        loop {
+            let cand_name = format!("{base} ({i})");
+            let cand = user_dir.join(&cand_name);
+            if !cand.exists() && !taken.contains(&cand_name.to_lowercase()) {
+                dir = cand;
+                break;
+            }
+            i += 1;
+        }
+    }
     copy_tree(project, &dir, &[".git", ".velltex"])?;
     let meta = read_meta(project);
     let t = TemplateInfo {
