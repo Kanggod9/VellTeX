@@ -187,10 +187,13 @@ pub async fn list_templates(state: St<'_>) -> CmdResult<Vec<project::TemplateInf
 }
 
 #[tauri::command]
-pub async fn save_as_template(path: String, name: String, category: String, description: String) -> CmdResult<String> {
+pub async fn save_as_template(state: St<'_>, path: String, name: String, category: String, description: String) -> CmdResult<String> {
     let r = root(&path)?;
+    let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        Ok(project::save_as_template(&r, &name, &category, &description)?.to_string_lossy().to_string())
+        Ok(project::save_as_template(&r, &name, &category, &description, builtin_dir(&s).as_deref())?
+            .to_string_lossy()
+            .to_string())
     })
     .await??)
 }
@@ -478,8 +481,21 @@ pub async fn import_paths(path: String, target_dir: String, sources: Vec<String>
 /// can open folders only this way: it has no permission for the opener plugin's `open_path`, which
 /// would open (and so run) any file.
 #[tauri::command]
-pub async fn open_folder(path: String) -> CmdResult<()> {
+pub async fn open_folder(path: String, within: Option<String>) -> CmdResult<()> {
+    // On a fresh install before the first compile, the build cache folder does not exist yet.
+    if within.is_none()
+        && crate::util::normalize_for_compare(Path::new(&path))
+            == crate::util::normalize_for_compare(&crate::util::local_dir().join("builds"))
+    {
+        let _ = std::fs::create_dir_all(&path);
+    }
     let dir = crate::util::folder_to_open(&path)?;
+    if let Some(w) = within {
+        let r = root(&w)?;
+        if !crate::util::is_within_dir(&r, &dir, true) {
+            return Err(anyhow::anyhow!("folder escapes the project: {path}").into());
+        }
+    }
     tokio::task::spawn_blocking(move || tauri_plugin_opener::open_path(&dir, None::<&str>)).await??;
     Ok(())
 }

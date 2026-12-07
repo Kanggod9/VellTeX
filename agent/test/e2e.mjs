@@ -16,7 +16,7 @@ const exe = process.argv[2];
 const keep = process.argv.includes("--keep");
 const withTex = !process.argv.includes("--no-tex");
 if (!exe) {
-  console.error("usage: node agent/test/e2e.mjs <velltex executable> [--keep]");
+  console.error("usage: node agent/test/e2e.mjs <velltex executable> [--keep] [--no-tex]");
   process.exit(2);
 }
 
@@ -103,9 +103,13 @@ try {
   const st0 = await tool("get_state");
   check(!st0.isError && st0.json?.app, "get_state (starts or finds VellTeX)", st0.text);
   const base = mkdtempSync(join(tmpdir(), "vt-agent-e2e-"));
+  let createdPath = null;
+  let savedTemplateDir = null;
+  try {
   const name = `agent-e2e-${Date.now()}`;
   const created = await tool("create_project", { name, template: "article", location: base });
   check(!created.isError && created.json?.opened === name, "create_project opens it", created.text);
+  createdPath = created.json?.path ?? null;
   const st = await tool("get_state");
   check(st.json?.project?.name === name && st.json?.activeFile === "main.tex", "state shows the project and main.tex", st.json);
 
@@ -225,6 +229,9 @@ try {
   check(re.json?.redone === 1 && afterRedo.raw.trim() === "This line was rewritten by the agent.", "redo", { re: re.json, line: afterRedo.raw });
   const ps = await tool("project_settings", { addWords: ["Speling"], name: "Agent e2e renamed" });
   check(ps.json?.dictionary?.includes("Speling") && ps.json?.name === "Agent e2e renamed", "project_settings addWords and name", ps.json);
+  const tpl = await tool("save_as_template", { name: `e2e-tpl-${Date.now()}`, category: "E2E", description: "Temporary template" });
+  check(!tpl.isError && !!tpl.json?.template, "save_as_template", tpl.text);
+  savedTemplateDir = tpl.json?.folder ?? null;
   const sf = await tool("show_folder", { folder: "no-such-folder" });
   check(sf.isError, "show_folder refuses a missing folder", sf.text);
   const su = await tool("setup_tex", {});
@@ -255,14 +262,20 @@ try {
   console.log("cleanup");
   const cl = await tool("close_project");
   check(cl.json?.closed === true, "close_project");
-  if (!keep) {
-    // Remove the test project from VellTeX's list (the folder itself is in the temp dir).
-    try {
-      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-    } catch (e) {
-      console.log(`  note: could not remove ${base} (${e.code}); delete it later`);
-    }
-  } else console.log(`  kept ${base}`);
+  } finally {
+    if (!keep) {
+      await tool("close_project").catch(() => {});
+      if (createdPath) await tool("manage_project", { action: "forget", project: createdPath }).catch(() => {});
+      if (savedTemplateDir) {
+        try { rmSync(savedTemplateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch {}
+      }
+      try {
+        rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      } catch (e) {
+        console.log(`  note: could not remove ${base} (${e.code}); delete it later`);
+      }
+    } else console.log(`  kept ${base}`);
+  }
 } catch (e) {
   failures++;
   console.error("  FAIL", e);

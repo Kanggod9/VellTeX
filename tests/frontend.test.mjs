@@ -455,3 +455,47 @@ test("insertSnippet preserves braces, backslashes, dollar signs, and snippet-lik
     assert.equal(st.doc.toString(), `\\textbf{${sample}}`);
   }
 });
+
+test("useUpdates preserves available UI on silent re-check, recovers on install failure, and distinguishes real errors from cancel", async () => {
+  const { useUpdates } = await load("/src/updates.ts");
+  mockWindows("main");
+  const avail = { version: "9.9.9", date: "2026-01-01T00:00:00Z", notes: "new", downloaded: false };
+  let downloadErr = null;
+  mockIPC((cmd) => {
+    if (cmd === "update_info") return { currentVersion: "0.1.9", installKind: "nsis", canInstall: true, releasesPage: "https://example.com" };
+    if (cmd === "update_check") return avail;
+    if (cmd === "update_download") {
+      if (downloadErr) throw Error(downloadErr);
+      return undefined;
+    }
+    if (cmd === "update_install") return undefined;
+    if (cmd === "write_text") throw Error("disk full");
+    if (cmd === "read_text") return "hello";
+    if (cmd === "cancel_compile") return false;
+  }, { shouldMockEvents: true });
+
+  useUpdates.setState({ phase: "available", update: avail, error: null, progress: null, info: null });
+  // Silent check while already showing an available update keeps phase !== "checking".
+  await useUpdates.getState().check(true);
+  assert.equal(useUpdates.getState().phase, "available");
+
+  // Network error containing "cancelled" must NOT be swallowed as user cancel.
+  downloadErr = "TLS handshake cancelled by peer";
+  await useUpdates.getState().download();
+  assert.equal(useUpdates.getState().phase, "available");
+  assert.match(useUpdates.getState().error ?? "", /TLS handshake cancelled/);
+
+  // Exact sentinel "Download cancelled." cleanly clears error and returns to "available".
+  downloadErr = "Download cancelled.";
+  useUpdates.setState({ phase: "available", update: avail, error: null });
+  await useUpdates.getState().download();
+  assert.equal(useUpdates.getState().phase, "available");
+  assert.equal(useUpdates.getState().error, null);
+
+  // Failed saveAll() inside install() recovers back to "ready" instead of wedging in "installing".
+  (await documents.loadDoc("A", "main.tex")).text = "modified";
+  useUpdates.setState({ phase: "ready", update: { ...avail, downloaded: true }, error: null });
+  await useUpdates.getState().install();
+  assert.equal(useUpdates.getState().phase, "ready");
+  assert.match(useUpdates.getState().error ?? "", /could not be saved|disk full/);
+});

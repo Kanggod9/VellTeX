@@ -20,13 +20,13 @@ pub struct Instance {
     pub protocol: u32,
     /// An installed release rather than a development build (missing in files from before 0.1.8).
     #[serde(default)]
-    pub release: bool,
+    pub release: Option<bool>,
 }
 
 impl Instance {
-    /// Release or development build; older discovery files are judged by where the program lives.
+    /// Release or development build; older discovery files without the field are judged by path.
     pub fn is_release(&self) -> bool {
-        self.release || !crate::release::is_build_output(&self.exe)
+        self.release.unwrap_or_else(|| !crate::release::is_build_output(&self.exe))
     }
 }
 
@@ -135,5 +135,24 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn instance_release_flag_overrides_path_heuristic() {
+        let inst = Instance {
+            pid: 1,
+            port: 1234,
+            token: "tok".into(),
+            protocol: 1,
+            version: "0.1.10".into(),
+            started: 1,
+            exe: "/opt/VellTeX/velltex".into(),
+            release: Some(false),
+        };
+        assert!(!inst.is_release());
+        let legacy_release = Instance { release: None, ..inst.clone() };
+        assert!(legacy_release.is_release());
+        let legacy_dev = Instance { exe: "/home/me/VellTeX/src-tauri/target/debug/velltex".into(), release: None, ..inst };
+        assert!(!legacy_dev.is_release());
     }
 }

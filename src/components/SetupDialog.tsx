@@ -411,7 +411,6 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
         <button className="btn" onClick={onClose}>{tex.running || pandoc.running ? "Continue in background" : "Close"}</button>
       </>}
     >
-      <style>{`@keyframes vt-setup-indet { from { left: -30%; } to { left: 100%; } } .vt-setup-indet { animation: vt-setup-indet 1.2s ease-in-out infinite; }`}</style>
       <div className="col" style={{ gap: 14 }}>
         <div className="small muted">
           VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder unless you choose another folder: no administrator rights, no changes to PATH.

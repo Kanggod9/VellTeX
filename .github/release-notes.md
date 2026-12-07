@@ -1,11 +1,11 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.9
+### What's new in 0.1.10
 
-* **Opening project folders works again.** *Show in File Explorer* (Finder, file manager) on the projects page, *Show project folder* in the editor menu and *Open* next to the build cache in Settings now open the folder. Before, the first showed "not allowed by ACL" and the other two did nothing.
-* VellTeX's window can now only open folders, never run a file, and a check in the build makes sure every button the window uses has the permission it needs.
-* **AI agents can do more of what the menus do:** undo and redo (`undo`), save the project as a template (`save_as_template`), rename it (`project_settings`), duplicate, trash or forget projects (`manage_project`), open the project folder for you (`show_folder`), and check or start the TeX Live / Pandoc setup (`setup_tex`).
-* Agents' exports to a folder that does not exist yet now create the folder instead of failing, and they no longer replace an existing file unless told to (the agent should ask you first).
+* **More reliable in-app updates:** verifies portable zip signatures before swapping files, enforces HTTPS GitHub download URLs and a size limit, prevents concurrent update checks, recovers cleanly if saving files or elevation fails during install, keeps update notifications intact during background checks, and avoids updating read-only macOS disk-image or App Translocation copies.
+* **Hardened MCP & AI agent integration:** fixes dev-build auto-launch hangs when `VELLTEX_APP` is set, upgrades active MCP connections automatically to newer installed releases, makes Windows MCP launcher refresh crash-safe, refuses ambiguous or fuzzy names on destructive `manage_project` actions, prevents silent no-ops on `forget` for projects inside the Projects folder, blocks sensitive setting bypasses (`recentProjects`, `updates`, `ai.baseUrl`, null overwrites), handles `null` optional tool arguments cleanly, and supports `show_folder` on `.` with symlink containment checks.
+* **Safer folder opening & templates:** `open_folder` rejects UNC network paths, traversal segments, and application/package bundles, auto-creates the build cache folder on first open, and `save_as_template` avoids ID collisions with built-in templates.
+* **Stricter build & release verification:** expanded strict linter checks across `src/` and `agent/webview/` for Tauri plugin ACL coverage, tightened minisign manifest verification, and added release-workflow concurrency and asset guards.
 
 ### Downloads
 

@@ -42,34 +42,90 @@ pub fn launcher_path() -> PathBuf {
     launcher_dir().join("velltex-mcp.exe")
 }
 
+/// Ordered semver key: `(major, minor, patch, is_stable, prerelease)`.
+/// Final releases sort above prereleases of the same `major.minor.patch` (`0.1.9 > 0.1.9-rc.1`).
+pub type VersionKey = (u64, u64, u64, bool, String);
+
+/// The real executable path for this process: on Linux AppImage, `APPIMAGE` (the persistent
+/// `.AppImage` file) instead of the ephemeral `/tmp/.mount_*` FUSE mount.
+pub fn current_app_exe() -> anyhow::Result<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(appimage.to_string_lossy().into_owned());
+    }
+    let exe = std::env::current_exe()?;
+    Ok(crate::configs::strip_win_verbatim(&exe.to_string_lossy()))
+}
+
+/// Whether `exe` points to the Windows MCP launcher copy (`velltex-mcp.exe`).
+pub fn is_launcher_exe(exe: &str) -> bool {
+    Path::new(exe)
+        .file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("velltex-mcp.exe"))
+        .unwrap_or(false)
+}
+
 /// Record the running program as the installed release, and on Windows refresh the MCP launcher.
 /// Call at startup from installed releases only.
 pub fn register(kind: &str) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe_s = crate::configs::strip_win_verbatim(&exe.to_string_lossy());
+    let exe_s = current_app_exe()?;
+    if is_launcher_exe(&exe_s) {
+        return Ok(());
+    }
     let info = ReleaseInfo { exe: exe_s.clone(), version: crate::app_version().to_string(), kind: kind.to_string(), registered: discovery::now_ms() };
-    // An older copy (say a portable zip) started after an update does not take over from the newer one.
+    // An older copy (say a portable zip or prerelease) started after an update does not take over from the newer one.
     if let Some(cur) = installed() {
         if !cur.exe.eq_ignore_ascii_case(&exe_s) && !cur.version.is_empty() && version_key(&cur.version) > version_key(&info.version) {
             return Ok(());
         }
     }
     let dir = discovery::dir();
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".app.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&info)?)?;
-    std::fs::rename(&tmp, app_file())?;
+    let path = app_file();
+    let data = serde_json::to_vec_pretty(&info)?;
+    write_private_atomic(&dir, &path, &format!(".app.{}.{}.tmp", std::process::id(), discovery::now_ms()), &data)?;
     if cfg!(windows) {
         refresh_launcher_in(&launcher_dir(), Path::new(&exe_s), &info.version)?;
     }
     Ok(())
 }
 
+fn write_private_atomic(dir: &Path, dst: &Path, tmp_name: &str, data: &[u8]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let tmp = dir.join(tmp_name);
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        if let Err(e) = f.write_all(data).and_then(|()| f.flush()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(f);
+        std::fs::rename(&tmp, dst)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(tmp_name);
+        if let Err(e) = std::fs::write(&tmp, data) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        std::fs::rename(&tmp, dst)?;
+        Ok(())
+    }
+}
+
 /// The newest installed release: the one that last registered, else (unless `VELLTEX_AGENT_DIR`
 /// isolates a test setup) the program at the default install location.
 pub fn installed() -> Option<ReleaseInfo> {
     if let Some(info) = std::fs::read(app_file()).ok().and_then(|b| serde_json::from_slice::<ReleaseInfo>(&b).ok()) {
-        if Path::new(&info.exe).is_file() {
+        if !is_launcher_exe(&info.exe) && Path::new(&info.exe).is_file() {
             return Some(info);
         }
     }
@@ -86,10 +142,16 @@ fn default_locations() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if cfg!(windows) {
         if let Some(d) = dirs::data_local_dir() {
-            // The per-user installer puts the uninstaller next to the program.
+            // The per-user NSIS installer puts the uninstaller next to the program.
             if d.join("VellTeX").join("uninstall.exe").is_file() {
                 v.push(d.join("VellTeX").join("velltex.exe"));
+                v.push(d.join("VellTeX").join("VellTeX.exe"));
             }
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").filter(|s| !s.is_empty()) {
+            let dir = PathBuf::from(pf).join("VellTeX");
+            v.push(dir.join("VellTeX.exe"));
+            v.push(dir.join("velltex.exe"));
         }
     } else if cfg!(target_os = "macos") {
         for name in ["velltex", "VellTeX"] {
@@ -106,16 +168,31 @@ fn default_locations() -> Vec<PathBuf> {
 
 /// Copy `src` (version `version`) to `<bin>/velltex-mcp.exe` unless that copy is already of it.
 /// A copy that is running (an agent is connected) cannot be overwritten on Windows but can be
-/// renamed: it is set aside as `velltex-mcp.<time>.old` and deleted at a later refresh.
+/// renamed: it is set aside as `velltex-mcp.<pid>.<time>.old` and deleted at a later refresh.
 pub fn refresh_launcher_in(bin: &Path, src: &Path, version: &str) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(bin)?;
     let dst = bin.join("velltex-mcp.exe");
     let stamp_file = bin.join("velltex-mcp.json");
-    // Leftovers of earlier refreshes whose agents have exited by now.
+    // Leftovers of earlier refreshes whose agents have exited by now. Only prune `.tmp` files
+    // older than 60s so a concurrently-starting process's in-progress copy is never deleted.
+    let stale_cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(60));
     for e in std::fs::read_dir(bin)?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with("velltex-mcp.") && (name.ends_with(".old") || name.ends_with(".tmp")) {
+        if !name.starts_with("velltex-mcp.") {
+            continue;
+        }
+        if name.ends_with(".old") {
             let _ = std::fs::remove_file(e.path());
+        } else if name.ends_with(".tmp") {
+            let is_stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .zip(stale_cutoff)
+                .is_some_and(|(m, cutoff)| m < cutoff);
+            if is_stale {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
     let md = std::fs::metadata(src)?;
@@ -125,25 +202,61 @@ pub fn refresh_launcher_in(bin: &Path, src: &Path, version: &str) -> anyhow::Res
     if dst.is_file() && current.as_ref() == Some(&stamp) {
         return Ok(dst);
     }
-    let tmp = bin.join(format!("velltex-mcp.{}.tmp", std::process::id()));
-    std::fs::copy(src, &tmp)?;
-    if dst.exists() && std::fs::remove_file(&dst).is_err() {
-        std::fs::rename(&dst, bin.join(format!("velltex-mcp.{}.old", discovery::now_ms())))?;
+    let pid = std::process::id();
+    let ts = discovery::now_ms();
+    let tmp = bin.join(format!("velltex-mcp.{pid}.{ts}.tmp"));
+    if let Err(e) = std::fs::copy(src, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
-    std::fs::rename(&tmp, &dst)?;
-    std::fs::write(&stamp_file, serde_json::to_vec_pretty(&stamp)?)?;
+    // Rename the old launcher aside BEFORE moving the new copy into place so `velltex-mcp.exe`
+    // can be restored on failure rather than vanishing from disk.
+    let aside = if dst.exists() {
+        let old = bin.join(format!("velltex-mcp.{pid}.{ts}.old"));
+        if let Err(e) = std::fs::rename(&dst, &old) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Some(old)
+    } else {
+        None
+    };
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        let _ = std::fs::remove_file(&tmp);
+        if let Some(old) = aside {
+            let _ = std::fs::rename(&old, &dst);
+        }
+        return Err(e.into());
+    }
+    if let Some(old) = aside {
+        let _ = std::fs::remove_file(&old);
+    }
+    let stamp_bytes = serde_json::to_vec_pretty(&stamp)?;
+    let _ = write_private_atomic(bin, &stamp_file, &format!(".stamp.{pid}.{ts}.tmp"), &stamp_bytes);
     Ok(dst)
 }
 
-/// `"0.1.10"` → `[0, 1, 10]`, for ordering versions; unparsable parts count as 0.
-pub fn version_key(v: &str) -> Vec<u64> {
-    v.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
+/// `"0.1.10"` → `(0, 1, 10, true, "")`; `"0.1.10-rc.1"` → `(0, 1, 10, false, "rc.1")`.
+pub fn version_key(v: &str) -> VersionKey {
+    let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    let without_build = v.split('+').next().unwrap_or(v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, p.to_string()),
+        None => (without_build, String::new()),
+    };
+    let mut nums = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    let major = nums.next().unwrap_or(0);
+    let minor = nums.next().unwrap_or(0);
+    let patch = nums.next().unwrap_or(0);
+    (major, minor, patch, pre.is_empty(), pre)
 }
 
-/// A program inside a Cargo build folder (`…/target*/release|debug/…`): a development build.
+/// A program inside a Cargo build folder (`…/target*/release|debug/…` or `…/target*/<triple>/release|debug/…`):
+/// a development build.
 pub fn is_build_output(exe: &str) -> bool {
     let parts: Vec<String> = exe.split(['/', '\\']).map(|s| s.to_lowercase()).collect();
     parts.windows(2).any(|w| w[0].starts_with("target") && (w[1] == "release" || w[1] == "debug"))
+        || parts.windows(3).any(|w| w[0].starts_with("target") && (w[2] == "release" || w[2] == "debug"))
 }
 
 #[cfg(test)]
@@ -154,11 +267,16 @@ mod tests {
     fn versions_and_build_folders() {
         assert!(version_key("0.1.10") > version_key("0.1.9"));
         assert!(version_key("0.2.0") > version_key("0.1.99"));
-        assert_eq!(version_key("1.2.3-beta"), vec![1, 2, 3]);
+        assert!(version_key("1.2.3") > version_key("1.2.3-beta"));
+        assert!(version_key("1.2.3-rc.1") > version_key("1.2.3-beta"));
         assert!(is_build_output(r"D:\src\VellTeX\src-tauri\target\release\velltex.exe"));
+        assert!(is_build_output(r"D:\src\VellTeX\src-tauri\target\x86_64-pc-windows-msvc\release\velltex.exe"));
         assert!(is_build_output("/home/a/VellTeX/src-tauri/target-rel/debug/velltex"));
         assert!(!is_build_output(r"C:\Users\a\AppData\Local\VellTeX\velltex.exe"));
         assert!(!is_build_output("/Applications/VellTeX.app/Contents/MacOS/velltex"));
+        assert!(is_launcher_exe(r"C:\Users\a\.velltex\agent\bin\velltex-mcp.exe"));
+        assert!(is_launcher_exe(r"C:\Users\a\.velltex\agent\bin\VELLTEX-MCP.EXE"));
+        assert!(!is_launcher_exe(r"C:\Users\a\AppData\Local\VellTeX\velltex.exe"));
     }
 
     #[test]

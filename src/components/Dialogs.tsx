@@ -12,6 +12,7 @@ import { EXE, KEYCHAIN, joinPath, kbd, IS_MAC } from "../platform";
 import { SPELL_DIALECTS, dialectLabel } from "../settings";
 import { AgentSettings } from "../../agent/webview/AgentUi";
 import { UpdateSettings } from "./Updates";
+import { useUpdates } from "../updates";
 
 export default function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -177,6 +178,7 @@ function SettingsDialog({ tab, onClose }: { tab?: string; onClose: () => void })
   const s = useStore();
   const st = s.settings;
   const [t, setT] = useState(tab ?? (s.project ? "editor" : "general"));
+  useEffect(() => { if (tab) setT(tab); }, [tab]);
   const set = s.setSettings;
   const tabs: [string, string][] = [
     ["general", "General"], ["editor", "Editor"], ["compile", "Compiler"], ["lint", "Spelling & checks"], ["pdf", "PDF viewer"],
@@ -982,7 +984,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
   const env = useStore((s) => s.env);
   const setDialog = useStore((s) => s.setDialog);
   return (
-    <Dialog title="About VellTeX" onClose={onClose} footer={<><button className="btn" onClick={() => setDialog({ kind: "settings", tab: "updates" })}>Check for updates…</button><button className="btn" onClick={onClose}>Close</button></>}>
+    <Dialog title="About VellTeX" onClose={onClose} footer={<><button className="btn" onClick={() => { setDialog({ kind: "settings", tab: "updates" }); void useUpdates.getState().check(false); }}>Check for updates…</button><button className="btn" onClick={onClose}>Close</button></>}>
       <div className="col">
         <div className="row"><img src="/logo.svg" width={40} alt="" /><div><b style={{ fontSize: 16 }}>VellTeX {env?.appVersion}</b><div className="muted small">A fast, local, Overleaf-compatible LaTeX editor. Rust + Tauri.</div><div className="faint small">Copyright © 2026 VellTeX contributors · MIT License · <a href="#" onClick={(e) => { e.preventDefault(); openUrl("https://github.com/Kanggod9/VellTeX"); }}>github.com/Kanggod9/VellTeX</a></div></div></div>
         <div className="small">TeX: {env?.tex?.versionLine ?? "not found"}</div>

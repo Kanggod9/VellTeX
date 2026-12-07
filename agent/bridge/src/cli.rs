@@ -61,15 +61,17 @@ fn flag(args: &[String], name: &str) -> bool {
 fn agent(args: &[String]) -> anyhow::Result<i32> {
     match args.first().map(String::as_str) {
         Some("tools") => {
+            let live = client::find().and_then(|c| c.catalog().ok());
+            let cat: &Value = live.as_ref().unwrap_or(&*tools::CATALOG);
             if flag(args, "--json") {
-                out!("{}", serde_json::to_string_pretty(&*tools::CATALOG)?);
+                out!("{}", serde_json::to_string_pretty(cat)?);
             } else {
                 let mut group = "";
-                for t in tools::all() {
+                for t in cat["tools"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
                     let g = t["group"].as_str().unwrap_or("");
                     if g != group {
                         group = g;
-                        out!("\n[{g}] {}", tools::CATALOG["groups"][g].as_str().unwrap_or(""));
+                        out!("\n[{g}] {}", cat["groups"][g].as_str().unwrap_or(""));
                     }
                     let props: Vec<String> = t["inputSchema"]["properties"]
                         .as_object()
@@ -95,9 +97,6 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
         }
         Some("call") => {
             let tool = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: velltex agent call <tool> [<json>|@file|-]"))?;
-            if tools::find(tool).is_none() {
-                anyhow::bail!("unknown tool {tool:?} (see `velltex agent tools`)");
-            }
             let mut no_launch = false;
             let mut save_image: Option<String> = None;
             let mut raw_arg: Option<String> = None;
@@ -139,7 +138,14 @@ fn agent(args: &[String]) -> anyhow::Result<i32> {
             };
             let params: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { &raw }).map_err(|e| anyhow::anyhow!("arguments are not valid JSON: {e}"))?;
             let conn = client::connect(!no_launch)?;
-            match conn.call(tool, &params)? {
+            let live = conn.catalog().ok();
+            let cat: &Value = live.as_ref().unwrap_or(&*tools::CATALOG);
+            let exists = cat["tools"].as_array().is_some_and(|list| list.iter().any(|t| t["name"] == tool.as_str()));
+            if !exists {
+                anyhow::bail!("unknown tool {tool:?} (see `velltex agent tools`)");
+            }
+            let timeout = tools::timeout_secs_in(cat, tool);
+            match conn.call_with_timeout(tool, &params, timeout)? {
                 Ok(mut v) => {
                     if let (Some(path), Some(img)) = (save_image, v.get_mut("_image")) {
                         let data = img["data"].as_str().unwrap_or("");

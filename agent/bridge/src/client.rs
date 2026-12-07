@@ -62,7 +62,7 @@ impl Conn {
 
 /// Order of preference among running instances: releases before development builds, then the
 /// newest version, then the most recently started.
-fn rank(i: &Instance) -> (bool, Vec<u64>, u64) {
+pub(crate) fn rank(i: &Instance) -> (bool, crate::release::VersionKey, u64) {
     (i.is_release(), crate::release::version_key(&i.version), i.started)
 }
 
@@ -102,7 +102,8 @@ pub const NOT_RUNNING: &str = "VellTeX is not running, or its agent access is tu
 /// Agents always work with the newest release: when only a development build is running and a
 /// release is installed, the release is started (unless `VELLTEX_AGENT_DIR` isolates a test setup).
 pub fn connect(launch: bool) -> anyhow::Result<Conn> {
-    let release_installed = std::env::var_os("VELLTEX_AGENT_DIR").is_none() && crate::release::installed().is_some();
+    let explicit_app = std::env::var("VELLTEX_APP").ok().filter(|s| !s.trim().is_empty()).is_some();
+    let release_installed = !explicit_app && std::env::var_os("VELLTEX_AGENT_DIR").is_none() && crate::release::installed().is_some();
     let found = find();
     match found {
         Some(c) if c.inst.is_release() || !release_installed || !launch => return Ok(c),
@@ -134,6 +135,9 @@ pub fn connect(launch: bool) -> anyhow::Result<Conn> {
 /// so it keeps running when the agent exits.
 pub fn launch_app() -> anyhow::Result<()> {
     let exe = crate::configs::launch_target();
+    if crate::release::is_launcher_exe(&exe) {
+        anyhow::bail!("VellTeX was moved or uninstalled since it was registered. Open VellTeX once so agents know where to find it.");
+    }
     let direct = std::env::var("VELLTEX_AGENT_LAUNCH").map(|v| v == "direct").unwrap_or(false) || std::env::var("VELLTEX_AGENT_DIR").is_ok();
     #[cfg(windows)]
     {

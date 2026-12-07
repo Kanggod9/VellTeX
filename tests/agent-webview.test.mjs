@@ -250,3 +250,53 @@ test("agent add_citation detects case-insensitive and parenthesis-delimited dupl
   assert.equal(res.added, false);
   assert.equal(res.key, "einstein1905");
 });
+
+test("agent update_settings blocks recentProjects, updates, ai.baseUrl, and null/non-object nested bypasses", async () => {
+  mockIPC(() => {
+    throw Error("should not reach IPC");
+  });
+  for (const patch of [
+    { recentProjects: ["C:\\evil"] },
+    { updates: { checkAutomatically: false } },
+    { ai: { baseUrl: "http://evil.local" } },
+    { tex: null },
+    { docx: null },
+    { ai: null },
+    { tex: "bad" },
+  ]) {
+    await assert.rejects(() => handlers.update_settings({ patch }), /can only be changed|cannot be set|must be an object/);
+  }
+});
+
+test("agent manage_project refuses ambiguous or fuzzy trash and refuses forgetting projects inside projectsRoot", async () => {
+  const projectsRoot = "C:\\Users\\demo\\VellTeX Projects";
+  const projA = { path: `${projectsRoot}\\Paper`, meta: { name: "Paper" }, exists: true, modified: 1 };
+  const projB = { path: "D:\\Archive\\Paper", meta: { name: "Paper" }, exists: true, modified: 2 };
+  const projC = { path: "D:\\Work\\MyPaperDraft", meta: { name: "MyPaperDraft" }, exists: true, modified: 3 };
+  mockIPC((cmd) => {
+    if (cmd === "list_projects") return [projA, projB, projC];
+    if (cmd === "env_info") return { projectsRoot };
+    throw Error(`unexpected ${cmd}`);
+  });
+  useStore.setState({ env: { projectsRoot } });
+  await assert.rejects(() => handlers.manage_project({ action: "trash", project: "Paper" }), /multiple projects/i);
+  await assert.rejects(() => handlers.manage_project({ action: "trash", project: "PaperDraft" }), /no project named/i);
+  await assert.rejects(() => handlers.manage_project({ action: "forget", project: projA.path }), /lives inside your Projects folder/);
+});
+
+test("agent project_settings and create_project treat null optional args as omitted, and show_folder accepts dot", async () => {
+  let openedArgs = null;
+  mockIPC((cmd, args) => {
+    if (cmd === "update_project_meta") return { ...useStore.getState().project, meta: args.meta };
+    if (cmd === "open_folder") {
+      openedArgs = args;
+      return undefined;
+    }
+    throw Error(`unexpected ${cmd}`);
+  });
+  const meta = await handlers.project_settings({ engine: null, bibTool: null, spellLanguage: null });
+  assert.equal(meta.engine, "pdflatex");
+  const shown = await handlers.show_folder({ folder: "." });
+  assert.equal(shown.opened, "C:\\Projects\\Paper");
+  assert.deepEqual(openedArgs, { path: "C:\\Projects\\Paper", within: "C:\\Projects\\Paper" });
+});

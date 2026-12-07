@@ -13,6 +13,7 @@ import { docs, currentText, isDirty, flushDoc, reloadDocFromDisk, waitPendingLoa
 import { getActiveView, getActiveViewFile, viewForFile } from "../../src/editor/commands";
 import { undo as cmUndo, redo as cmRedo } from "@codemirror/commands";
 import { effectiveDialect } from "../../src/settings";
+import { OS } from "../../src/platform";
 import { useSetup } from "../../src/components/SetupDialog";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -58,21 +59,36 @@ function rel(file: unknown, what = "file"): string {
   return f;
 }
 
-/** A project of VellTeX's list by absolute folder path or (part of its) name. */
-async function findProject(target: unknown) {
+/** A project of VellTeX's list by absolute folder path or name. */
+async function findProject(target: unknown, opts?: { exact?: boolean }) {
   if (typeof target !== "string" || !target.trim()) throw new Error("project is required (a name or folder path from list_projects)");
   const t = target.trim();
   const all = await api.listProjects();
+  if (isAbsolute(t)) {
+    const hit = all.find((p) => normPath(p.path) === normPath(t));
+    if (!hit) throw new Error(`No project ${JSON.stringify(t)} in VellTeX's list; see list_projects.`);
+    return hit;
+  }
   const lc = t.toLowerCase();
-  const hit = isAbsolute(t)
-    ? all.find((p) => normPath(p.path) === normPath(t))
-    : all.find((p) => p.meta.name.toLowerCase() === lc) ?? all.find((p) => p.meta.name.toLowerCase().includes(lc));
-  if (!hit) throw new Error(`No project ${JSON.stringify(t)} in VellTeX's list; see list_projects.`);
-  return hit;
+  const exactHits = all.filter((p) => p.meta.name.toLowerCase() === lc);
+  if (exactHits.length === 1) return exactHits[0];
+  if (exactHits.length > 1) {
+    throw new Error(`Multiple projects are named ${JSON.stringify(t)}: ${exactHits.map((p) => p.path).join(", ")}. Pass the exact folder path.`);
+  }
+  if (opts?.exact) {
+    throw new Error(`No project named ${JSON.stringify(t)} in VellTeX's list; pass the exact name or folder path from list_projects.`);
+  }
+  const subHits = all.filter((p) => p.meta.name.toLowerCase().includes(lc));
+  if (subHits.length === 1) return subHits[0];
+  if (subHits.length > 1) {
+    throw new Error(`Multiple projects match ${JSON.stringify(t)}: ${subHits.map((p) => `${p.meta.name} (${p.path})`).join(", ")}. Pass the exact folder path.`);
+  }
+  throw new Error(`No project ${JSON.stringify(t)} in VellTeX's list; see list_projects.`);
 }
 
 function normPath(p: string): string {
-  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  return OS === "windows" || /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
 }
 
 // Per-file async serialization queue so concurrent edit_file/write_file/add_citation calls never clobber each other.
@@ -391,7 +407,7 @@ export const handlers: Record<string, Handler> = {
 
   async create_project({ name, template, location }) {
     if (typeof name !== "string" || !name.trim()) throw new Error("name is required");
-    if (location !== undefined) absPath(location, "location");
+    if (location != null) absPath(location, "location");
     const info = await api.createProject(name.trim(), template || undefined, location || undefined);
     return handlers.open_project({ path: info.path });
   },
@@ -418,7 +434,8 @@ export const handlers: Record<string, Handler> = {
   },
 
   async manage_project({ action, project: target, name }) {
-    const info = await findProject(target);
+    const destructive = action === "trash" || action === "forget";
+    const info = await findProject(target, { exact: destructive });
     const st = useStore.getState();
     const isOpen = !!st.project && normPath(st.project.path) === normPath(info.path);
     const changed = () => window.dispatchEvent(new CustomEvent("vt-projects-changed"));
@@ -431,6 +448,14 @@ export const handlers: Record<string, Handler> = {
     }
     if (action === "trash" || action === "forget") {
       if (isOpen) throw new Error(`${info.meta.name} is open; call close_project first.`);
+      if (action === "forget" && info.exists) {
+        const env = st.env ?? (await api.envInfo().catch(() => null));
+        const root = env?.projectsRoot ? normPath(env.projectsRoot) : "";
+        const ip = normPath(info.path);
+        if (root && ip.startsWith(root + "/")) {
+          throw new Error(`${info.meta.name} lives inside your Projects folder (${env!.projectsRoot}), so VellTeX lists it automatically; use trash to remove it or move it outside that folder.`);
+        }
+      }
       if (action === "trash" && info.exists) await api.trashProject(info.path);
       else await api.forgetProject(info.path);
       changed();
@@ -444,25 +469,25 @@ export const handlers: Record<string, Handler> = {
   async project_settings(a) {
     const p = project();
     const patch: Record<string, unknown> = {};
-    if (a.name !== undefined) {
+    if (a.name != null) {
       const n = typeof a.name === "string" ? a.name.trim() : "";
       if (!n) throw new Error("name must not be empty");
       patch.name = n;
     }
-    if (a.mainFile !== undefined) {
+    if (a.mainFile != null) {
       const f = rel(a.mainFile, "mainFile");
       if (!(await exists(f))) throw new Error(`${f} does not exist`);
       patch.mainFile = f;
     }
-    if (a.engine !== undefined) patch.engine = a.engine;
-    if (a.bibTool !== undefined) patch.bibTool = a.bibTool === "auto" ? "" : a.bibTool;
-    if (a.shellEscape !== undefined) {
+    if (a.engine != null) patch.engine = a.engine;
+    if (a.bibTool != null) patch.bibTool = a.bibTool === "auto" ? "" : a.bibTool;
+    if (a.shellEscape != null) {
       if (a.shellEscape) {
         throw new Error("shellEscape (\\write18) can only be enabled by the user in Project Settings.");
       }
       patch.shellEscape = false;
     }
-    if (a.spellLanguage !== undefined) {
+    if (a.spellLanguage != null) {
       patch.spellLanguage = a.spellLanguage;
       patch.spellLanguageChosen = true;
     }
@@ -768,10 +793,11 @@ export const handlers: Record<string, Handler> = {
 
   async insert_text({ text, keepSelection }) {
     if (typeof text !== "string") throw new Error("text must be a string");
-    const view = getActiveView();
     const f = getActiveViewFile();
-    if (!view || !f) throw new Error("No file is open in the editor. Use open_file first.");
+    if (!getActiveView() || !f) throw new Error("No file is open in the editor. Use open_file first.");
     return withFileLock(f, async () => {
+      const view = getActiveView();
+      if (!view || getActiveViewFile() !== f) throw new Error(`${f} is no longer shown in the editor (the user switched tabs); try again.`);
       const r = view.state.selection.main;
       const from = keepSelection ? r.to : r.from;
       view.dispatch({ changes: { from, to: r.to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.agent", scrollIntoView: true });
@@ -814,15 +840,16 @@ export const handlers: Record<string, Handler> = {
     const n = Math.min(100, Math.max(1, Math.floor(Number(steps)) || 1));
     const cmd = redo ? cmRedo : cmUndo;
     return withFileLock(f, async () => {
-      if (getActiveViewFile() !== f) throw new Error(`${f} is no longer shown in the editor (the user switched tabs); try again.`);
+      const curView = getActiveView();
+      if (!curView || getActiveViewFile() !== f) throw new Error(`${f} is no longer shown in the editor (the user switched tabs); try again.`);
       let done = 0;
-      while (done < n && cmd(view)) done++;
+      while (done < n && cmd(curView)) done++;
       if (done) {
         await flushDoc(project().path, f);
         useStore.getState().markDirty();
         useStore.getState().scheduleAutoCompile();
       }
-      const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+      const line = curView.state.doc.lineAt(curView.state.selection.main.head).number;
       return {
         file: f,
         [redo ? "redone" : "undone"]: done,
@@ -1112,12 +1139,13 @@ export const handlers: Record<string, Handler> = {
   async show_folder({ folder }) {
     const p = project();
     let dir = p.path;
-    if (folder !== undefined && folder !== null && folder !== "") {
-      const f = rel(folder, "folder");
+    const raw = typeof folder === "string" ? folder.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "") : "";
+    if (raw && raw !== ".") {
+      const f = rel(raw, "folder");
       const sep = p.path.includes("\\") ? "\\" : "/";
       dir = p.path.replace(/[\\/]+$/, "") + sep + f.split("/").join(sep);
     }
-    await api.openFolder(dir);
+    await api.openFolder(dir, p.path);
     return { opened: dir };
   },
 
@@ -1162,8 +1190,9 @@ export const handlers: Record<string, Handler> = {
     if (what !== "texlive" && what !== "pandoc") throw new Error("what must be texlive or pandoc");
     const kind = what === "texlive" ? "tex" : "pandoc";
     if (action === "cancel") {
-      if (!setup[kind].running) return { cancelled: false, note: `No ${what} install is running.` };
-      setup.cancel(kind);
+      await useSetup.getState().refresh();
+      if (!useSetup.getState()[kind].running) return { cancelled: false, note: `No ${what} install is running.` };
+      await useSetup.getState().cancel(kind);
       return { cancelled: true };
     }
     if (action !== "install") throw new Error("action must be status, install or cancel");
@@ -1171,7 +1200,7 @@ export const handlers: Record<string, Handler> = {
     if (useSetup.getState()[kind].running) return { started: false, note: `A ${what} install is already running.`, ...(await report()) };
     if (what === "texlive") {
       const sc = scheme === "full" ? "full" : "small";
-      if (scheme !== undefined && scheme !== "small" && scheme !== "full") throw new Error("scheme must be small or full");
+      if (scheme != null && scheme !== "small" && scheme !== "full") throw new Error("scheme must be small or full");
       useSetup.getState().installTex(sc);
     } else useSetup.getState().installPandoc();
     useStore.getState().setDialog({ kind: "setup", focus: kind });
@@ -1183,16 +1212,27 @@ export const handlers: Record<string, Handler> = {
   },
 
   async update_settings({ patch }) {
-    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("patch must be an object");
+    const isPlainObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+    if (!isPlainObj(patch)) throw new Error("patch must be an object");
     if ("agent" in patch) throw new Error("Agent access settings can only be changed by the user in Settings → AI agents.");
     if ("setup" in patch) throw new Error("Setup/installer settings can only be changed by the user in Settings.");
     if ("projectsRoot" in patch) throw new Error("projectsRoot can only be changed by the user in Settings.");
-    if ("ai" in patch && patch.ai && typeof patch.ai === "object" && "apiKey" in patch.ai) throw new Error("API keys cannot be set through settings.");
-    if ("tex" in patch && patch.tex && typeof patch.tex === "object" && "binDir" in patch.tex) {
-      throw new Error("tex.binDir can only be changed by the user in Settings → TeX distribution.");
+    if ("recentProjects" in patch) throw new Error("recentProjects can only be changed through open_project / manage_project.");
+    if ("updates" in patch) throw new Error("Update settings can only be changed by the user in Settings → Updates.");
+    if ("ai" in patch) {
+      if (!isPlainObj(patch.ai)) throw new Error("ai settings patch must be an object.");
+      if ("apiKey" in patch.ai) throw new Error("API keys cannot be set through settings.");
+      if ("baseUrl" in patch.ai) throw new Error("ai.baseUrl can only be changed by the user in Settings → AI assistant.");
     }
-    if ("docx" in patch && patch.docx && typeof patch.docx === "object" && "pandocPath" in patch.docx) {
-      throw new Error("docx.pandocPath can only be changed by the user in Settings → Word.");
+    if ("tex" in patch) {
+      if (!isPlainObj(patch.tex) || "binDir" in patch.tex) {
+        throw new Error("tex.binDir can only be changed by the user in Settings → TeX distribution.");
+      }
+    }
+    if ("docx" in patch) {
+      if (!isPlainObj(patch.docx) || "pandocPath" in patch.docx) {
+        throw new Error("docx.pandocPath can only be changed by the user in Settings → Word.");
+      }
     }
     await useStore.getState().setSettings(patch);
     return useStore.getState().settings;
