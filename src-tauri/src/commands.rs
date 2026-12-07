@@ -233,11 +233,15 @@ pub async fn import_folder(state: St<'_>, folder: String) -> CmdResult<project::
 }
 
 #[tauri::command]
-pub async fn export_zip(state: St<'_>, path: String, dest: String, include_pdf: Option<String>) -> CmdResult<usize> {
+pub async fn export_zip(state: St<'_>, path: String, dest: String, include_pdf: Option<String>, overwrite: Option<bool>) -> CmdResult<usize> {
     let r = root(&path)?;
     let pdf = include_pdf.map(PathBuf::from).filter(|p| is_build_output(p));
     let _ = &state;
-    Ok(tokio::task::spawn_blocking(move || overleaf::export_zip(&r, Path::new(&dest), pdf.as_deref())).await??)
+    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+        prepare_dest(Path::new(&dest), overwrite)?;
+        overleaf::export_zip(&r, Path::new(&dest), pdf.as_deref())
+    })
+    .await??)
 }
 
 #[tauri::command]
@@ -640,14 +644,31 @@ pub async fn read_build_file(path: String, name: String) -> CmdResult<tauri::ipc
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Get an export's destination ready: refuse to replace an existing file when `overwrite` is
+/// `Some(false)` (agents; the save dialog has already asked the user), and create the folder it goes
+/// into (the save dialog only offers existing folders, agents may name new ones).
+fn prepare_dest(dest: &Path, overwrite: Option<bool>) -> anyhow::Result<()> {
+    if overwrite == Some(false) && dest.exists() {
+        anyhow::bail!("{} already exists", dest.display());
+    }
+    if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 /// Where a compiled PDF can be saved (e.g. "Download PDF").
 #[tauri::command]
-pub async fn copy_file_out(src: String, dest: String) -> CmdResult<()> {
+pub async fn copy_file_out(src: String, dest: String, overwrite: Option<bool>) -> CmdResult<()> {
     let p = PathBuf::from(&src);
     if !is_build_output(&p) {
         return Err(anyhow::anyhow!("access denied").into());
     }
-    tokio::task::spawn_blocking(move || std::fs::copy(p, dest)).await??;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+        prepare_dest(Path::new(&dest), overwrite)?;
+        Ok(std::fs::copy(p, &dest)?)
+    })
+    .await??;
     Ok(())
 }
 
@@ -938,7 +959,7 @@ pub async fn docx_import_into(state: St<'_>, path: String, docx: String) -> CmdR
 
 /// Export the project to a Word document at `out`.
 #[tauri::command]
-pub async fn docx_export(state: St<'_>, path: String, out: String) -> CmdResult<crate::docx::ConvertReport> {
+pub async fn docx_export(state: St<'_>, path: String, out: String, overwrite: Option<bool>) -> CmdResult<crate::docx::ConvertReport> {
     let r = root(&path)?;
     let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<crate::docx::ConvertReport> {
@@ -946,6 +967,7 @@ pub async fn docx_export(state: St<'_>, path: String, out: String) -> CmdResult<
         if out.extension().map(|e| e.to_string_lossy().to_lowercase()) != Some("docx".into()) {
             anyhow::bail!("The file name must end in .docx");
         }
+        prepare_dest(&out, overwrite)?;
         let meta = project::read_meta(&r);
         let (choice, pandoc) = docx_choice(&s);
         let distro = s.distro();

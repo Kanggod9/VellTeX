@@ -82,15 +82,15 @@ annotations), shared by every layer. `velltex agent tools` lists it.
 
 | Group | Tools |
 |---|---|
-| core | `get_state`, `list_projects`, `open_project`, `create_project`, `list_templates`, `close_project`, `project_settings`, `list_files`, `read_file`, `write_file`, `edit_file`, `rename_file`, `delete_file`, `search`, `compile`, `stop_compile`, `get_diagnostics`, `get_log` |
-| editor | `open_file`, `insert_text`, `select_text` |
+| core | `get_state`, `list_projects`, `open_project`, `create_project`, `list_templates`, `save_as_template`, `close_project`, `manage_project` (duplicate, trash, forget), `project_settings` (also renames the project), `list_files`, `read_file`, `write_file`, `edit_file`, `rename_file`, `delete_file`, `search`, `compile`, `stop_compile`, `get_diagnostics`, `get_log` |
+| editor | `open_file`, `insert_text`, `select_text`, `undo` (undo / redo) |
 | pdf | `pdf_info`, `pdf_page_image` (PNG), `pdf_text`, `sync_to_pdf`, `sync_to_source` |
 | check | `check_file` (spelling, grammar, LaTeX structure), `word_count`, `overleaf_check` |
 | history | `history_list`, `history_read`, `history_checkpoint` |
 | git | `git_status`, `git` (commit, pull, push, fetch, init) |
 | refs | `search_papers`, `add_citation` |
-| io | `export` (pdf, docx, zip), `import` (files, docx, zip, folder) |
-| packages | `find_package`, `install_packages` |
+| io | `export` (pdf, docx, zip, to any folder; replaces a file only with `overwrite`), `import` (files, docx, zip, folder), `show_folder` (opens it in the file manager) |
+| packages | `find_package`, `install_packages`, `setup_tex` (TeX Live / Pandoc status and one-click install) |
 | settings | `get_settings`, `update_settings`, `show` (notification, panels, layout) |
 
 Tools that change files or run outward actions carry `destructiveHint` / `openWorldHint`, so MCP hosts ask the

@@ -4,6 +4,8 @@
 
 * **Opening project folders works again.** *Show in File Explorer* (Finder, file manager) on the projects page, *Show project folder* in the editor menu and *Open* next to the build cache in Settings now open the folder. Before, the first showed "not allowed by ACL" and the other two did nothing.
 * VellTeX's window can now only open folders, never run a file, and a check in the build makes sure every button the window uses has the permission it needs.
+* **AI agents can do more of what the menus do:** undo and redo (`undo`), save the project as a template (`save_as_template`), rename it (`project_settings`), duplicate, trash or forget projects (`manage_project`), open the project folder for you (`show_folder`), and check or start the TeX Live / Pandoc setup (`setup_tex`).
+* Agents' exports to a folder that does not exist yet now create the folder instead of failing, and they no longer replace an existing file unless told to (the agent should ask you first).
 
 ### Downloads
 

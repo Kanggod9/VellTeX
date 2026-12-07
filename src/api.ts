@@ -132,7 +132,7 @@ export const api = {
   importTemplateZip: (zip: string) => invoke<string>("import_template_zip", { zip }),
   importZip: (zip: string) => invoke<ProjectInfo>("import_zip", { zip }),
   importFolder: (folder: string) => invoke<ProjectInfo>("import_folder", { folder }),
-  exportZip: (path: string, dest: string, includePdf?: string | null) => invoke<number>("export_zip", { path, dest, includePdf }),
+  exportZip: (path: string, dest: string, includePdf?: string | null, overwrite?: boolean) => invoke<number>("export_zip", { path, dest, includePdf, overwrite }),
   compatCheck: (path: string) => invoke<CompatReport>("compat_check", { path }),
   duplicateProject: (path: string, name: string) => invoke<ProjectInfo>("duplicate_project", { path, name }),
   renameProject: (path: string, name: string) => invoke<ProjectInfo>("rename_project", { path, name }),
@@ -157,7 +157,7 @@ export const api = {
   cleanBuild: (path: string) => invoke<void>("clean_build", { path }),
   readPdf: (file: string) => invoke<ArrayBuffer>("read_pdf", { file }),
   readBuildFile: (path: string, name: string) => invoke<ArrayBuffer>("read_build_file", { path, name }),
-  copyFileOut: (src: string, dest: string) => invoke<void>("copy_file_out", { src, dest }),
+  copyFileOut: (src: string, dest: string, overwrite?: boolean) => invoke<void>("copy_file_out", { src, dest, overwrite }),
   synctexForward: (path: string, synctex: string, texCwd: string, file: string, line: number) =>
     invoke<PdfRect[]>("synctex_forward", { path, synctex, texCwd, file, line }),
   synctexInverse: (path: string, synctex: string, texCwd: string, page: number, x: number, y: number) =>
@@ -181,7 +181,7 @@ export const api = {
   docxTools: () => invoke<DocxToolsInfo>("docx_tools"),
   docxImport: (docx: string, location?: string) => invoke<{ project: ProjectInfo; report: ConvertReport }>("docx_import", { docx, location }),
   docxImportInto: (path: string, docx: string) => invoke<{ file: string; report: ConvertReport }>("docx_import_into", { path, docx }),
-  docxExport: (path: string, out: string) => invoke<ConvertReport>("docx_export", { path, out }),
+  docxExport: (path: string, out: string, overwrite?: boolean) => invoke<ConvertReport>("docx_export", { path, out, overwrite }),
 
   gitStatus: (path: string) => invoke<GitStatus>("git_status", { path }),
   gitAction: (path: string, action: string, arg?: string) => invoke<string>("git_action", { path, action, arg }),

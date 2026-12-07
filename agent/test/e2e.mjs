@@ -217,15 +217,39 @@ try {
   check(!ins.isError, "insert_text replaces the selection", ins.text);
   const after = await tool("read_file", { file: "main.tex", startLine: 5, endLine: 5 });
   check(after.raw.trim() === "This line was rewritten by the agent.", "editor change is saved", after.raw);
-  const ps = await tool("project_settings", { addWords: ["Speling"] });
-  check(ps.json?.dictionary?.includes("Speling"), "project_settings addWords", ps.json);
+  const un = await tool("undo", { file: "main.tex" });
+  const afterUndo = await tool("read_file", { file: "main.tex", startLine: 5, endLine: 5 });
+  check(un.json?.undone === 1 && afterUndo.raw.startsWith("This is a short test"), "undo", { un: un.json, line: afterUndo.raw });
+  const re = await tool("undo", { file: "main.tex", redo: true });
+  const afterRedo = await tool("read_file", { file: "main.tex", startLine: 5, endLine: 5 });
+  check(re.json?.redone === 1 && afterRedo.raw.trim() === "This line was rewritten by the agent.", "redo", { re: re.json, line: afterRedo.raw });
+  const ps = await tool("project_settings", { addWords: ["Speling"], name: "Agent e2e renamed" });
+  check(ps.json?.dictionary?.includes("Speling") && ps.json?.name === "Agent e2e renamed", "project_settings addWords and name", ps.json);
+  const sf = await tool("show_folder", { folder: "no-such-folder" });
+  check(sf.isError, "show_folder refuses a missing folder", sf.text);
+  const su = await tool("setup_tex", {});
+  check(!su.isError && typeof su.json?.tex?.found === "boolean" && su.json?.texliveInstall?.running === false, "setup_tex status", su.text);
+  const dup = await tool("manage_project", { action: "duplicate", project: st.json?.project?.path, name: "Agent e2e copy" });
+  check(dup.json?.name === "Agent e2e copy" && existsSync(dup.json?.path ?? ""), "manage_project duplicate", dup.text);
+  const tr = await tool("manage_project", { action: "trash", project: st.json?.project?.path });
+  check(tr.isError && /close_project/.test(tr.text), "manage_project refuses to trash the open project", tr.text);
+  if (dup.json?.path) {
+    const fg = await tool("manage_project", { action: "forget", project: dup.json.path });
+    check(fg.json?.forgotten === "Agent e2e copy", "manage_project forget", fg.text);
+    rmSync(dup.json.path, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
   const sh = await tool("show", { message: "Agent end-to-end test running", rightView: "pdf" });
   check(!sh.isError, "show notification");
   const us = await tool("update_settings", { patch: { agent: { enabled: false } } });
   check(us.isError, "agent settings cannot be changed by an agent");
   if (withTex) {
-    const ex = await tool("export", { format: "pdf", dest: join(base, "out.pdf") });
-    check(!ex.isError && existsSync(join(base, "out.pdf")), "export pdf", ex.text);
+    const out = join(base, "exports", "new folder", "out.pdf");
+    const ex = await tool("export", { format: "pdf", dest: out });
+    check(!ex.isError && existsSync(out), "export pdf into a folder that did not exist", ex.text);
+    const again = await tool("export", { format: "pdf", dest: out });
+    check(again.isError && /overwrite/.test(again.text), "export refuses to replace a file", again.text);
+    const replaced = await tool("export", { format: "pdf", dest: out, overwrite: true });
+    check(!replaced.isError, "export replaces it with overwrite", replaced.text);
   }
 
   console.log("cleanup");

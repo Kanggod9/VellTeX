@@ -74,12 +74,43 @@
       "annotations": { "readOnlyHint": true }
     },
     {
+      "name": "save_as_template",
+      "group": "core",
+      "title": "Save project as template",
+      "description": "Save all files and store a copy of the open project as one of the user's templates (File → Save as template), so create_project can start new projects from it. Returns the template id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Template name (default: the project's name)." },
+          "category": { "type": "string", "description": "Category shown in the template gallery (default: My templates)." },
+          "description": { "type": "string" }
+        }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false }
+    },
+    {
       "name": "close_project",
       "group": "core",
       "title": "Close project",
       "description": "Save everything and close the open project (back to the project dashboard).",
       "inputSchema": { "type": "object", "properties": {} },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "manage_project",
+      "group": "core",
+      "title": "Duplicate or remove a project",
+      "description": "What the project cards on the dashboard offer: duplicate a project (a full copy next to it), trash it (moves its folder to the system trash, recoverable from there; ask the user first) or forget it (removes it from VellTeX's list, the folder stays). The project to trash or forget must not be open: call close_project first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["duplicate", "trash", "forget"] },
+          "project": { "type": "string", "description": "Project name or absolute folder path (see list_projects)." },
+          "name": { "type": "string", "description": "duplicate: name of the copy (default: \"<name> (copy)\")." }
+        },
+        "required": ["action", "project"]
+      },
+      "annotations": { "destructiveHint": true }
     },
     {
       "name": "project_settings",
@@ -89,6 +120,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "name": { "type": "string", "description": "Rename the project as shown in VellTeX (the folder keeps its name)." },
           "mainFile": { "type": "string", "description": "Root .tex file, project-relative (e.g. main.tex)." },
           "engine": { "type": "string", "enum": ["pdflatex", "xelatex", "lualatex", "latex"] },
           "bibTool": { "type": "string", "enum": ["auto", "bibtex", "biber", "none"], "description": "Bibliography tool; auto detects it from the document." },
@@ -325,6 +357,21 @@
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     },
     {
+      "name": "undo",
+      "group": "editor",
+      "title": "Undo or redo",
+      "description": "Undo (or with redo, redo) the last changes in a file's editor, like Ctrl+Z / Ctrl+Y, including the user's own typing and edits made by edit_file, write_file and insert_text while the file was open. Opens the file if needed. Changes made while the file was closed are not in the editor's undo history: restore those with history_list / history_read.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "Project-relative file (default: the active file)." },
+          "redo": { "type": "boolean", "description": "Redo instead of undo." },
+          "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many undo steps (default 1)." }
+        }
+      },
+      "annotations": { "destructiveHint": true }
+    },
+    {
       "name": "pdf_info",
       "group": "pdf",
       "title": "PDF info",
@@ -526,12 +573,13 @@
       "name": "export",
       "group": "io",
       "title": "Export PDF, Word or zip",
-      "description": "Export the open project: pdf (copy the compiled PDF), docx (Word, with equations, cross-reference numbers and formatted citations), or zip (Overleaf-ready archive).",
+      "description": "Export the open project: pdf (copy the compiled PDF), docx (Word, with equations, cross-reference numbers and formatted citations), or zip (Overleaf-ready archive). Missing folders of dest are created. An existing file at dest is only replaced with overwrite: true (ask the user first).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "format": { "type": "string", "enum": ["pdf", "docx", "zip"] },
-          "dest": { "type": "string", "description": "Absolute destination file path." }
+          "dest": { "type": "string", "description": "Absolute destination file path, anywhere the user can write (e.g. their Documents or Desktop folder)." },
+          "overwrite": { "type": "boolean", "description": "Replace a file that already exists at dest (default: refuse)." }
         },
         "required": ["format", "dest"]
       },
@@ -555,6 +603,19 @@
       },
       "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 600
+    },
+    {
+      "name": "show_folder",
+      "group": "io",
+      "title": "Show folder",
+      "description": "Open the project folder (or one of its subfolders) in the system file manager (File Explorer, Finder…) for the user, like File → Show project folder. Returns the folder's absolute path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": { "type": "string", "description": "Project-relative subfolder (default: the project folder itself)." }
+        }
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": true }
     },
     {
       "name": "find_package",
@@ -585,6 +646,21 @@
       },
       "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 900
+    },
+    {
+      "name": "setup_tex",
+      "group": "packages",
+      "title": "Set up TeX Live and Pandoc",
+      "description": "Help → Set up TeX Live and Pandoc: report whether a TeX distribution and Pandoc are installed and where new installs would go, or start VellTeX's one-click install of TeX Live (small: about 1 GB and 10–30 min, full: about 5 GB and 1–2 h) or Pandoc, or cancel one. Installs run in the background and show their progress in the window; call again with action status to follow them. Ask the user before installing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["status", "install", "cancel"], "description": "Default: status." },
+          "what": { "type": "string", "enum": ["texlive", "pandoc"], "description": "install / cancel: which one." },
+          "scheme": { "type": "string", "enum": ["small", "full"], "description": "TeX Live install: small (common packages, more install on demand) or full (everything). Default: small." }
+        }
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true }
     },
     {
       "name": "get_settings",
