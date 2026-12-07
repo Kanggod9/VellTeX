@@ -111,8 +111,10 @@ fn detect_install_kind(exe: &Path, bundle: Option<tauri::utils::config::BundleTy
 
 /// The Windows MCP launcher copy (`~/.velltex/agent/bin/velltex-mcp.exe`) is not an install folder.
 fn is_agent_launcher(exe: &Path) -> bool {
-    exe.file_name()
-        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("velltex-mcp.exe"))
+    exe.to_string_lossy()
+        .rsplit(['/', '\\'])
+        .next()
+        .map(|n| n.eq_ignore_ascii_case("velltex-mcp.exe"))
         .unwrap_or(false)
 }
 

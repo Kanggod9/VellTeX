@@ -59,9 +59,9 @@ pub fn current_app_exe() -> anyhow::Result<String> {
 
 /// Whether `exe` points to the Windows MCP launcher copy (`velltex-mcp.exe`).
 pub fn is_launcher_exe(exe: &str) -> bool {
-    Path::new(exe)
-        .file_name()
-        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("velltex-mcp.exe"))
+    exe.rsplit(['/', '\\'])
+        .next()
+        .map(|n| n.eq_ignore_ascii_case("velltex-mcp.exe"))
         .unwrap_or(false)
 }
 
