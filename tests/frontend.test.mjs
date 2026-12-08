@@ -499,3 +499,87 @@ test("useUpdates preserves available UI on silent re-check, recovers on install 
   assert.equal(useUpdates.getState().phase, "ready");
   assert.match(useUpdates.getState().error ?? "", /could not be saved|disk full/);
 });
+
+test("live collaboration activity reads as sentences, including unknown actions", async () => {
+  const { activityText, activitySentence } = await load("/src/collab.ts");
+  const e = (action, extra = {}) => ({ actor: "a", seq: 1, ts: 0, until: 0, name: "Ann", action, path: null, subject: "b", subjectName: "Bob", detail: null, ...extra });
+  assert.equal(activitySentence(e("edited", { path: "main.tex" })), "Ann edited main.tex");
+  assert.equal(activityText(e("admitted", { detail: "viewer" })), "admitted Bob as read-only member");
+  assert.equal(activityText(e("role", { detail: "coHost" })), "changed Bob to co-host");
+  assert.equal(activityText(e("role", { detail: "viewer" })), "changed Bob to read-only");
+  assert.equal(activityText(e("cohost-perms", { detail: "invite,remove" })), "changed Bob's co-host permissions (invite, remove)");
+  assert.equal(activityText(e("cohost-perms", { detail: "none" })), "changed Bob's co-host permissions (none)");
+  assert.equal(activityText(e("viewer-perms", { detail: "activity" })), "changed what read-only members see (activity record)");
+  assert.equal(activityText(e("mode", { detail: "hostOnly" })), "switched sync mode to through the host only");
+  assert.equal(activityText(e("removed", { subjectName: null, subject: "0123456789abcdef" })), "removed 01234567");
+  assert.match(activityText(e("deleted-offline", { path: "fig.png" })), /^deleted fig\.png for everyone/);
+  assert.equal(activityText(e("future-thing", { path: "x.tex" })), "future-thing x.tex");
+});
+
+test("live collaboration: read-only members push no edits, activity merges by actor and seq, presence shows files", async () => {
+  // A fresh module instance so the collaboration listeners register against this test's mocked event bus.
+  const freshServer = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    const collab = await freshServer.ssrLoadModule("/src/collab.ts");
+    const Y = await import("yjs");
+    const { Awareness, encodeAwarenessUpdate } = await import("y-protocols/awareness");
+    const b64 = (u) => Buffer.from(u).toString("base64");
+    const shared = new Y.Doc();
+    shared.getMap("files").set("main.tex", new Y.Text("hello"));
+    const perms = { invite: false, remove: false, roles: false };
+    const status = (myRole) => ({
+      root: "A", shareId: "s", projectName: "A", myName: "Vic", myId: "vic-id", myRole, myPerms: perms, hostId: "h", hostName: "Hana",
+      mode: "mesh", relay: "public", link: { state: "online" }, peersOnline: 1, members: null, viewerPerms: { activity: true, members: false },
+      canSeeActivity: true, pendingDeletions: [], keyExchange: "X25519MLKEM768", keyEpoch: 1, rosterVersion: 1,
+    });
+    const entry = (actor, seq, ts, path) => ({ actor, seq, ts, until: ts, name: actor, action: "edited", path, subject: null, subjectName: null, detail: null });
+    let role = "viewer";
+    const pushes = [];
+    const presence = [];
+    mockIPC((cmd, args) => {
+      if (cmd === "collab_resume" || cmd === "collab_status") return status(role);
+      if (cmd === "collab_state") return b64(Y.encodeStateAsUpdate(shared));
+      if (cmd === "collab_activity") return [entry("h", 1, 10, "a.tex")];
+      if (cmd === "collab_push") return void pushes.push(args.update);
+      if (cmd === "collab_awareness") return void presence.push(args.update);
+    }, { shouldMockEvents: true });
+    const readOnly = [];
+    assert.equal(await collab.attachCollab("A", { filesWritten() {}, remoteEdit() {}, readOnlyChanged: (r) => readOnly.push(r) }), true);
+    assert.equal(collab.collabReadOnly(), true);
+    collab.collabText("A", "main.tex").insert(0, "x");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(pushes, []);
+    assert.ok(presence.length > 0, "own presence is announced");
+
+    await emit("collab-activity", { root: "A", entries: [entry("h", 1, 12, "b.tex"), entry("e", 1, 11, "c.tex")] });
+    const activity = collab.useCollab.getState().activity;
+    assert.deepEqual(activity.map((x) => `${x.actor}:${x.seq}:${x.path}`), ["e:1:c.tex", "h:1:b.tex"]);
+
+    // A collaborator's cursor/presence arrives through Rust.
+    const other = new Awareness(new Y.Doc());
+    other.setLocalState({ user: { id: "hana-id", name: "Hana", color: "#000" }, file: "intro.tex" });
+    const sent = presence.length;
+    await emit("collab-awareness", { root: "A", update: b64(encodeAwarenessUpdate(other, [other.clientID])) });
+    other.destroy();
+    assert.deepEqual(collab.useCollab.getState().peers.map((p) => [p.id, p.file]), [["hana-id", "intro.tex"]]);
+    assert.equal(presence.length, sent, "remote presence is never sent back");
+
+    role = "editor";
+    await emit("collab-changed", { root: "A" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(readOnly, [false]);
+    collab.collabText("A", "main.tex").insert(0, "y");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pushes.length, 1);
+
+    collab.detachCollab();
+    assert.equal(presence.length, sent + 1, "leaving removes our cursor for collaborators");
+    assert.equal(collab.useCollab.getState().status, null);
+  } finally {
+    await freshServer.close();
+  }
+});

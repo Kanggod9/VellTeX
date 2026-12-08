@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import {
   Plus, FolderOpen, FileArchive, GitBranch, Search, Archive, Clock, Layers, Cloud, Settings as Gear, Copy,
   Download, Trash2, Pencil, ArchiveRestore, FolderInput, CheckCircle2, AlertTriangle, LayoutTemplate, FileText,
+  Radio,
 } from "lucide-react";
 import { api, errMsg, type ProjectInfo } from "../api";
 import { useStore, ENGINE_LABEL } from "../store";
@@ -89,6 +90,7 @@ export default function Dashboard() {
     { divider: true },
     { label: "Import Overleaf / zip…", icon: <FileArchive size={14} />, onClick: importZip },
     { label: "Import Word document (.docx)…", icon: <FileText size={14} />, onClick: importDocx },
+    { label: "Join a shared project…", icon: <Radio size={14} />, onClick: () => setDialog({ kind: "join" }) },
     { label: "Open existing folder…", icon: <FolderOpen size={14} />, onClick: openFolder },
     { label: "Clone from Git…", icon: <GitBranch size={14} />, onClick: cloneGit },
   ];

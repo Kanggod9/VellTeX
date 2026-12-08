@@ -244,6 +244,61 @@ webview saves every open file and refuses to continue if any could not be saved.
 is updated by `install_portable`, which swaps files in its folder; everything else goes through the plugin.
 Releases, the manifest format and the signing key are described in [RELEASING.md](RELEASING.md).
 
+## Live collaboration (preview)
+
+`src-tauri/src/collab/` (Tauri-free, tested in-process) + `src/collab.ts` and `src/components/LivePanel.tsx`.
+
+* **One endpoint per shared project.** Each project gets its own iroh endpoint and Ed25519 key on each
+  computer (secrets in the system keychain; `secrets.json` only under `VELLTEX_TEST_PROFILE`), so one
+  person's projects cannot be linked by network identity.
+* **Members (`roster.rs`):** a chain of member-list versions, each signed by its author and naming the
+  BLAKE3 of the previous one; version 1 is signed by the host named in the invite. Every member checks
+  that each version was allowed by the one before (`check_transition`): roles host / co-host / editor /
+  read-only; co-host rights (`invite`, `remove`, `roles`) granted only by the host; removed members are
+  banned for good; the content key epoch and invite hashes; the sync mode; what read-only members see;
+  `ended` when the host stops sharing. Concurrent versions with one number: the host's wins
+  (`wins_over`), a co-host's lost removal is redone. Read-only members never get the list: servers send
+  them a `ViewerView` (with members only if the host allows it).
+* **Sync modes:** mesh (default; every editor with every editor, works while the host is offline),
+  through host and co-hosts, or through the host only. `Roster::serves` decides who accepts whom; anyone
+  dials whoever it would be connected with (`dial_targets`), duplicates keep the connection the lower
+  id opened. Every update is passed on to the other connected peers (only if it changed something).
+* **Transport:** QUIC + TLS 1.3 via iroh (`tls-aws-lc-rs`). The endpoint offers X25519MLKEM768 first
+  and X25519 second, because iroh uses one provider for peers *and* relay servers and n0's relays have
+  no post-quantum group; every member connection is checked after the handshake
+  (`crypto::require_pq`, reads noq's `negotiated_key_exchange_group`) and closed (code 6) otherwise.
+  Relay per project: n0 public, own `iroh-relay` URL, or off (direct only).
+* **Keys (`crypto.rs`):** frames are sealed with XChaCha20-Poly1305 under an epoch-numbered key: epoch 0
+  is the handshake key from the invite (Hello, member lists, key handover only); epochs ≥ 1 are content
+  keys. Removing a member makes a new content key, its hash goes into the member list, and it is handed
+  to members in good standing sealed with a TLS-exporter key of each connection (`session_key`). A
+  removed member cannot read anything sent afterwards and is refused by everyone who has the new list
+  (an editor is shown the signed version that removed it).
+* **Content:** a Yjs-compatible document (`yrs`): map `files` (path → `Y.Text`, or
+  `blake3:<hex>:<size>` for binary files fetched on request and hash-checked) and map `meta`.
+  Rust owns the document and the disk; the window keeps a mirror `Y.Doc` bound to CodeMirror with
+  `y-codemirror.next` and never saves shared files. Read-only members' updates are never applied; their
+  folder mirrors the document (local changes are put back) and their editor is read-only.
+* **Offline deletions:** `manifest.json` lists shared files that were on disk; on resume, a file the
+  document has, the manifest lists and the disk lacks was deleted while the project was closed and is
+  *held* (not written, not deleted for everyone) until the user restores it or deletes it for everyone.
+* **Cursors:** y-protocols awareness from the window, relayed by Rust once per (origin, counter);
+  hidden from read-only members who may not see the member list. Presence also marks members online.
+* **Activity:** every member signs its own entries (time, actor, action, file or member); entries are
+  merged by (actor, seq) via `ActivityHave` summaries; edits to one file within two minutes form one
+  entry. Read-only members get it only if allowed.
+* **Local history:** files written by the session (collaborators' and the editor's edits) go into local
+  history like saved files: the original as a protected version, then at most one version per 5 s.
+* **Safety:** every path from a peer passes `files::is_shared_path` + `resolve_in` (no `..`, drive
+  letters, device names, `.velltex`/`.git`, build files); deletions go to the trash; compiles of shared
+  projects always run without shell-escape.
+* **State:** `<local data>/collab/<share>-<folder key>/` holds `session.json`, `doc.bin`,
+  `rosters.json` or `view.json`, `activity.json`, `manifest.json` and `addrbook.json`.
+* **Known limits:** a member who is behind and reaches only a removed member can still exchange edits
+  with it until it reaches anyone with the newer member list; a removed member keeps its own copy of
+  the files; a stale peer address (new port after a restart) is found again only through another member
+  or a relay.
+
 ## Implementation notes (learned while testing)
 
 * **SyncTeX and `\chapter`.** With `\input`-ed chapters, the page that `\chapter` flushes with `\clearpage` is

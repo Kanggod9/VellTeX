@@ -6,7 +6,8 @@ import {
   api, errMsg, type CompileOptions, type CompileResult, type EnvInfo, type FileNode, type ProjectInfo,
 } from "./api";
 import { defaultSettings, withDefaults, type Settings } from "./settings";
-import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk } from "./docs";
+import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk, currentText, replaceDocText } from "./docs";
+import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab } from "./collab";
 import { clearIndex } from "./editor/projectIndex";
 
 function setWindowTitle(title: string) {
@@ -27,6 +28,8 @@ export type Dialog =
   | { kind: "templates" }
   | { kind: "compat" }
   | { kind: "share" }
+  | { kind: "join" }
+  | { kind: "collabDeletions" }
   | { kind: "insertTable" }
   | { kind: "insertFigure" }
   | { kind: "shortcuts" }
@@ -97,6 +100,65 @@ interface Store {
   syncToPdf: (file: string, line: number) => Promise<void>;
 }
 
+/** Bind the open project to its live-collaboration session, if it is shared or joined. */
+async function bindCollab(path: string): Promise<boolean> {
+  const get = useStore.getState;
+  return attachCollab(path, {
+    filesWritten: () => {
+      if (get().project?.path !== path) return;
+      get().refreshTree();
+      get().scheduleAutoCompile();
+    },
+    remoteEdit: () => {
+      if (get().project?.path === path) get().scheduleAutoCompile();
+    },
+    readOnlyChanged: (readOnly) => {
+      if (get().project?.path !== path) return;
+      if (readOnly) {
+        // Start again from the shared document: edits typed just before the change were refused.
+        rebindCollab()
+          .then(() => get().toast("You are now a read-only member of this shared project.", "info"))
+          .catch((e) => get().toast(`Live collaboration: ${errMsg(e)}`, "error"));
+      } else {
+        rebuildCollabEditors();
+        get().toast("You can edit this shared project again.", "success");
+      }
+    },
+  });
+}
+
+/** Rebuild the editors of open shared files (e.g. to apply or lift read-only). */
+export function rebuildCollabEditors() {
+  const p = useStore.getState().project;
+  if (!p) return;
+  for (const f of [...docs.keys()]) {
+    if (!isCollabFile(p.path, f)) continue;
+    const t = currentText(f);
+    if (t !== null) replaceDocText(f, t);
+  }
+}
+
+/** After sharing starts or stops: rebind the session and rebuild open editors (bound to the
+ *  shared text, or back to plain files). */
+export async function rebindCollab(): Promise<void> {
+  const p = useStore.getState().project;
+  if (!p) return;
+  await useStore.getState().saveAll();
+  await bindCollab(p.path);
+  for (const f of [...docs.keys()]) {
+    const t = currentText(f);
+    if (t !== null) replaceDocText(f, t);
+  }
+}
+
+/** Pause live collaboration when its project is closed (it resumes when the project is opened). */
+async function leaveCollab(path: string) {
+  if (!isCollabActive(path)) return;
+  await flushCollab().catch(() => {});
+  detachCollab();
+  await collabApi.stop(path, false).catch(() => {});
+}
+
 let toastId = 1;
 let autoTimer: number | undefined;
 let listenersReady = false;
@@ -161,6 +223,9 @@ export const useStore = create<Store>((set, get) => ({
         for (const f of e.payload.paths) {
           if (get().project?.path !== p.path) return;
           if (docs.has(f)) {
+            // Shared files are written by the collaboration backend from the shared document,
+            // which the editor already shows.
+            if (isCollabFile(p.path, f)) continue;
             if (isDirty(f)) {
               get().toast(`${f} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.`, "error");
             } else {
@@ -210,6 +275,7 @@ export const useStore = create<Store>((set, get) => ({
       if (prev) {
         await get().saveAll();
         await api.cancelCompile(prev.path).catch(() => {});
+        await leaveCollab(prev.path);
         await api.closeProject(prev.path).catch(() => {});
       }
       let info: ProjectInfo;
@@ -231,6 +297,10 @@ export const useStore = create<Store>((set, get) => ({
         compile: { running: false, stage: "", result: null, pdfData: null, pdfPath: null, pdfVersion: 0, pending: false, lastStart: 0, preambleCache: "off", compiledDirtyTick: -1 },
       });
       setWindowTitle(`${info.meta.name} — VellTeX`);
+      // A shared or joined project reconnects to its collaborators.
+      await bindCollab(info.path).catch((e) => get().toast(`Live collaboration: ${errMsg(e)}`, "error"));
+      // Files deleted here while VellTeX was closed still exist for collaborators: ask what to do.
+      if (useCollab.getState().status?.pendingDeletions.length && !get().dialog) set({ dialog: { kind: "collabDeletions" } });
       await get().refreshTree();
       if (get().project?.path !== info.path) return;
       await get().openFile(info.meta.mainFile);
@@ -253,6 +323,7 @@ export const useStore = create<Store>((set, get) => ({
     closeAllDocs();
     clearIndex();
     setWindowTitle("VellTeX");
+    if (p) await leaveCollab(p.path);
     set({
       project: null, view: "dashboard", openFiles: [], activeFile: null, tree: null, cloud: null,
       showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
@@ -327,6 +398,7 @@ export const useStore = create<Store>((set, get) => ({
     try {
       const dirty = anyDirty();
       await flushAll(p.path);
+      await flushCollab();
       if (dirty) set((s) => ({ dirtyTick: s.dirtyTick + 1 }));
     } catch (e) {
       get().toast(`Save failed: ${errMsg(e)}`, "error");

@@ -13,6 +13,7 @@ import { SPELL_DIALECTS, dialectLabel } from "../settings";
 import { AgentSettings } from "../../agent/webview/AgentUi";
 import { UpdateSettings } from "./Updates";
 import { useUpdates } from "../updates";
+import { LiveCollabCard, JoinDialog, DeletionsDialog } from "./LivePanel";
 
 export default function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -27,6 +28,8 @@ export default function Dialogs() {
     case "templates": return <TemplatesDialog onClose={close} />;
     case "compat": return <CompatDialog onClose={close} />;
     case "share": return <ShareDialog onClose={close} />;
+    case "join": return <JoinDialog onClose={close} />;
+    case "collabDeletions": return <DeletionsDialog onClose={close} />;
     case "insertTable": return <InsertTableDialog onClose={close} />;
     case "insertFigure": return <InsertFigureDialog onClose={close} />;
     case "shortcuts": return <ShortcutsDialog onClose={close} />;
@@ -713,6 +716,7 @@ function ShareDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Share & collaborate" onClose={onClose} size="medium" footer={<button className="btn primary" onClick={onClose}>Close</button>}>
       <div className="col" style={{ gap: 16 }}>
+        <LiveCollabCard onClose={onClose} />
         <div className="env-card">
           <div className="row"><GitBranch size={16} /><b>Git / GitHub</b>{p.isGit && <span className="chip">enabled</span>}</div>
           <p className="small muted">Version control with commits, pull/push and conflict resolution. Works with GitHub, GitLab, and Overleaf's Git integration (Overleaf premium: Menu → Integrations → Git gives a URL you can add as a remote).</p>

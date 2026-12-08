@@ -1,0 +1,334 @@
+//! Several members of one project in one process, connected directly over this computer's
+//! network interfaces (relay off), exercising the whole path: invites, admission, text and binary
+//! sync, read-only members, the mesh while the host is offline, co-hosts, removal with a new
+//! project key, the sync modes, files deleted while a project was closed, and refusals.
+
+use super::proto::{RelayChoice, Ticket};
+use super::roster::{CoHostPerms, MemberRole, SyncMode, ViewerPerms};
+use super::session::{Link, Status};
+use super::*;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// One folder for every test's sessions (each session has its own subfolder).
+fn base(name: &str) -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let collab = DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("vt-collab-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("collab")
+    });
+    *store::TEST_DIR.lock() = Some(collab.clone());
+    let d = collab.parent().unwrap().join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        if t.elapsed() > Duration::from_secs(45) {
+            panic!("timed out waiting until {what}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn manager() -> Manager {
+    Manager { use_trash: false, ..Default::default() }
+}
+
+fn st(m: &Manager, root: &Path) -> Status {
+    m.status(root).expect("running")
+}
+
+fn text(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap_or_default()
+}
+
+fn has(log: &[Entry], name: &str, action: &str, path: Option<&str>) -> bool {
+    log.iter().any(|e| e.name == name && e.action == action && e.path.as_deref() == path)
+}
+
+fn project(root: &Path) {
+    std::fs::create_dir_all(root.join("fig")).unwrap();
+    std::fs::write(root.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n").unwrap();
+    std::fs::write(root.join("notes.tex"), "Notes.\n").unwrap();
+    std::fs::write(root.join("main.aux"), "build file, not shared").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mesh_viewers_cohosts_and_removal() {
+    let dir = base("mesh");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let png: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(hroot.join("fig/plot.png"), &png).unwrap();
+    let mut meta = crate::project::detect_meta(&hroot);
+    meta.engine = "xelatex".into();
+    meta.shell_escape = true;
+    crate::project::write_meta(&hroot, &meta).unwrap();
+
+    let host = manager();
+    let s = host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    assert_eq!((s.my_role, s.key_exchange, s.key_epoch, s.mode), ("host", "X25519MLKEM768", 1, SyncMode::Mesh));
+    let editor_link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let viewer_link = host.invite(&hroot, MemberRole::Viewer).await.unwrap();
+
+    // A link with the wrong handshake key is refused at once; nothing is left behind.
+    let mut forged = Ticket::decode(&editor_link).unwrap();
+    forged.handshake = crypto::random();
+    let stranger = manager();
+    let t0 = Instant::now();
+    let err = stranger.join(&forged.encode(), "Eve", &dir.join("stranger")).await.expect_err("wrong key").to_string();
+    assert!(err.contains("wrong key"), "{err}");
+    assert!(t0.elapsed() < Duration::from_secs(20));
+    assert_eq!(std::fs::read_dir(dir.join("stranger")).map(|d| d.count()).unwrap_or(0), 0);
+
+    // A peer that offers only classical key exchange (X25519) cannot complete the handshake.
+    {
+        use iroh::endpoint::presets;
+        let mut classic = rustls::crypto::aws_lc_rs::default_provider();
+        classic.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let ep = iroh::Endpoint::builder(presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .crypto_provider(std::sync::Arc::new(classic))
+            .alpns(vec![proto::ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let addr = Ticket::decode(&editor_link).unwrap().entry[0].clone();
+        // The TLS handshake completes (relay servers need X25519), but the host closes the
+        // connection at once, before anything is exchanged.
+        let c = tokio::time::timeout(Duration::from_secs(20), ep.connect(addr, proto::ALPN)).await.unwrap().unwrap();
+        assert_eq!(crypto::negotiated_group(&c), Some(rustls::NamedGroup::X25519));
+        let closed = tokio::time::timeout(Duration::from_secs(20), c.closed()).await.unwrap();
+        match closed {
+            iroh::endpoint::ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, iroh::endpoint::VarInt::from_u32(6)),
+            other => panic!("expected the host to close the connection, got {other:?}"),
+        }
+        ep.close().await;
+    }
+
+    // An editor joins.
+    let ed = manager();
+    let eroot = ed.join(&editor_link, "Bo", &dir.join("bo")).await.unwrap();
+    assert_eq!(text(&eroot.join("main.tex")), text(&hroot.join("main.tex")));
+    assert!(!eroot.join("main.aux").exists(), "build files are not shared");
+    let em = crate::project::read_meta(&eroot);
+    assert_eq!(em.engine, "xelatex");
+    assert!(!em.shell_escape, "shell-escape is never taken over");
+    wait_until("the figure reaches Bo", || std::fs::read(eroot.join("fig/plot.png")).ok().as_deref() == Some(&png[..])).await;
+    let es = st(&ed, &eroot);
+    assert_eq!((es.my_role, es.key_epoch, es.host_name.as_str()), ("editor", 1, "Ann"));
+
+    // A read-only member joins: it gets the files, cannot change them, and by default sees
+    // neither the member list nor the activity record.
+    let vw = manager();
+    let vroot = vw.join(&viewer_link, "Cy", &dir.join("cy")).await.unwrap();
+    let vs = st(&vw, &vroot);
+    assert_eq!(vs.my_role, "viewer");
+    assert!(vs.members.is_none() && !vs.can_see_activity);
+    assert!(vw.activity(&vroot).is_empty());
+    assert_eq!(text(&vroot.join("main.tex")), text(&hroot.join("main.tex")));
+    let vsess = vw.running(&vroot).unwrap();
+    let state = vsess.core.lock().full_state();
+    assert!(vsess.push_local(&state).is_err(), "read-only members cannot push edits");
+    std::fs::write(vroot.join("notes.tex"), "changed by the read-only member\n").unwrap();
+    wait_until("the read-only copy is put back", || text(&vroot.join("notes.tex")) == "Notes.\n").await;
+    assert_eq!(text(&hroot.join("notes.tex")), "Notes.\n");
+
+    // Bo edits; everyone gets it.
+    std::fs::write(eroot.join("main.tex"), text(&eroot.join("main.tex")).replace("Hello.", "Hello from Bo.")).unwrap();
+    wait_until("Ann and Cy have Bo's edit", || text(&hroot.join("main.tex")).contains("Hello from Bo.") && text(&vroot.join("main.tex")).contains("Hello from Bo.")).await;
+
+    // A second editor joins; then the host goes offline and the editors keep syncing directly.
+    let fe = manager();
+    let froot = fe.join(&editor_link, "Di", &dir.join("di")).await.unwrap();
+    let (bo_id, di_id) = (st(&ed, &eroot).my_id, st(&fe, &froot).my_id);
+    wait_until("Bo and Di are connected directly", || {
+        st(&fe, &froot).members.unwrap_or_default().iter().any(|m| m.id == bo_id && m.online) && ed.running(&eroot).unwrap().status().peers_online >= 2
+    })
+    .await;
+    host.stop(&hroot, false).await.unwrap();
+    std::fs::write(eroot.join("notes.tex"), "Notes.\nWritten while Ann is away.\n").unwrap();
+    wait_until("Di has Bo's edit without the host", || text(&froot.join("notes.tex")).contains("while Ann is away")).await;
+    host.resume(&hroot).await.unwrap();
+    wait_until("Ann catches up after coming back", || text(&hroot.join("notes.tex")).contains("while Ann is away")).await;
+
+    // Activity: each member's own operations, signed by it and merged everywhere.
+    wait_until("the records are merged", || {
+        let a = host.activity(&hroot);
+        has(&a, "Ann", "shared", None)
+            && has(&a, "Ann", "admitted", None)
+            && has(&a, "Bo", "edited", Some("main.tex"))
+            && has(&a, "Bo", "edited", Some("notes.tex"))
+            && has(&a, "Ann", "online", None)
+            && has(&fe.activity(&froot), "Bo", "edited", Some("notes.tex"))
+    })
+    .await;
+    assert!(vw.activity(&vroot).is_empty(), "still hidden from read-only members");
+    host.set_viewer_perms(&hroot, ViewerPerms { activity: true, members: true }).unwrap();
+    wait_until("Cy may now see the record and the members", || {
+        let s = st(&vw, &vroot);
+        s.can_see_activity && s.members.is_some() && has(&vw.activity(&vroot), "Bo", "edited", Some("main.tex"))
+    })
+    .await;
+
+    // Cy becomes an editor (gets the member list and can write), then read-only again.
+    let cy_id = st(&vw, &vroot).my_id;
+    host.set_role(&hroot, &cy_id, MemberRole::Editor).unwrap();
+    wait_until("Cy can edit", || st(&vw, &vroot).my_role == "editor").await;
+    std::fs::write(vroot.join("notes.tex"), "Notes.\nWritten while Ann is away.\nCy was here.\n").unwrap();
+    wait_until("Cy's edit arrives", || text(&hroot.join("notes.tex")).contains("Cy was here.")).await;
+    host.set_role(&hroot, &cy_id, MemberRole::Viewer).unwrap();
+    wait_until("Cy is read-only again", || st(&vw, &vroot).my_role == "viewer").await;
+    assert!(vw.running(&vroot).unwrap().push_local(&state).is_err());
+
+    // Ann makes Bo a co-host who may remove members; Bo removes Di.
+    host.set_role(&hroot, &bo_id, MemberRole::CoHost).unwrap();
+    let only_remove = CoHostPerms { invite: false, remove: true, roles: false };
+    host.set_cohost_perms(&hroot, &bo_id, only_remove).unwrap();
+    wait_until("Bo is a co-host", || {
+        let s = st(&ed, &eroot);
+        s.my_role == "coHost" && s.my_perms == only_remove
+    })
+    .await;
+    assert!(ed.invite(&eroot, MemberRole::Editor).await.is_err(), "no invite permission");
+    assert!(ed.set_mode(&eroot, SyncMode::HostOnly).is_err(), "only the host changes the mode");
+    let s = ed.remove_member(&eroot, &di_id).unwrap();
+    assert_eq!(s.key_epoch, 2);
+    wait_until("Di is removed", || matches!(st(&fe, &froot).link, Link::Removed { .. })).await;
+    let Link::Removed { detail } = st(&fe, &froot).link else { unreachable!() };
+    assert!(detail.contains("Bo removed you"), "{detail}");
+    wait_until("everyone else has the new key", || st(&host, &hroot).key_epoch == 2 && st(&vw, &vroot).key_epoch == 2).await;
+    assert_eq!(st(&fe, &froot).key_epoch, 1, "the removed member never gets the new key");
+    std::fs::write(hroot.join("main.tex"), text(&hroot.join("main.tex")).replace("Hello from Bo.", "Hello after the removal.")).unwrap();
+    wait_until("the new key carries edits", || text(&eroot.join("main.tex")).contains("after the removal") && text(&vroot.join("main.tex")).contains("after the removal")).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!text(&froot.join("main.tex")).contains("after the removal"));
+    // The old invite link no longer works for anyone.
+    let late = manager();
+    let mut old = Ticket::decode(&editor_link).unwrap();
+    old.entry = vec![host.running(&hroot).unwrap().endpoint.addr()];
+    let err = late.join(&old.encode(), "Ed", &dir.join("late")).await.expect_err("old link").to_string();
+    assert!(err.contains("no longer valid"), "{err}");
+    wait_until("the removal is recorded", || {
+        host.activity(&hroot).iter().any(|e| e.name == "Bo" && e.action == "removed" && e.subject_name.as_deref() == Some("Di"))
+    })
+    .await;
+
+    // Ann stops sharing for everyone; members keep their copies.
+    host.stop(&hroot, true).await.unwrap();
+    wait_until("members learn that sharing ended", || {
+        matches!(st(&ed, &eroot).link, Link::Removed { .. }) && matches!(st(&vw, &vroot).link, Link::Removed { .. })
+    })
+    .await;
+    let Link::Removed { detail } = st(&ed, &eroot).link else { unreachable!() };
+    assert!(detail.contains("stopped sharing"), "{detail}");
+    assert!(eroot.join("main.tex").exists());
+    for (m, r) in [(&ed, &eroot), (&vw, &vroot), (&fe, &froot)] {
+        m.stop(r, true).await.unwrap();
+        assert!(!m.is_shared(r));
+    }
+    assert!(!host.is_shared(&hroot));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn modes_offline_deletions_and_leaving() {
+    let dir = base("modes");
+    let hroot = dir.join("host/Thesis");
+    project(&hroot);
+    std::fs::write(hroot.join("chapter.tex"), "A chapter.\n").unwrap();
+
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::CoHosts).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let co = manager();
+    let croot = co.join(&link, "Cy", &dir.join("cy")).await.unwrap();
+    let cy = st(&co, &croot).my_id;
+    host.set_role(&hroot, &cy, MemberRole::CoHost).unwrap();
+    host.set_cohost_perms(&hroot, &cy, CoHostPerms { invite: true, remove: false, roles: true }).unwrap();
+    wait_until("Cy is a co-host who may invite", || st(&co, &croot).my_perms.invite).await;
+    // A co-host's invite link works (the invite secrets reached it).
+    wait_until("the invite secrets reach Cy", || co.running(&croot).unwrap().invites.lock().is_some()).await;
+    let clink = co.invite(&croot, MemberRole::Editor).await.unwrap();
+    let ed = manager();
+    let eroot = ed.join(&clink, "Bo", &dir.join("bo")).await.unwrap();
+    assert_eq!(st(&ed, &eroot).my_role, "editor");
+    wait_until("Ann knows Bo", || st(&host, &hroot).members.unwrap().iter().any(|m| m.name == "Bo")).await;
+
+    // Through the host and co-hosts: Bo syncs through Cy while Ann is offline.
+    host.stop(&hroot, false).await.unwrap();
+    std::fs::write(eroot.join("chapter.tex"), "A chapter, revised by Bo.\n").unwrap();
+    wait_until("Cy relays Bo's edit", || text(&croot.join("chapter.tex")).contains("revised by Bo")).await;
+    host.resume(&hroot).await.unwrap();
+    wait_until("Ann gets it on return", || text(&hroot.join("chapter.tex")).contains("revised by Bo")).await;
+
+    // Through the host only: Bo and Cy stop talking to each other.
+    host.set_mode(&hroot, SyncMode::HostOnly).unwrap();
+    wait_until("Bo is connected to Ann only", || {
+        let b = ed.running(&eroot).unwrap();
+        let peers: Vec<String> = b.peers.lock().keys().cloned().collect();
+        peers == vec![st(&host, &hroot).my_id] && st(&ed, &eroot).mode == SyncMode::HostOnly
+    })
+    .await;
+    std::fs::write(eroot.join("notes.tex"), "Notes via the host.\n").unwrap();
+    wait_until("the host relays to Cy", || text(&croot.join("notes.tex")) == "Notes via the host.\n").await;
+
+    // Files deleted while the project was closed wait for a decision.
+    ed.stop(&eroot, false).await.unwrap();
+    std::fs::remove_file(eroot.join("chapter.tex")).unwrap();
+    std::fs::remove_file(eroot.join("notes.tex")).unwrap();
+    let s = ed.resume(&eroot).await.unwrap().unwrap();
+    assert_eq!(s.pending_deletions, vec!["chapter.tex".to_string(), "notes.tex".to_string()]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(hroot.join("chapter.tex").exists() && croot.join("notes.tex").exists(), "not deleted for everyone yet");
+    ed.resolve_deletion(&eroot, "chapter.tex", true).unwrap();
+    assert_eq!(text(&eroot.join("chapter.tex")), "A chapter, revised by Bo.\n");
+    let s = ed.resolve_deletion(&eroot, "notes.tex", false).unwrap();
+    assert!(s.pending_deletions.is_empty());
+    wait_until("the deletion reaches everyone", || !hroot.join("notes.tex").exists() && !croot.join("notes.tex").exists()).await;
+    wait_until("both decisions are recorded", || {
+        let a = host.activity(&hroot);
+        has(&a, "Bo", "restored", Some("chapter.tex")) && has(&a, "Bo", "deleted-offline", Some("notes.tex"))
+    })
+    .await;
+
+    // Bo leaves: Ann takes Bo off the list (no ban: Bo could be invited again).
+    ed.stop(&eroot, true).await.unwrap();
+    wait_until("Bo is off the list", || !st(&host, &hroot).members.unwrap().iter().any(|m| m.name == "Bo")).await;
+    assert!(has(&host.activity(&hroot), "Bo", "left", None));
+
+    for (m, r) in [(&co, &croot), (&host, &hroot)] {
+        m.stop(r, true).await.unwrap();
+    }
+}
+
+/// Through n0's public relays: the invite carries only the host's relay address (no direct
+/// addresses), so the first contact must go through the relay. Needs internet access, so it is
+/// run by hand: `cargo test --lib collab::tests::through_the_public_relay -- --ignored`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn through_the_public_relay() {
+    let dir = base("relay");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Public, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let mut t = Ticket::decode(&link).unwrap();
+    for a in &mut t.entry {
+        a.addrs.retain(|x| matches!(x, iroh::TransportAddr::Relay(_)));
+    }
+    assert!(t.entry[0].relay_urls().next().is_some(), "the host has a home relay");
+    let ed = manager();
+    let eroot = ed.join(&t.encode(), "Bo", &dir.join("bo")).await.unwrap();
+    assert_eq!(text(&eroot.join("main.tex")), text(&hroot.join("main.tex")));
+    std::fs::write(eroot.join("notes.tex"), "Through the relay.\n").unwrap();
+    wait_until("the edit arrives", || text(&hroot.join("notes.tex")) == "Through the relay.\n").await;
+    ed.stop(&eroot, true).await.unwrap();
+    host.stop(&hroot, true).await.unwrap();
+}
+

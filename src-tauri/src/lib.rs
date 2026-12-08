@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod bibwords;
 pub mod cloud;
+pub mod collab;
 pub mod commands;
 pub mod docx;
 pub mod git;
