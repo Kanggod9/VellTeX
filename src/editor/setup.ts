@@ -17,6 +17,7 @@ import { latexLinter } from "./lint";
 import { mathPreview } from "./mathPreview";
 import { visualMode } from "./visual";
 import { wrapCommand } from "./commands";
+import { flashField } from "./flash";
 import type { Settings } from "../settings";
 
 export const themeC = new Compartment();
@@ -110,6 +111,7 @@ export function buildExtensions(settings: Settings, dark: boolean, hooks: Editor
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches(),
+    flashField,
     search({ top: true }),
     activeLineC.of(x.activeLine),
     langC.of(x.lang),

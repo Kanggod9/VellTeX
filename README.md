@@ -18,7 +18,7 @@ Your own computer compiles, so there are no compile-time limits, and your docume
 
 **Writing**
 * Overleaf-style layout: file tree and outline, multi-tab editor, live PDF with **SyncTeX in both directions**
-  (double-click the PDF to jump to the source; jump from the cursor to the PDF).
+  (double-click a word in the PDF to select that word in the source; jump from the cursor to the PDF).
 * CodeMirror 6 editor with LaTeX autocomplete (commands, environments, `\ref`/`\cite` keys), snippets,
   find & replace, project-wide search & replace, symbol palette, table and figure dialogs, Vim keys,
   light and dark themes.

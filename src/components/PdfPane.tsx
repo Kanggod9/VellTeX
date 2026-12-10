@@ -9,7 +9,8 @@ import { PdfViewer, type ZoomMode } from "../pdf/viewer";
 import { MenuButton, type MenuItem } from "./ui";
 import LogsPanel from "./LogsPanel";
 import { getActiveView, getActiveViewFile, currentLine } from "../editor/commands";
-import { currentText } from "../docs";
+import { currentText, loadDoc } from "../docs";
+import { findWordInSource } from "../pdf/sourceWord";
 import { kbd } from "../platform";
 
 function extractIncludes(tex: string): string[] {
@@ -60,14 +61,26 @@ export default function PdfPane() {
     v.onPageChange = (cur, total) => setPage({ cur, total });
     v.onScaleChange = (sc) => setScale(sc);
     v.onSearchChange = (cur, total) => setFindState({ cur, total });
-    v.onDoubleClick = async (pg, x, y) => {
+    v.onDoubleClick = async (pg, x, y, word) => {
       const st = useStore.getState();
       const r = st.compile.result;
       if (!st.project || !r?.synctex) return;
+      const project = st.project.path;
       try {
-        const loc = await api.synctexInverse(st.project.path, r.synctex, r.texCwd, pg, x, y);
-        if (loc && loc.inProject) st.openFile(loc.file, loc.line);
-        else if (loc) st.toast(`That text comes from ${loc.file}:${loc.line} (outside the project).`);
+        const loc = await api.synctexInverse(project, r.synctex, r.texCwd, pg, x, y);
+        if (loc && loc.inProject) {
+          // SyncTeX gives the line; the double-clicked word pins down the column.
+          let spot = null;
+          if (word) {
+            try {
+              const d = await loadDoc(project, loc.file);
+              spot = findWordInSource(d.state ? d.state.doc.toString() : d.text, loc.line, word);
+            } catch { /* the file cannot be read: jump to the line */ }
+          }
+          if (useStore.getState().project?.path !== project) return;
+          if (spot) st.openFile(loc.file, spot.line, spot.col, spot.len);
+          else st.openFile(loc.file, loc.line);
+        } else if (loc) st.toast(`That text comes from ${loc.file}:${loc.line} (outside the project).`);
       } catch (e) { st.toast(errMsg(e), "error"); }
     };
     viewerRef.current = v;

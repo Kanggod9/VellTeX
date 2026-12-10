@@ -71,7 +71,8 @@ interface Store {
   compile: CompileState;
   includeOnly: string[] | null;
   syncTarget: { rects: { page: number; x: number; y: number; w: number; h: number }[]; tick: number } | null;
-  gotoTarget: { file: string; line: number; col?: number; tick: number } | null;
+  /** A jump request for the editor; with `len`, those characters from `col` on are selected. */
+  gotoTarget: { file: string; line: number; col?: number; len?: number; tick: number } | null;
   cloud: { provider: string | null; conflicts: string[]; otherEditor: string | null } | null;
 
   init: () => Promise<void>;
@@ -86,7 +87,7 @@ interface Store {
   closeProject: () => Promise<void>;
   refreshTree: () => Promise<void>;
   updateMeta: (patch: Partial<ProjectInfo["meta"]>) => Promise<void>;
-  openFile: (file: string, line?: number, col?: number) => Promise<void>;
+  openFile: (file: string, line?: number, col?: number, len?: number) => Promise<void>;
   closeFile: (file: string) => Promise<void>;
   markDirty: () => void;
   saveAll: () => Promise<void>;
@@ -286,14 +287,14 @@ export const useStore = create<Store>((set, get) => ({
     return run;
   },
 
-  openFile: async (file, line, col) => {
+  openFile: async (file, line, col, len) => {
     const p = get().project;
     if (!p) return;
     set((s) => ({
       openFiles: s.openFiles.includes(file) ? s.openFiles : [...s.openFiles, file],
       activeFile: file,
       showHistory: false,
-      gotoTarget: line ? { file, line, col, tick: ++gotoSeq } : null,
+      gotoTarget: line ? { file, line, col, len, tick: ++gotoSeq } : null,
     }));
   },
 

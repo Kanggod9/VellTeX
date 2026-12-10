@@ -129,7 +129,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         reconfigureAll(view, useStore.getState().settings, darkRef.current);
         const g = useStore.getState().gotoTarget;
         if (g && g.file === activeFile) {
-          gotoLine(view, g.line, g.col);
+          gotoLine(view, g.line, g.col, g.len);
           useStore.setState({ gotoTarget: null });
         }
         view.focus();
@@ -150,7 +150,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   useEffect(() => {
     const v = viewRef.current;
     if (v && gotoTarget && gotoTarget.file === fileRef.current) {
-      gotoLine(v, gotoTarget.line, gotoTarget.col);
+      gotoLine(v, gotoTarget.line, gotoTarget.col, gotoTarget.len);
       useStore.setState({ gotoTarget: null });
     }
   }, [gotoTarget?.tick]);

@@ -1,6 +1,7 @@
 // Formatting / insertion commands used by the toolbar, menus and keyboard shortcuts.
 import { EditorSelection, type EditorState } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
+import { flashRange } from "./flash";
 import { snippet } from "@codemirror/autocomplete";
 
 let activeView: EditorView | null = null;
@@ -90,9 +91,18 @@ export function currentLine(state: EditorState): number {
   return state.doc.lineAt(state.selection.main.head).number;
 }
 
-export function gotoLine(view: EditorView, line: number, col = 0) {
+/** Moves the cursor to `line`:`col` (1-based line, 0-based column); with `len`, selects that many characters and flashes them. */
+export function gotoLine(view: EditorView, line: number, col = 0, len = 0) {
   const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
   const pos = Math.min(l.to, l.from + col);
+  if (len > 0) {
+    const end = Math.min(view.state.doc.length, pos + len);
+    // Centre the word itself: a one-line paragraph can be taller than the editor.
+    view.dispatch({ selection: { anchor: pos, head: end }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    view.focus();
+    flashRange(view, pos, end);
+    return;
+  }
   view.dispatch({ selection: { anchor: pos }, scrollIntoView: true, effects: [] });
   view.focus();
   // center the line
