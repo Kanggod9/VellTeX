@@ -9,6 +9,7 @@ import { askAI, extractLatexBlock, SYSTEM_DEBUG } from "../aiClient";
 import { currentText } from "../docs";
 import { getActiveView, viewForFile } from "../editor/commands";
 import { joinPath, kbd } from "../platform";
+import { t } from "../i18n";
 
 type Filter = "all" | "error" | "warning" | "typesetting" | "raw" | "files";
 
@@ -35,11 +36,11 @@ export default function LogsPanel() {
       });
   }, [r]);
 
-  if (!r) return <div className="logs"><div className="empty">No compile yet.</div></div>;
+  if (!r) return <div className="logs"><div className="empty">{t("No compile yet.")}</div></div>;
   const shown = entries.filter(({ entry }) => filter === "all" || entry.level === filter);
 
   const explain = async (e: LogEntry, key: string) => {
-    if (!s.settings.ai.enabled) return s.toast("The AI assistant is disabled in Settings → AI assistant.", "error");
+    if (!s.settings.ai.enabled) return s.toast(t("The AI assistant is disabled in Settings → AI assistant."), "error");
     aiCancel.current.cancel?.();
     const sig: { cancel?: () => void } = {};
     aiCancel.current = sig;
@@ -90,7 +91,7 @@ export default function LogsPanel() {
         if (idx >= 0) {
           v.dispatch({ changes: { from: idx, to: idx, insert: `${code}\n` }, selection: { anchor: idx + code.length }, scrollIntoView: true });
           v.focus();
-          s.toast(kbd("Added package line before \\begin{document} (Ctrl+Z to undo)."), "success");
+          s.toast(kbd(t("Added package line before \\begin{document} (Ctrl+Z to undo).")), "success");
           return;
         }
       }
@@ -100,14 +101,14 @@ export default function LogsPanel() {
       await s.openFile(localFile, e.line);
       const v = await viewForFile(localFile);
       if (!v) {
-        s.toast(`Could not open ${localFile}; the fix was not applied.`, "error");
+        s.toast(t("Could not open {file}; the fix was not applied.", { file: localFile }), "error");
         return;
       }
       const { from, to } = fixRange(v.state.doc, e.line, code);
       v.dispatch({ changes: { from, to, insert: code }, selection: { anchor: from, head: from + code.length }, scrollIntoView: true });
       v.focus();
       const a = v.state.doc.lineAt(from).number, b = v.state.doc.lineAt(from + code.length).number;
-      s.toast(kbd(`Applied AI fix to ${localFile}:${a === b ? a : `${a}–${b}`} (Ctrl+Z to undo).`), "success");
+      s.toast(kbd(t("Applied AI fix to {place} (Ctrl+Z to undo).", { place: `${localFile}:${a === b ? a : `${a}–${b}`}` })), "success");
       return;
     }
     const v = getActiveView();
@@ -115,10 +116,10 @@ export default function LogsPanel() {
       const sel = v.state.selection.main;
       v.dispatch({ changes: { from: sel.from, to: sel.to, insert: code }, scrollIntoView: true });
       v.focus();
-      s.toast(kbd("Inserted AI fix at cursor (Ctrl+Z to undo)."), "success");
+      s.toast(kbd(t("Inserted AI fix at cursor (Ctrl+Z to undo).")), "success");
     } else {
       await navigator.clipboard.writeText(code);
-      s.toast("Copied AI fix to clipboard.", "info");
+      s.toast(t("Copied AI fix to clipboard."), "info");
     }
   };
 
@@ -128,7 +129,7 @@ export default function LogsPanel() {
     <div className="logs">
       <div className="logs-head">
         <div className="seg">
-          {([["all", `All (${entries.length})`], ["error", `Errors (${r.errors})`], ["warning", `Warnings (${r.warnings})`], ["typesetting", `Typesetting (${r.typesetting})`], ["raw", "Raw log"], ["files", "Other files"]] as const).map(([k, l]) => (
+          {([["all", t("All ({n})", { n: entries.length })], ["error", t("Errors ({n})", { n: r.errors })], ["warning", t("Warnings ({n})", { n: r.warnings })], ["typesetting", t("Typesetting ({n})", { n: r.typesetting })], ["raw", t("Raw log")], ["files", t("Other files")]] as const).map(([k, l]) => (
             <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
           ))}
         </div>
@@ -136,15 +137,15 @@ export default function LogsPanel() {
         <span className="faint small">
           {r.status} · {(r.durationMs / 1000).toFixed(2)}s · {r.passes.map((p) => `${p.label} ${(p.ms / 1000).toFixed(2)}s`).join(" → ")}
         </span>
-        <button className="btn ghost icon small" title="Back to PDF" onClick={() => s.setRightView("pdf")}><X size={15} /></button>
+        <button className="btn ghost icon small" title={t("Back to PDF")} onClick={() => s.setRightView("pdf")}><X size={15} /></button>
       </div>
       {filter === "raw" ? (
         <>
           <div className="row" style={{ marginBottom: 6 }}>
-            <button className="btn small" onClick={() => navigator.clipboard.writeText(r.rawLog)}><Copy size={13} /> Copy log</button>
+            <button className="btn small" onClick={() => navigator.clipboard.writeText(r.rawLog)}><Copy size={13} /> {t("Copy log")}</button>
           </div>
-          <pre className="raw-log">{r.rawLog || r.consoleTail || "(empty log)"}</pre>
-          {r.bibLog && <><h4>Bibliography log</h4><pre className="raw-log">{r.bibLog}</pre></>}
+          <pre className="raw-log">{r.rawLog || r.consoleTail || t("(empty log)")}</pre>
+          {r.bibLog && <><h4>{t("Bibliography log")}</h4><pre className="raw-log">{r.bibLog}</pre></>}
         </>
       ) : filter === "files" ? (
         <div className="col">
@@ -156,18 +157,18 @@ export default function LogsPanel() {
                 if (!dest) return;
                 try {
                   await api.copyFileOut(joinPath(r.buildDir, f), dest);
-                  s.toast("Saved.", "success");
+                  s.toast(t("Saved."), "success");
                 } catch (e) { s.toast(errMsg(e), "error"); }
-              }}><Download size={13} /> Save</button>
+              }}><Download size={13} /> {t("Save")}</button>
             </div>
           ))}
-          <div className="faint small">Build folder: {r.buildDir}</div>
+          <div className="faint small">{t("Build folder: {folder}", { folder: r.buildDir })}</div>
         </div>
       ) : shown.length === 0 ? (
         <div className="empty">
-          {r.status === "success" ? "✓ No problems. The document compiled cleanly." : r.status === "failure" ? (
-            <><p>TeX stopped without a clear error message. Check the raw log.</p><pre className="raw-log" style={{ textAlign: "left" }}>{r.consoleTail.slice(-1500)}</pre></>
-          ) : "Nothing to show."}
+          {r.status === "success" ? t("✓ No problems. The document compiled cleanly.") : r.status === "failure" ? (
+            <><p>{t("TeX stopped without a clear error message. Check the raw log.")}</p><pre className="raw-log" style={{ textAlign: "left" }}>{r.consoleTail.slice(-1500)}</pre></>
+          ) : t("Nothing to show.")}
         </div>
       ) : (
         shown.map(({ entry: e, key, rkey }) => {
@@ -194,13 +195,13 @@ export default function LogsPanel() {
                   <div className="ht"><Lightbulb size={14} color="var(--warn)" /> {e.hint.title}</div>
                   <div>{e.hint.explanation}</div>
                   {e.hint.suggestions.length > 0 && <ul>{e.hint.suggestions.map((x, k) => <li key={k}>{x}</li>)}</ul>}
-                  {e.hint.url && <a href="#" onClick={(ev) => { ev.preventDefault(); openUrl(e.hint!.url!); }}>Learn more <ExternalLink size={11} /></a>}
+                  {e.hint.url && <a href="#" onClick={(ev) => { ev.preventDefault(); openUrl(e.hint!.url!); }}>{t("Learn more")} <ExternalLink size={11} /></a>}
                 </div>
               )}
               {(open[key] || e.level === "error") && (
                 <div className="row" style={{ padding: "6px 10px", borderTop: "1px solid var(--border)" }}>
-                  {e.missingFile && <button className="btn small primary" onClick={() => installFor(e.missingFile!)}><Package size={13} /> Install the package for {e.missingFile}</button>}
-                  <button className="btn small" disabled={aiBusy !== null} onClick={() => explain(e, key)}>{aiBusy === key ? <span className="spinner" /> : <Sparkles size={13} />} Ask AI to explain & fix</button>
+                  {e.missingFile && <button className="btn small primary" onClick={() => installFor(e.missingFile!)}><Package size={13} /> {t("Install the package for {file}", { file: e.missingFile })}</button>}
+                  <button className="btn small" disabled={aiBusy !== null} onClick={() => explain(e, key)}>{aiBusy === key ? <span className="spinner" /> : <Sparkles size={13} />} {t("Ask AI to explain & fix")}</button>
                 </div>
               )}
               {answer !== undefined && (
@@ -208,8 +209,8 @@ export default function LogsPanel() {
                   <AiAnswerBody text={answer || "…"} />
                   {fixCode && (
                     <div className="row" style={{ marginTop: 8 }}>
-                      <button className="btn small primary" onClick={() => applyAiFix(e, answer)}><Wand2 size={12} /> Apply AI Fix</button>
-                      <button className="btn small" onClick={() => navigator.clipboard.writeText(fixCode).then(() => s.toast("Copied fix to clipboard.", "info"))}><Copy size={12} /> Copy fix</button>
+                      <button className="btn small primary" onClick={() => applyAiFix(e, answer)}><Wand2 size={12} /> {t("Apply AI Fix")}</button>
+                      <button className="btn small" onClick={() => navigator.clipboard.writeText(fixCode).then(() => s.toast(t("Copied fix to clipboard."), "info"))}><Copy size={12} /> {t("Copy fix")}</button>
                     </div>
                   )}
                 </div>

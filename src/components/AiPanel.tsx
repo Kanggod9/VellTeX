@@ -5,15 +5,16 @@ import { api, type ChatMessage } from "../api";
 import { askAI, extractLatexBlock, SYSTEM_LATEX } from "../aiClient";
 import { getActiveView, getActiveViewFile } from "../editor/commands";
 import { currentText } from "../docs";
-import { KEYCHAIN } from "../platform";
+import { keychain } from "../platform";
+import { t, tk } from "../i18n";
 
 const QUICK = [
-  { label: "Fix grammar", prompt: "Fix grammar, spelling and punctuation in the selected LaTeX. Keep all commands, labels, citations and math unchanged. Return only the corrected LaTeX." },
-  { label: "Academic tone", prompt: "Rewrite the selected LaTeX in a clear, concise academic style suitable for a scholarly paper or thesis. Keep all commands, labels, citations and math unchanged. Return only the LaTeX." },
-  { label: "Shorten", prompt: "Shorten the selected LaTeX by about 30% without losing technical content. Keep commands, labels, citations and math. Return only the LaTeX." },
-  { label: "Explain", prompt: "Explain what the selected LaTeX code does, briefly." },
-  { label: "To table", prompt: "Convert the selected data or description into a booktabs LaTeX table (table environment with caption and label). Return only the LaTeX." },
-  { label: "Equation", prompt: "Write the LaTeX (amsmath) for the equation described in the selection. Return only the LaTeX." },
+  { label: tk("Fix grammar"), prompt: "Fix grammar, spelling and punctuation in the selected LaTeX. Keep all commands, labels, citations and math unchanged. Return only the corrected LaTeX." },
+  { label: tk("Academic tone"), prompt: "Rewrite the selected LaTeX in a clear, concise academic style suitable for a scholarly paper or thesis. Keep all commands, labels, citations and math unchanged. Return only the LaTeX." },
+  { label: tk("Shorten"), prompt: "Shorten the selected LaTeX by about 30% without losing technical content. Keep commands, labels, citations and math. Return only the LaTeX." },
+  { label: tk("Explain"), prompt: "Explain what the selected LaTeX code does, briefly." },
+  { label: tk("To table"), prompt: "Convert the selected data or description into a booktabs LaTeX table (table environment with caption and label). Return only the LaTeX." },
+  { label: tk("Equation"), prompt: "Write the LaTeX (amsmath) for the equation described in the selection. Return only the LaTeX." },
 ];
 
 // Conversations survive switching side panels (the panel unmounts), one per project.
@@ -120,7 +121,7 @@ export default function AiPanel() {
     if (!v || !activeFile || activeFile !== getActiveViewFile() || code === null) return;
     const sel = turn.selection;
     if (sel && (sel.file !== activeFile || sel.to > v.state.doc.length || v.state.sliceDoc(sel.from, sel.to) !== sel.text)) {
-      useStore.getState().toast(`The original selection in ${sel.file} is unavailable. Copy the suggestion to apply it manually.`);
+      useStore.getState().toast(t("The original selection in {file} is unavailable. Copy the suggestion to apply it manually.", { file: sel.file }));
       return;
     }
     const r = sel ?? v.state.selection.main;
@@ -129,27 +130,29 @@ export default function AiPanel() {
   };
 
   if (!settings.ai.enabled) {
-    return (<><div className="panel-head"><h3>AI assistant</h3></div><div className="empty">The AI assistant is turned off. <button className="btn small" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>Settings</button></div></>);
+    return (<><div className="panel-head"><h3>{t("AI assistant")}</h3></div><div className="empty">{t("The AI assistant is turned off.")} <button className="btn small" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>{t("Settings")}</button></div></>);
   }
   return (
     <div className="chat">
       <div className="panel-head">
-        <h3>AI assistant</h3>
+        <h3>{t("AI assistant")}</h3>
         <span className="faint small">{settings.ai.model}</span>
-        <button className="btn ghost icon small" title="Clear conversation" onClick={() => { cancel.current.cancel?.(); setBusy(false); setMsgs([]); }}><Trash2 size={14} /></button>
+        <button className="btn ghost icon small" title={t("Clear conversation")} onClick={() => { cancel.current.cancel?.(); setBusy(false); setMsgs([]); }}><Trash2 size={14} /></button>
       </div>
       {hasKey === false && (
         <div className="col" style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>
-          <div className="small"><KeyRound size={13} /> Add {settings.ai.provider === "gemini" ? "a Google Gemini" : "an Anthropic"} API key (stored in {KEYCHAIN}), or switch to another provider or a local model.</div>
-          <button className="btn small primary" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>Set up AI</button>
+          <div className="small"><KeyRound size={13} /> {settings.ai.provider === "gemini"
+            ? t("Add a Google Gemini API key (stored in {keychain}), or switch to another provider or a local model.", { keychain: keychain() })
+            : t("Add an Anthropic API key (stored in {keychain}), or switch to another provider or a local model.", { keychain: keychain() })}</div>
+          <button className="btn small primary" onClick={() => setDialog({ kind: "settings", tab: "ai" })}>{t("Set up AI")}</button>
         </div>
       )}
       <div className="chat-msgs" ref={listRef}>
         {msgs.length === 0 && (
           <div className="col small muted" style={{ gap: 10 }}>
-            <div><Sparkles size={14} /> Ask about LaTeX, your document or an error. Select text first to work on just that part.</div>
+            <div><Sparkles size={14} /> {t("Ask about LaTeX, your document or an error. Select text first to work on just that part.")}</div>
             <div className="row" style={{ flexWrap: "wrap" }}>
-              {QUICK.map((q) => <button key={q.label} className="btn small" onClick={() => send(q.prompt)}><Wand2 size={12} /> {q.label}</button>)}
+              {QUICK.map((q) => <button key={q.label} className="btn small" onClick={() => send(q.prompt)}><Wand2 size={12} /> {t(q.label)}</button>)}
             </div>
           </div>
         )}
@@ -158,23 +161,23 @@ export default function AiPanel() {
             <MessageBody text={m.content || (busy && i === msgs.length - 1 ? "…" : "")} />
             {m.role === "assistant" && m.content && !busy && extractLatexBlock(m.content) && (
               <div className="row" style={{ marginTop: 6 }}>
-                <button className="btn small" onClick={() => apply(m)}><ClipboardPaste size={12} /> {m.selection ? "Replace selection" : "Insert at cursor"}</button>
-                <button className="btn small ghost" onClick={() => navigator.clipboard.writeText(extractLatexBlock(m.content) ?? "")}>Copy</button>
+                <button className="btn small" onClick={() => apply(m)}><ClipboardPaste size={12} /> {m.selection ? t("Replace selection") : t("Insert at cursor")}</button>
+                <button className="btn small ghost" onClick={() => navigator.clipboard.writeText(extractLatexBlock(m.content) ?? "")}>{t("Copy")}</button>
               </div>
             )}
           </div>
         ))}
       </div>
       <div className="chat-input">
-        <label className="check small muted"><input type="checkbox" checked={useFile} onChange={(e) => setUseFile(e.target.checked)} /> Include the current file as context</label>
+        <label className="check small muted"><input type="checkbox" checked={useFile} onChange={(e) => setUseFile(e.target.checked)} /> {t("Include the current file as context")}</label>
         <div className="row">
-          <textarea className="input grow" rows={3} placeholder="Ask anything… (Enter to send, Shift+Enter for a new line)" value={input}
+          <textarea className="input grow" rows={3} placeholder={t("Ask anything… (Enter to send, Shift+Enter for a new line)")} value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }} />
           {busy ? (
-            <button className="btn icon" title="Stop" onClick={() => cancel.current.cancel?.()}><Square size={14} /></button>
+            <button className="btn icon" title={t("Stop")} onClick={() => cancel.current.cancel?.()}><Square size={14} /></button>
           ) : (
-            <button className="btn primary icon" title="Send" onClick={() => send(input)}><Send size={14} /></button>
+            <button className="btn primary icon" title={t("Send")} onClick={() => send(input)}><Send size={14} /></button>
           )}
         </div>
       </div>

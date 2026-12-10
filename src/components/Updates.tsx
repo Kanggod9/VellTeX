@@ -7,11 +7,12 @@ import { useStore } from "../store";
 import { INSTALL_KIND_LABEL, INSTALL_NOTE, useUpdates } from "../updates";
 import { ProgressBar } from "./SetupDialog";
 import { fmtBytes } from "./ui";
+import { currentLocale, t, tx } from "../i18n";
 
 const fmtDate = (iso: string | null) => {
   if (!iso) return "";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(currentLocale(), { year: "numeric", month: "short", day: "numeric" });
 };
 
 const releasePage = (version: string) => `https://github.com/Kanggod9/VellTeX/releases/tag/v${encodeURIComponent(version)}`;
@@ -51,59 +52,61 @@ export function UpdateSettings() {
   const pct = u.progress?.total ? (100 * u.progress.downloaded) / u.progress.total : null;
   return (
     <div className="form-grid">
-      <label>Installed version</label>
+      <label>{t("Installed version")}</label>
       <div className="col" style={{ gap: 6 }}>
         <div className="row">
           <b>VellTeX {info?.currentVersion ?? s.env?.appVersion ?? ""}</b>
-          {info && <span className="faint small">{INSTALL_KIND_LABEL[info.installKind]}</span>}
+          {info && <span className="faint small">{t(INSTALL_KIND_LABEL[info.installKind])}</span>}
           <span className="grow" />
           <button className="btn" disabled={busy} onClick={() => void u.check()}>
-            {u.phase === "checking" ? <span className="spinner" /> : <RefreshCw size={14} />} Check for updates
+            {u.phase === "checking" ? <span className="spinner" /> : <RefreshCw size={14} />} {t("Check for updates")}
           </button>
         </div>
-        {u.checkedAt && <div className="faint small">Last checked {new Date(u.checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</div>}
+        {u.checkedAt && <div className="faint small">{t("Last checked {time}", { time: new Date(u.checkedAt).toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" }) })}</div>}
       </div>
 
       {u.phase !== "idle" && u.phase !== "checking" && (
         <>
-          <label>Status</label>
+          <label>{t("Status")}</label>
           <div className="col" style={{ gap: 8 }}>
-            {u.phase === "upToDate" && <div className="small" style={{ color: "var(--accent)" }}><CheckCircle2 size={13} style={{ verticalAlign: "-2px" }} /> VellTeX is up to date.</div>}
+            {u.phase === "upToDate" && <div className="small" style={{ color: "var(--accent)" }}><CheckCircle2 size={13} style={{ verticalAlign: "-2px" }} /> {t("VellTeX is up to date.")}</div>}
             {u.update && (u.phase === "available" || u.phase === "downloading" || u.phase === "ready" || u.phase === "installing") && (
               <>
                 <div className="row small">
                   <Download size={14} />
-                  <span className="grow"><b>VellTeX {u.update.version}</b> is available{u.update.date ? ` (released ${fmtDate(u.update.date)})` : ""}.</span>
-                  <a href="#" onClick={(e) => { e.preventDefault(); openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error")); }}>Release page <ExternalLink size={11} style={{ verticalAlign: "-1px" }} /></a>
+                  <span className="grow">{u.update.date
+                    ? tx("{version} is available (released {date}).", { version: <b>VellTeX {u.update.version}</b>, date: fmtDate(u.update.date) })
+                    : tx("{version} is available.", { version: <b>VellTeX {u.update.version}</b> })}</span>
+                  <a href="#" onClick={(e) => { e.preventDefault(); openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error")); }}>{t("Release page")} <ExternalLink size={11} style={{ verticalAlign: "-1px" }} /></a>
                 </div>
                 <ReleaseNotes markdown={u.update.notes} />
                 {!info ? (
-                  <div className="row small muted"><span className="spinner" /> Checking install type…</div>
+                  <div className="row small muted"><span className="spinner" /> {t("Checking install type…")}</div>
                 ) : !info.canInstall ? (
                   <div className="col" style={{ gap: 6 }}>
-                    <div className="small muted">{INSTALL_NOTE.unbundled}</div>
-                    <div><button className="btn primary" onClick={() => openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error"))}><ExternalLink size={14} /> Open the download page</button></div>
+                    <div className="small muted">{t(INSTALL_NOTE.unbundled)}</div>
+                    <div><button className="btn primary" onClick={() => openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error"))}><ExternalLink size={14} /> {t("Open the download page")}</button></div>
                   </div>
                 ) : (
                   <>
-                    {u.phase === "available" && <div><button className="btn primary" onClick={() => void u.download()}><Download size={14} /> Download update</button></div>}
+                    {u.phase === "available" && <div><button className="btn primary" onClick={() => void u.download()}><Download size={14} /> {t("Download update")}</button></div>}
                     {u.phase === "downloading" && (
                       <div className="col" style={{ gap: 6 }}>
                         <div className="row small">
                           <span className="spinner" />
-                          <span className="grow">Downloading… {u.progress ? (u.progress.total ? `${fmtBytes(u.progress.downloaded)} of ${fmtBytes(u.progress.total)}` : fmtBytes(u.progress.downloaded)) : ""}</span>
-                          <button className="btn small" onClick={() => void u.cancel()}><XIcon size={13} /> Cancel</button>
+                          <span className="grow">{t("Downloading…")} {u.progress ? (u.progress.total ? t("{done} of {total}", { done: fmtBytes(u.progress.downloaded), total: fmtBytes(u.progress.total) }) : fmtBytes(u.progress.downloaded)) : ""}</span>
+                          <button className="btn small" onClick={() => void u.cancel()}><XIcon size={13} /> {t("Cancel")}</button>
                         </div>
                         <ProgressBar percent={pct} />
                       </div>
                     )}
                     {(u.phase === "ready" || u.phase === "installing") && (
                       <div className="col" style={{ gap: 6 }}>
-                        <div className="small" style={{ color: "var(--accent)" }}><CheckCircle2 size={13} style={{ verticalAlign: "-2px" }} /> Downloaded, and its signature checks out.</div>
-                        <div className="small muted">{info ? INSTALL_NOTE[info.installKind] : ""}</div>
+                        <div className="small" style={{ color: "var(--accent)" }}><CheckCircle2 size={13} style={{ verticalAlign: "-2px" }} /> {t("Downloaded, and its signature checks out.")}</div>
+                        <div className="small muted">{info ? t(INSTALL_NOTE[info.installKind]) : ""}</div>
                         <div>
                           <button className="btn primary" disabled={u.phase === "installing"} onClick={() => void u.install()}>
-                            {u.phase === "installing" ? <span className="spinner" /> : <RotateCcw size={14} />} Restart and update
+                            {u.phase === "installing" ? <span className="spinner" /> : <RotateCcw size={14} />} {t("Restart and update")}
                           </button>
                         </div>
                       </div>
@@ -121,13 +124,13 @@ export function UpdateSettings() {
         </>
       )}
 
-      <label>Automatic checks</label>
+      <label>{t("Automatic checks")}</label>
       <label className="check">
-        <input type="checkbox" checked={s.settings.updates.autoCheck} onChange={(e) => { s.setSettings({ updates: { autoCheck: e.target.checked } }).catch((err) => s.toast(errMsg(err), "error")); }} /> Check for updates when VellTeX starts, and once a day
+        <input type="checkbox" checked={s.settings.updates.autoCheck} onChange={(e) => { s.setSettings({ updates: { autoCheck: e.target.checked } }).catch((err) => s.toast(errMsg(err), "error")); }} /> {t("Check for updates when VellTeX starts, and once a day")}
       </label>
       <div />
       <div className="hint-text">
-        VellTeX asks github.com/Kanggod9/VellTeX for the newest release; nothing about you or your projects is sent. Updates only download when you click Download, and every download must carry VellTeX's release signature, or it is discarded before anything is installed.
+        {t("VellTeX asks github.com/Kanggod9/VellTeX for the newest release; nothing about you or your projects is sent. Updates only download when you click Download, and every download must carry VellTeX's release signature, or it is discarded before anything is installed.")}
       </div>
     </div>
   );
@@ -144,15 +147,15 @@ export function UpdateNotice() {
     <div className="update-notice" role="status">
       <div className="row">
         <Download size={15} style={{ color: "var(--accent)" }} />
-        <b className="grow">VellTeX {u.update.version} is available</b>
-        <button className="btn ghost small" title="Later" onClick={u.dismiss}><XIcon size={13} /></button>
+        <b className="grow">{t("VellTeX {version} is available", { version: u.update.version })}</b>
+        <button className="btn ghost small" title={t("Later")} onClick={u.dismiss}><XIcon size={13} /></button>
       </div>
       <div className="small muted">
-        {u.phase === "ready" ? "Downloaded and ready to install." : u.phase === "downloading" ? "Downloading…" : `You have ${u.info?.currentVersion ?? "an older version"}.`}
+        {u.phase === "ready" ? t("Downloaded and ready to install.") : u.phase === "downloading" ? t("Downloading…") : u.info?.currentVersion ? t("You have {version}.", { version: u.info.currentVersion }) : t("You have an older version.")}
       </div>
       <div className="row" style={{ justifyContent: "flex-end" }}>
-        <button className="btn small" onClick={u.dismiss}>Later</button>
-        <button className="btn primary small" onClick={() => setDialog({ kind: "settings", tab: "updates" })}>{u.phase === "ready" ? "Install…" : "See what's new"}</button>
+        <button className="btn small" onClick={u.dismiss}>{t("Later")}</button>
+        <button className="btn primary small" onClick={() => setDialog({ kind: "settings", tab: "updates" })}>{u.phase === "ready" ? t("Install…") : t("See what's new")}</button>
       </div>
     </div>
   );

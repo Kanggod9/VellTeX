@@ -209,8 +209,8 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .tab .dirty { width: 8px; height: 8px; border-radius: 50%; background: var(--fg); opacity: 0.7; }
 .toolbar { height: var(--toolbar-h); display: flex; align-items: center; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--border); background: var(--panel); flex-shrink: 0; overflow: hidden; }
 .toolbar .btn.icon { width: 28px; height: 28px; }
-.seg { display: inline-flex; border-radius: 15px; background: var(--panel-3); padding: 2px; }
-.seg button { border: none; background: transparent; padding: 2px 12px; border-radius: 13px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.seg { display: inline-flex; flex-shrink: 0; border-radius: 15px; background: var(--panel-3); padding: 2px; }
+.seg button { border: none; background: transparent; padding: 2px 12px; border-radius: 13px; cursor: pointer; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .seg button.on { background: var(--accent); color: #fff; }
 .cm-host { flex: 1; min-height: 0; position: relative; }
 .cm-host .cm-editor { height: 100%; }
@@ -259,8 +259,21 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 /* pdf pane */
 .pdf-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--pdf-bg); }
 .pdf-toolbar { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; overflow: hidden; }
-.recompile { display: inline-flex; border-radius: 16px; overflow: hidden; background: var(--accent); color: #fff; flex-shrink: 0; }
-.recompile button { border: none; background: transparent; color: #fff; height: 30px; padding: 0 14px; cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+/* Long translations ("Перекомпилировать") must not push the page box and zoom off the toolbar: everything keeps
+   its size except the compile label, which ellipsizes; a narrow pane also drops the optional texts. */
+.pdf-toolbar { container-type: inline-size; }
+.pdf-toolbar > * { flex-shrink: 0; }
+.pdf-toolbar > .grow { flex-shrink: 1; min-width: 0; }
+@container (max-width: 600px) {
+  .pdf-toolbar .tb-optional { display: none; }
+  .pdf-toolbar .recompile button { padding: 0 10px; }
+  .pdf-toolbar .recompile .dd { padding: 0 5px; }
+}
+.recompile { display: inline-flex; border-radius: 16px; overflow: hidden; background: var(--accent); color: #fff; min-width: 0; }
+.pdf-toolbar > .recompile { flex-shrink: 1; }
+.recompile button { border: none; background: transparent; color: #fff; height: 30px; padding: 0 14px; cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.recompile button > svg, .recompile button > .spinner, .recompile .dd { flex-shrink: 0; }
+.recompile .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recompile button:hover { background: var(--accent-strong); }
 .recompile .dd { padding: 0 8px; border-left: 1px solid rgba(255, 255, 255, 0.3); }
 .recompile.running { background: var(--panel-3); color: var(--fg); }

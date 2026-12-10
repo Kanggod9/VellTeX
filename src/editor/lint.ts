@@ -5,6 +5,7 @@ import type { EditorView } from "@codemirror/view";
 import { api, type LogEntry } from "../api";
 import { useStore } from "../store";
 import { effectiveDialect } from "../settings";
+import { t } from "../i18n";
 
 let currentFile: string | null = null;
 export function setLintFile(f: string | null) {
@@ -71,7 +72,7 @@ export function latexLinter() {
               .filter((d) => d.to <= len && d.from <= d.to)
               .map((d) => {
                 const actions = d.suggestions.slice(0, 5).map((sug) => ({
-                  name: sug === "" ? "Remove" : sug.length > 24 ? sug.slice(0, 22) + "…" : sug,
+                  name: sug === "" ? t("Remove") : sug.length > 24 ? sug.slice(0, 22) + "…" : sug,
                   apply(v: EditorView, from: number, to: number) {
                     v.dispatch({ changes: { from, to, insert: sug } });
                   },
@@ -79,7 +80,7 @@ export function latexLinter() {
                 // Spelling, and "write as two words" findings on a single unknown word.
                 if (d.kind === "spelling" || d.rule === "harper:SplitWords") {
                   actions.push({
-                    name: "Add to dictionary",
+                    name: t("Add to dictionary"),
                     apply(v: EditorView, from: number, to: number) {
                       const word = v.state.sliceDoc(from, to).trim();
                       if (!word) return;
@@ -89,7 +90,7 @@ export function latexLinter() {
                     },
                   });
                   actions.push({
-                    name: "Add to project dictionary",
+                    name: t("Add to project dictionary"),
                     apply(v: EditorView, from: number, to: number) {
                       const word = v.state.sliceDoc(from, to).trim();
                       if (!word) return;
@@ -101,7 +102,7 @@ export function latexLinter() {
                   });
                 } else if (d.kind !== "syntax") {
                   actions.push({
-                    name: "Ignore rule",
+                    name: t("Ignore rule"),
                     apply(v: EditorView) {
                       const st = useStore.getState();
                       const next = Array.from(new Set([...st.settings.lint.disabledRules, d.rule]));

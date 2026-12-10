@@ -7,6 +7,23 @@ import { UpdateNotice } from "./components/Updates";
 import { startUpdateChecks } from "./updates";
 import { startAgentBridge } from "../agent/webview/bridge";
 import { AgentActivity } from "../agent/webview/AgentUi";
+import { resolveLocale, setLocale, useLocale } from "./i18n";
+
+/** Loads the interface language from the settings; true once it is ready. Re-renders the app when it changes. */
+function useLanguage(loaded: boolean) {
+  const setting = useStore((s) => s.settings.language);
+  const [ready, setReady] = useState(false);
+  useLocale();
+  useEffect(() => {
+    if (!loaded) return;
+    let cancelled = false;
+    setLocale(resolveLocale(setting))
+      .catch((e) => console.error("language", e))
+      .finally(() => { if (!cancelled) setReady(true); });
+    return () => { cancelled = true; };
+  }, [loaded, setting]);
+  return ready;
+}
 
 function useTheme() {
   const theme = useStore((s) => s.settings.theme);
@@ -31,6 +48,7 @@ export default function App() {
   const loaded = useStore((s) => s.settingsLoaded);
   const toasts = useStore((s) => s.toasts);
   const dark = useTheme();
+  const languageReady = useLanguage(loaded);
 
   useEffect(() => {
     init();
@@ -54,7 +72,7 @@ export default function App() {
     if (loaded) startUpdateChecks();
   }, [loaded]);
 
-  if (!loaded) return <div className="pdf-empty"><span className="spinner" /></div>;
+  if (!loaded || !languageReady) return <div className="pdf-empty"><span className="spinner" /></div>;
   return (
     <>
       {view === "dashboard" ? <Dashboard /> : <EditorLayout key={projectPath} dark={dark} />}
@@ -62,8 +80,8 @@ export default function App() {
       <AgentActivity />
       <UpdateNotice />
       <div className="toasts">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>
+        {toasts.map((m) => (
+          <div key={m.id} className={`toast ${m.kind}`}>{m.text}</div>
         ))}
       </div>
     </>
