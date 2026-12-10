@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { api, errMsg, type Commit, type GitStatus } from "../api";
 import { docs, reloadDocFromDisk } from "../docs";
 import { OS } from "../platform";
+import { t, tn, tx } from "../i18n";
 
 export default function GitPanel() {
   const { project, toast, setDialog, refreshTree, cloud, env } = useStore();
@@ -59,40 +60,40 @@ export default function GitPanel() {
   return (
     <>
       <div className="panel-head">
-        <h3>Collaborate</h3>
-        <button className="btn ghost icon small" title="Refresh" onClick={reload}><RefreshCw size={14} /></button>
+        <h3>{t("Collaborate")}</h3>
+        <button className="btn ghost icon small" title={t("Refresh")} onClick={reload}><RefreshCw size={14} /></button>
       </div>
       <div className="panel-body" style={{ padding: 10 }}>
         <div className="col" style={{ gap: 6, marginBottom: 14 }}>
-          <div className="row"><Cloud size={15} /><b>Cloud folder</b></div>
+          <div className="row"><Cloud size={15} /><b>{t("Cloud folder")}</b></div>
           {cloud?.provider ? (
-            <div className="small">This project is in your <b>{cloud.provider}</b> folder, so it syncs automatically. Collaborators who share the folder see your changes; files changed by sync reload automatically.</div>
+            <div className="small">{tx("This project is in your {provider} folder, so it syncs automatically. Collaborators who share the folder see your changes; files changed by sync reload automatically.", { provider: <b>{cloud.provider}</b> })}</div>
           ) : (
-            <div className="small muted">Not in a synced folder.{env?.cloud.length ? ` Detected: ${env.cloud.map((c) => c.provider).join(", ")}. Use Share → Cloud to move or copy it there.` : " Install OneDrive, Google Drive or Dropbox to sync through the cloud."}</div>
+            <div className="small muted">{t("Not in a synced folder.")} {env?.cloud.length ? t("Detected: {list}. Use Share → Cloud to move or copy it there.", { list: env.cloud.map((c) => c.provider).join(", ") }) : t("Install OneDrive, Google Drive or Dropbox to sync through the cloud.")}</div>
           )}
-          {cloud?.otherEditor && <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={12} /> Also open by {cloud.otherEditor}. Avoid editing the same file at the same time.</div>}
-          {cloud?.conflicts.length ? <div className="small" style={{ color: "var(--danger)" }}><AlertTriangle size={12} /> Sync conflict copies: {cloud.conflicts.join(", ")}</div> : null}
+          {cloud?.otherEditor && <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={12} /> {t("Also open by {who}. Avoid editing the same file at the same time.", { who: cloud.otherEditor })}</div>}
+          {cloud?.conflicts.length ? <div className="small" style={{ color: "var(--danger)" }}><AlertTriangle size={12} /> {t("Sync conflict copies: {list}", { list: cloud.conflicts.join(", ") })}</div> : null}
         </div>
         <div className="row" style={{ marginBottom: 6 }}><GitBranch size={15} /><b>Git</b></div>
         {!st ? <span className="spinner" /> : !st.gitAvailable ? (
-          <div className="small muted">Git is not installed. {OS === "macos" ? <>Run <code>xcode-select --install</code> in Terminal (or <code>brew install git</code>), or see <a href="#" onClick={() => openUrl("https://git-scm.com/download/mac")}>git-scm.com</a>.</> : OS === "linux" ? <>Install it with your package manager, e.g. <code>sudo apt install git</code> (<a href="#" onClick={() => openUrl("https://git-scm.com/download/linux")}>more</a>).</> : <a href="#" onClick={() => openUrl("https://git-scm.com/download/win")}>Download Git for Windows</a>}.</div>
+          <div className="small muted">{t("Git is not installed.")} {OS === "macos" ? tx("Run {cmd} in Terminal (or {brew}), or see {link}.", { cmd: <code>xcode-select --install</code>, brew: <code>brew install git</code>, link: <a href="#" onClick={() => openUrl("https://git-scm.com/download/mac")}>git-scm.com</a> }) : OS === "linux" ? tx("Install it with your package manager, e.g. {cmd} ({more}).", { cmd: <code>sudo apt install git</code>, more: <a href="#" onClick={() => openUrl("https://git-scm.com/download/linux")}>{t("more")}</a> }) : <a href="#" onClick={() => openUrl("https://git-scm.com/download/win")}>{t("Download Git for Windows")}</a>}.</div>
         ) : !st.isRepo ? (
           <div className="col">
-            <div className="small muted">Track versions and collaborate through GitHub, GitLab or Overleaf's Git integration.</div>
-            <button className="btn primary" disabled={!!busy} onClick={() => act("init", undefined, "Git repository created.")}>Initialise Git repository</button>
+            <div className="small muted">{t("Track versions and collaborate through GitHub, GitLab or Overleaf's Git integration.")}</div>
+            <button className="btn primary" disabled={!!busy} onClick={() => act("init", undefined, t("Git repository created."))}>{t("Initialise Git repository")}</button>
           </div>
         ) : (
           <div className="col">
             <div className="row small">
               <span className="chip"><GitBranch size={11} /> {st.branch || "main"}</span>
-              {st.upstream ? <span className="faint">↔ {st.upstream}</span> : <span className="faint">no upstream</span>}
+              {st.upstream ? <span className="faint">↔ {st.upstream}</span> : <span className="faint">{t("no upstream")}</span>}
               {st.ahead > 0 && <span className="chip">↑{st.ahead}</span>}
               {st.behind > 0 && <span className="chip">↓{st.behind}</span>}
             </div>
             {(!st.userName || !st.userEmail) && (
-              <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: "Git identity", label: "Name|email used for commits (e.g. Jane Doe|jane@uni.edu)", value: `${st.userName}|${st.userEmail}`, onOk: (v) => act("set-identity", v, "Identity saved for this repository.") })}>Set commit name & email</button>
+              <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: t("Git identity"), label: t("Name|email used for commits (e.g. Jane Doe|jane@uni.edu)"), value: `${st.userName}|${st.userEmail}`, onOk: (v) => act("set-identity", v, t("Identity saved for this repository.")) })}>{t("Set commit name & email")}</button>
             )}
-            <div className="small muted">{st.files.length} changed file(s)</div>
+            <div className="small muted">{tn("{n} changed file", "{n} changed files", st.files.length)}</div>
             <div style={{ maxHeight: 160, overflow: "auto" }}>
               {st.files.map((f) => (
                 <div key={f.path} className="row small" style={{ padding: "2px 0" }}>
@@ -100,34 +101,34 @@ export default function GitPanel() {
                   <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "pointer" }} onClick={() => useStore.getState().openFile(f.path)}>{f.path}</span>
                   {f.conflicted && (
                     <>
-                      <button className="btn small" title="Keep my version" onClick={() => act("resolve-ours", f.path)}>Mine</button>
-                      <button className="btn small" title="Take their version" onClick={() => act("resolve-theirs", f.path)}>Theirs</button>
-                      <button className="btn small" title="I fixed the conflict markers by hand" onClick={() => act("mark-resolved", f.path)}><Check size={12} /></button>
+                      <button className="btn small" title={t("Keep my version")} onClick={() => act("resolve-ours", f.path)}>{t("Mine")}</button>
+                      <button className="btn small" title={t("Take their version")} onClick={() => act("resolve-theirs", f.path)}>{t("Theirs")}</button>
+                      <button className="btn small" title={t("I fixed the conflict markers by hand")} onClick={() => act("mark-resolved", f.path)}><Check size={12} /></button>
                     </>
                   )}
                 </div>
               ))}
             </div>
-            <textarea className="input" rows={2} placeholder="Commit message (what changed?)" value={msg} onChange={(e) => setMsg(e.target.value)} />
+            <textarea className="input" rows={2} placeholder={t("Commit message (what changed?)")} value={msg} onChange={(e) => setMsg(e.target.value)} />
             <div className="row">
-              <button className="btn primary small grow" disabled={!!busy || st.files.length === 0} onClick={() => act("commit", msg, "Committed.")}>{busy === "commit" ? <span className="spinner" /> : <GitCommit size={14} />} Commit all</button>
+              <button className="btn primary small grow" disabled={!!busy || st.files.length === 0} onClick={() => act("commit", msg, t("Committed."))}>{busy === "commit" ? <span className="spinner" /> : <GitCommit size={14} />} {t("Commit all")}</button>
             </div>
             <div className="row">
-              <button className="btn small grow" disabled={!!busy || !st.remotes.length} onClick={() => act("pull")}>{busy === "pull" ? <span className="spinner" /> : <ArrowDown size={14} />} Pull</button>
-              <button className="btn small grow" disabled={!!busy || !st.remotes.length} onClick={() => act("push", undefined, "Pushed.")}>{busy === "push" ? <span className="spinner" /> : <ArrowUp size={14} />} Push</button>
+              <button className="btn small grow" disabled={!!busy || !st.remotes.length} onClick={() => act("pull")}>{busy === "pull" ? <span className="spinner" /> : <ArrowDown size={14} />} {t("Pull")}</button>
+              <button className="btn small grow" disabled={!!busy || !st.remotes.length} onClick={() => act("push", undefined, t("Pushed."))}>{busy === "push" ? <span className="spinner" /> : <ArrowUp size={14} />} {t("Push")}</button>
             </div>
             {!st.remotes.length ? (
               <div className="col" style={{ marginTop: 6 }}>
-                <div className="small muted">No remote yet.</div>
-                <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: "Add remote", label: "Remote URL (GitHub/GitLab/Overleaf git URL)", value: "", onOk: (u) => act("set-remote", u.trim(), "Remote added.") })}>Add remote URL…</button>
-                {st.ghAvailable && <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: "Publish to GitHub (private)", label: "Repository name", value: project.meta.name.replace(/\s+/g, "-"), onOk: (n) => act("publish-github", `${n}|private`, "Published to GitHub.") })}><Github size={14} /> Publish to GitHub</button>}
+                <div className="small muted">{t("No remote yet.")}</div>
+                <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: t("Add remote"), label: t("Remote URL (GitHub/GitLab/Overleaf git URL)"), value: "", onOk: (u) => act("set-remote", u.trim(), t("Remote added.")) })}>{t("Add remote URL…")}</button>
+                {st.ghAvailable && <button className="btn small" onClick={() => setDialog({ kind: "prompt", title: t("Publish to GitHub (private)"), label: t("Repository name"), value: project.meta.name.replace(/\s+/g, "-"), onOk: (n) => act("publish-github", `${n}|private`, t("Published to GitHub.")) })}><Github size={14} /> {t("Publish to GitHub")}</button>}
               </div>
             ) : (
               <div className="small faint" style={{ wordBreak: "break-all" }}>{st.remotes.map((r) => `${r[0]}: ${r[1]}`).join("\n")}</div>
             )}
             {log.length > 0 && (
               <>
-                <div className="row" style={{ marginTop: 10 }}><b className="small">Recent commits</b></div>
+                <div className="row" style={{ marginTop: 10 }}><b className="small">{t("Recent commits")}</b></div>
                 {log.slice(0, 30).map((c) => (
                   <div key={c.hash} className="small" style={{ padding: "4px 0", borderBottom: "1px solid var(--border)" }}>
                     <div>{c.subject}</div>

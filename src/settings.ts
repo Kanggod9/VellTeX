@@ -1,7 +1,10 @@
 // Settings schema + defaults. Persisted by the backend in %APPDATA%\VellTeX\settings.json.
+import { t, tk } from "./i18n";
 
 export interface Settings {
   theme: "dark" | "light" | "system";
+  /** Interface language: "system" (the system's preferred language) or a code from src/i18n LANGUAGES. */
+  language: string;
   projectsRoot: string;
   recentProjects?: string[];
   editor: {
@@ -52,6 +55,7 @@ export interface Settings {
 
 export const defaultSettings: Settings = {
   theme: "dark",
+  language: "system",
   projectsRoot: "",
   recentProjects: [],
   editor: {
@@ -97,16 +101,20 @@ export const defaultSettings: Settings = {
   updates: { autoCheck: true },
 };
 
-/** Spell-check languages: `en` accepts US and UK spellings alike. */
+/** Spell-check languages: `en` accepts US and UK spellings alike. Labels are translated with t() where shown. */
 export const SPELL_DIALECTS: [string, string][] = [
-  ["en", "English (US + UK spellings)"],
-  ["en-US", "English (US)"],
-  ["en-GB", "English (UK)"],
-  ["en-CA", "English (Canada)"],
-  ["en-AU", "English (Australia)"],
+  ["en", tk("English (US + UK spellings)")],
+  ["en-US", tk("English (US)")],
+  ["en-GB", tk("English (UK)")],
+  ["en-CA", tk("English (Canada)")],
+  ["en-AU", tk("English (Australia)")],
 ];
 
-export const dialectLabel = (d: string) => SPELL_DIALECTS.find(([k]) => k === d)?.[1] ?? d;
+/** A spell-check language's name, in the interface language. */
+export const dialectLabel = (d: string) => {
+  const label = SPELL_DIALECTS.find(([k]) => k === d)?.[1];
+  return label ? t(label) : d;
+};
 
 /** The language a project is checked in: its own choice, else the app setting. */
 export function effectiveDialect(meta: { spellLanguage?: string; spellLanguageChosen?: boolean } | null | undefined, appDialect: string): string {

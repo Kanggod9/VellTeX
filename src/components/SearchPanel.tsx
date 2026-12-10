@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { api, errMsg, type SearchHit } from "../api";
 import { flushAll, docs, reloadDocFromDisk } from "../docs";
 import { rebuildIndex } from "../editor/projectIndex";
+import { t, tn } from "../i18n";
 
 export default function SearchPanel() {
   const { project, openFile, toast, setDialog } = useStore();
@@ -37,25 +38,25 @@ export default function SearchPanel() {
 
   return (
     <>
-      <div className="panel-head"><h3>Search project</h3></div>
+      <div className="panel-head"><h3>{t("Search project")}</h3></div>
       <div className="col" style={{ padding: 8, borderBottom: "1px solid var(--border)" }}>
         <div className="row">
-          <input className="input grow" autoFocus placeholder="Search in all files…" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} />
+          <input className="input grow" autoFocus placeholder={t("Search in all files…")} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} />
         </div>
         <div className="row">
-          <button className={`btn ghost icon small ${cs ? "active" : ""}`} title="Match case" onClick={() => setCs(!cs)}><CaseSensitive size={15} /></button>
-          <button className={`btn ghost icon small ${ww ? "active" : ""}`} title="Whole word" onClick={() => setWw(!ww)}><WholeWord size={15} /></button>
-          <button className={`btn ghost icon small ${re ? "active" : ""}`} title="Regular expression" onClick={() => setRe(!re)}><Regex size={15} /></button>
-          <button className={`btn ghost icon small ${showRep ? "active" : ""}`} title="Replace" onClick={() => setShowRep(!showRep)}><Replace size={15} /></button>
+          <button className={`btn ghost icon small ${cs ? "active" : ""}`} title={t("Match case")} onClick={() => setCs(!cs)}><CaseSensitive size={15} /></button>
+          <button className={`btn ghost icon small ${ww ? "active" : ""}`} title={t("Whole word")} onClick={() => setWw(!ww)}><WholeWord size={15} /></button>
+          <button className={`btn ghost icon small ${re ? "active" : ""}`} title={t("Regular expression")} onClick={() => setRe(!re)}><Regex size={15} /></button>
+          <button className={`btn ghost icon small ${showRep ? "active" : ""}`} title={t("Replace")} onClick={() => setShowRep(!showRep)}><Replace size={15} /></button>
           <div className="grow" />
-          <button className="btn small primary" onClick={run} disabled={!q || busy}>{busy ? <span className="spinner" /> : "Search"}</button>
+          <button className="btn small primary" onClick={run} disabled={!q || busy}>{busy ? <span className="spinner" /> : t("Search")}</button>
         </div>
         {showRep && (
           <div className="row">
-            <input className="input grow" placeholder="Replace with…" value={rep} onChange={(e) => setRep(e.target.value)} />
+            <input className="input grow" placeholder={t("Replace with…")} value={rep} onChange={(e) => setRep(e.target.value)} />
             <button className="btn small" disabled={!q || !hits?.length} onClick={() => setDialog({
-              kind: "confirm", title: "Replace in all files?", okText: "Replace all",
-              message: `Replace every occurrence of "${q}" with "${rep}" in the project? Previous versions stay in History.`,
+              kind: "confirm", title: t("Replace in all files?"), okText: t("Replace all"),
+              message: t("Replace every occurrence of “{find}” with “{replace}” in the project? Previous versions stay in History.", { find: q, replace: rep }),
               onOk: async () => {
                 try {
                   await useStore.getState().saveAll();
@@ -67,16 +68,16 @@ export default function SearchPanel() {
                   st.markDirty();
                   st.scheduleAutoCompile();
                   rebuildIndex(project!.path, st.tree).catch(() => {});
-                  toast(`Replaced ${n} occurrence(s).`, "success");
+                  toast(tn("Replaced {n} occurrence.", "Replaced {n} occurrences.", n), "success");
                   run();
                 } catch (e) { toast(errMsg(e), "error"); }
               },
-            })}>All</button>
+            })}>{t("All")}</button>
           </div>
         )}
       </div>
       <div className="panel-body">
-        {hits && <div className="faint small" style={{ padding: "6px 12px" }}>{hits.length} result(s) in {grouped.length} file(s)</div>}
+        {hits && <div className="faint small" style={{ padding: "6px 12px" }}>{t("{results} in {files}", { results: tn("{n} result", "{n} results", hits.length), files: tn("{n} file", "{n} files", grouped.length) })}</div>}
         {grouped.map(([file, list]) => (
           <div key={file}>
             <div className="search-file"><FileText size={13} /> {file} <span className="badge">{list.length}</span></div>

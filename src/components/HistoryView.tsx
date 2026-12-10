@@ -5,6 +5,7 @@ import { api, errMsg, type DiffLine, type HistoryEntry } from "../api";
 import { docs, flushDoc, replaceDocText } from "../docs";
 import { rebuildIndex } from "../editor/projectIndex";
 import { fmtTime } from "./ui";
+import { t, tn } from "../i18n";
 
 /** Overleaf-style history: versions of the current file on the right, diff against the current text. */
 export default function HistoryView() {
@@ -54,14 +55,14 @@ export default function HistoryView() {
     }
     const target = sel;
     setDialog({
-      kind: "confirm", title: "Restore this version?", okText: "Restore",
-      message: `${target.file} will be replaced with the version from ${new Date(target.ts).toLocaleString()}. The current text is kept in history, so you can undo this.`,
+      kind: "confirm", title: t("Restore this version?"), okText: t("Restore"),
+      message: t("{file} will be replaced with the version from {date}. The current text is kept in history, so you can undo this.", { file: target.file, date: new Date(target.ts).toLocaleString() }),
       onOk: async () => {
         try {
           // Save unsaved edits, then pin the current text as a labelled version: without the label,
           // the restore's own save (within 2 minutes) would overwrite that version in history.
           if (docs.has(target.file)) await flushDoc(project.path, target.file);
-          await api.historyCheckpoint(project.path, target.file, `Before restoring the version from ${new Date(target.ts).toLocaleString()}`).catch(() => false);
+          await api.historyCheckpoint(project.path, target.file, t("Before restoring the version from {date}", { date: new Date(target.ts).toLocaleString() })).catch(() => false);
           await api.writeText(project.path, target.file, text);
           if (docs.has(target.file)) replaceDocText(target.file, text);
           const st = useStore.getState();
@@ -70,7 +71,7 @@ export default function HistoryView() {
           st.markDirty();
           st.scheduleAutoCompile();
           rebuildIndex(project.path, st.tree).catch(() => {});
-          toast("Version restored.", "success");
+          toast(t("Version restored."), "success");
         } catch (e) { toast(errMsg(e), "error"); }
       },
     });
@@ -80,14 +81,14 @@ export default function HistoryView() {
     <div className="history">
       <div className="diff">
         {!sel ? (
-          <div className="empty">Select a version on the right to compare it with the current file.<br /><span className="faint">VellTeX keeps a local version every time a file is saved (edits within 2 minutes are grouped).</span></div>
+          <div className="empty">{t("Select a version on the right to compare it with the current file.")}<br /><span className="faint">{t("VellTeX keeps a local version every time a file is saved (edits within 2 minutes are grouped).")}</span></div>
         ) : !diff ? <div className="empty"><span className="spinner" /></div> : (
           <>
             <div className="row" style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", position: "sticky", top: 0, background: "var(--panel)", fontFamily: "var(--font-ui)" }}>
               <b>{sel.file}</b>
-              <span className="muted">{new Date(sel.ts).toLocaleString()} → now · {changed} changed line(s)</span>
+              <span className="muted">{t("{date} → now", { date: new Date(sel.ts).toLocaleString() })} · {tn("{n} changed line", "{n} changed lines", changed)}</span>
               <div className="grow" />
-              <button className="btn small" onClick={restore}><RotateCcw size={13} /> Restore this version</button>
+              <button className="btn small" onClick={restore}><RotateCcw size={13} /> {t("Restore this version")}</button>
             </div>
             {diff.map((d, i) => (
               <div key={i} className={`diff-line ${d.kind}`}>
@@ -101,24 +102,24 @@ export default function HistoryView() {
       </div>
       <div className="hlist">
         <div className="panel-head">
-          <h3>History</h3>
-          <button className="btn ghost icon small" title="Close history" onClick={() => useStore.setState({ showHistory: false })}><X size={15} /></button>
+          <h3>{t("History")}</h3>
+          <button className="btn ghost icon small" title={t("Close history")} onClick={() => useStore.setState({ showHistory: false })}><X size={15} /></button>
         </div>
         <div style={{ padding: 8, display: "flex", gap: 6, borderBottom: "1px solid var(--border)" }}>
-          <label className="check small"><input type="checkbox" checked={onlyFile} onChange={(e) => setOnlyFile(e.target.checked)} /> Only {activeFile?.split("/").pop() ?? "this file"}</label>
+          <label className="check small"><input type="checkbox" checked={onlyFile} onChange={(e) => setOnlyFile(e.target.checked)} /> {t("Only {file}", { file: activeFile?.split("/").pop() ?? t("this file") })}</label>
           <div className="grow" />
           <button className="btn small" onClick={() => setDialog({
-            kind: "prompt", title: "Label this version", label: "Label (e.g. 'Submitted to supervisor')", value: "", okText: "Add label",
+            kind: "prompt", title: t("Label this version"), label: t("Label (e.g. 'Submitted to supervisor')"), value: "", okText: t("Add label"),
             onOk: (label) => {
               if (!project) return;
               useStore.getState().saveAll()
                 .then(() => api.historyLabel(project.path, label))
-                .then((n) => { toast(`Labelled ${n} files.`, "success"); reload(); })
+                .then((n) => { toast(tn("Labelled {n} file.", "Labelled {n} files.", n), "success"); reload(); })
                 .catch((e) => toast(errMsg(e), "error"));
             },
-          })}><Tag size={13} /> Label version</button>
+          })}><Tag size={13} /> {t("Label version")}</button>
         </div>
-        {entries.length === 0 && <div className="empty small">No saved versions yet.</div>}
+        {entries.length === 0 && <div className="empty small">{t("No saved versions yet.")}</div>}
         {entries.map((e, i) => (
           <div key={i} className={`hentry ${sel === e ? "sel" : ""}`} onClick={() => setSel(e)}>
             <div className="row">

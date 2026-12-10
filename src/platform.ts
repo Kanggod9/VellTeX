@@ -1,4 +1,5 @@
 // Operating-system specific wording and conventions for the UI (Windows, macOS, Linux).
+import { t } from "./i18n";
 
 export type OS = "windows" | "macos" | "linux";
 
@@ -22,12 +23,12 @@ export const joinPath = (...parts: string[]) => {
   return joined.replace(/[\\/]+/g, SEP);
 };
 
-/** Where deleted files go. */
-export const TRASH = OS === "windows" ? "Recycle Bin" : "Trash";
-/** The system file manager. */
-export const FILE_MANAGER = OS === "windows" ? "File Explorer" : OS === "macos" ? "Finder" : "the file manager";
-/** Where API keys are stored (the `keyring` backend used on each OS). */
-export const KEYCHAIN = OS === "windows" ? "Windows Credential Manager" : OS === "macos" ? "macOS Keychain" : "the system keyring (Secret Service)";
+/** Where deleted files go, in the interface language. */
+export const trash = () => (OS === "windows" ? t("Recycle Bin") : t("Trash"));
+/** The system file manager, in the interface language. */
+export const fileManager = () => (OS === "windows" ? t("File Explorer") : OS === "macos" ? t("Finder") : t("the file manager"));
+/** Where API keys are stored (the `keyring` backend used on each OS), in the interface language. */
+export const keychain = () => (OS === "windows" ? t("Windows Credential Manager") : OS === "macos" ? t("macOS Keychain") : t("the system keyring (Secret Service)"));
 /** Extension of executables. */
 export const EXE = OS === "windows" ? ".exe" : "";
 
@@ -41,7 +42,8 @@ const MAC_ORDER = ["⌃", "⌥", "⇧", "⌘"];
  */
 export function kbd(text: string): string {
   if (!IS_MAC) return text;
-  return text.replace(/\b((?:Ctrl|Cmd|Alt|Shift)\+)+([^\s/,)]+|[,./])/g, (combo) => {
+  // The key name stops at CJK punctuation too: translations write "（Ctrl+Z）".
+  return text.replace(/\b((?:Ctrl|Cmd|Alt|Shift)\+)+([^\s/,)）、。：]+|[,./])/g, (combo) => {
     const parts = combo.split("+");
     const key = parts.pop() ?? "";
     const mods = parts.map((m) => MAC_MODS[m] ?? m).sort((a, b) => MAC_ORDER.indexOf(a) - MAC_ORDER.indexOf(b));

@@ -1,11 +1,11 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.10
+### What's new in 0.1.11
 
-* **More reliable in-app updates:** verifies portable zip signatures before swapping files, enforces HTTPS GitHub download URLs and a size limit, prevents concurrent update checks, recovers cleanly if saving files or elevation fails during install, keeps update notifications intact during background checks, and avoids updating read-only macOS disk-image or App Translocation copies.
-* **Hardened MCP & AI agent integration:** fixes dev-build auto-launch hangs when `VELLTEX_APP` is set, upgrades active MCP connections automatically to newer installed releases, makes Windows MCP launcher refresh crash-safe, refuses ambiguous or fuzzy names on destructive `manage_project` actions, prevents silent no-ops on `forget` for projects inside the Projects folder, blocks sensitive setting bypasses (`recentProjects`, `updates`, `ai.baseUrl`, null overwrites), handles `null` optional tool arguments cleanly, and supports `show_folder` on `.` with symlink containment checks.
-* **Safer folder opening & templates:** `open_folder` rejects UNC network paths, traversal segments, and application/package bundles, auto-creates the build cache folder on first open, and `save_as_template` avoids ID collisions with built-in templates.
-* **Stricter build & release verification:** expanded strict linter checks across `src/` and `agent/webview/` for Tauri plugin ACL coverage, tightened minisign manifest verification, and added release-workflow concurrency and asset guards.
+* **Double-click a word in the PDF to find that exact word in the source.** VellTeX used to jump only to the paragraph; it now selects the word itself in the editor, including words with accents, ligatures or hyphenation.
+* **Accurate word highlight in the PDF:** double-clicking a word now highlights the whole word, never part of it and never the space after it.
+* **The interface in 18 languages:** English, 简体中文, 日本語, 한국어, Français, Deutsch, Español, Português, Русский, Italiano, Čeština, Svenska, Türkçe, Norsk, Dansk, Nederlands, Polski and Suomi. VellTeX follows your system language; change it in **Settings → General → Interface language**. The switch is instant, with no restart.
+* **Tidier toolbars:** the PDF toolbar keeps the page number and zoom visible in a narrow pane and with long labels.
 
 ### Downloads
 

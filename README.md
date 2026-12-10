@@ -18,7 +18,7 @@ Your own computer compiles, so there are no compile-time limits, and your docume
 
 **Writing**
 * Overleaf-style layout: file tree and outline, multi-tab editor, live PDF with **SyncTeX in both directions**
-  (double-click the PDF to jump to the source; jump from the cursor to the PDF).
+  (double-click a word in the PDF to select that word in the source; jump from the cursor to the PDF).
 * CodeMirror 6 editor with LaTeX autocomplete (commands, environments, `\ref`/`\cite` keys), snippets,
   find & replace, project-wide search & replace, symbol palette, table and figure dialogs, Vim keys,
   light and dark themes.
@@ -28,6 +28,9 @@ Your own computer compiles, so there are no compile-time limits, and your docume
   outside math, quotes, `~\ref`, duplicate labels…) with one-click fixes.
 * Instant math preview (KaTeX) while the cursor is in math, and a Visual mode that renders headings, emphasis,
   math and citations in place.
+* Interface in 18 languages: English, 简体中文, 日本語, 한국어, Français, Deutsch, Español, Português, Русский,
+  Italiano, Čeština, Svenska, Türkçe, Norsk, Dansk, Nederlands, Polski and Suomi. It follows your system
+  language; change it in **Settings → General → Interface language**.
 
 **Compiling**
 * Uses your local TeX Live, MacTeX or MiKTeX: pdfLaTeX, XeLaTeX, LuaLaTeX, LaTeX→DVI, BibTeX, Biber,

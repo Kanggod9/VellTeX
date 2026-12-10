@@ -1,8 +1,9 @@
 /**
  * Math/text symbol palette data for VellTeX.
  * `cmd` is the exact LaTeX to insert; `pkg` names the package required (if any).
- * Pure static data; no imports.
+ * Pure static data; category names are marked for translation.
  */
+import { tk } from "../i18n";
 
 export interface SymbolItem {
   /** "\\alpha" */
@@ -244,18 +245,19 @@ const textSymbols: S[] = [
 ];
 
 export const symbolCategories: SymbolCategory[] = [
-  { id: "greek-lower", name: "Greek (lowercase)", symbols: list(greekLower) },
-  { id: "greek-upper", name: "Greek (uppercase)", symbols: list(greekUpper) },
-  { id: "greek-variants", name: "Greek (variants)", symbols: list(greekVariants) },
-  { id: "relations", name: "Relations", symbols: list(relations) },
-  { id: "binary", name: "Binary operators", symbols: list(binary) },
-  { id: "arrows", name: "Arrows", symbols: list(arrows) },
-  { id: "big-operators", name: "Big operators", symbols: list(bigOps) },
-  { id: "delimiters", name: "Delimiters", symbols: list(delimiters) },
-  { id: "accents", name: "Accents", symbols: list(accents) },
-  { id: "logic-sets", name: "Logic & sets", symbols: list(logicSets) },
-  { id: "calculus", name: "Calculus & analysis", symbols: list(calculus) },
-  { id: "geometry", name: "Geometry", symbols: list(geometry) },
-  { id: "misc-math", name: "Misc math", symbols: list(miscMath) },
-  { id: "text", name: "Text symbols", symbols: list(textSymbols) },
+  // Category names are translated with t() where shown.
+  { id: "greek-lower", name: tk("Greek (lowercase)"), symbols: list(greekLower) },
+  { id: "greek-upper", name: tk("Greek (uppercase)"), symbols: list(greekUpper) },
+  { id: "greek-variants", name: tk("Greek (variants)"), symbols: list(greekVariants) },
+  { id: "relations", name: tk("Relations"), symbols: list(relations) },
+  { id: "binary", name: tk("Binary operators"), symbols: list(binary) },
+  { id: "arrows", name: tk("Arrows"), symbols: list(arrows) },
+  { id: "big-operators", name: tk("Big operators"), symbols: list(bigOps) },
+  { id: "delimiters", name: tk("Delimiters"), symbols: list(delimiters) },
+  { id: "accents", name: tk("Accents"), symbols: list(accents) },
+  { id: "logic-sets", name: tk("Logic & sets"), symbols: list(logicSets) },
+  { id: "calculus", name: tk("Calculus & analysis"), symbols: list(calculus) },
+  { id: "geometry", name: tk("Geometry"), symbols: list(geometry) },
+  { id: "misc-math", name: tk("Misc math"), symbols: list(miscMath) },
+  { id: "text", name: tk("Text symbols"), symbols: list(textSymbols) },
 ];

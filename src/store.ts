@@ -8,6 +8,13 @@ import {
 import { defaultSettings, withDefaults, type Settings } from "./settings";
 import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk } from "./docs";
 import { clearIndex } from "./editor/projectIndex";
+import { t } from "./i18n";
+
+/** A compile stage from the backend ("pdfLaTeX (pass 2)", "makeindex"), in the interface language. */
+const stageText = (stage: string) => {
+  const m = /^(.*) \(pass (\d+)\)$/.exec(stage);
+  return m ? t("{tool} (pass {n})", { tool: m[1], n: m[2] }) : stage;
+};
 
 function setWindowTitle(title: string) {
   document.title = title;
@@ -71,7 +78,8 @@ interface Store {
   compile: CompileState;
   includeOnly: string[] | null;
   syncTarget: { rects: { page: number; x: number; y: number; w: number; h: number }[]; tick: number } | null;
-  gotoTarget: { file: string; line: number; col?: number; tick: number } | null;
+  /** A jump request for the editor; with `len`, those characters from `col` on are selected. */
+  gotoTarget: { file: string; line: number; col?: number; len?: number; tick: number } | null;
   cloud: { provider: string | null; conflicts: string[]; otherEditor: string | null } | null;
 
   init: () => Promise<void>;
@@ -86,7 +94,7 @@ interface Store {
   closeProject: () => Promise<void>;
   refreshTree: () => Promise<void>;
   updateMeta: (patch: Partial<ProjectInfo["meta"]>) => Promise<void>;
-  openFile: (file: string, line?: number, col?: number) => Promise<void>;
+  openFile: (file: string, line?: number, col?: number, len?: number) => Promise<void>;
   closeFile: (file: string) => Promise<void>;
   markDirty: () => void;
   saveAll: () => Promise<void>;
@@ -150,7 +158,7 @@ export const useStore = create<Store>((set, get) => ({
         }
       });
       await listen<{ project: string; stage: string }>("compile-progress", (e) => {
-        if (e.payload.project === get().project?.path) set((s) => ({ compile: { ...s.compile, stage: e.payload.stage } }));
+        if (e.payload.project === get().project?.path) set((s) => ({ compile: { ...s.compile, stage: stageText(e.payload.stage) } }));
       });
       await listen<{ root: string; paths: string[] }>("fs-changed", async (e) => {
         const p = get().project;
@@ -162,7 +170,7 @@ export const useStore = create<Store>((set, get) => ({
           if (get().project?.path !== p.path) return;
           if (docs.has(f)) {
             if (isDirty(f)) {
-              get().toast(`${f} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.`, "error");
+              get().toast(t("{file} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.", { file: f }), "error");
             } else {
               try {
                 if (await reloadDocFromDisk(p.path, f)) reloaded = true;
@@ -174,7 +182,7 @@ export const useStore = create<Store>((set, get) => ({
         }
         if (reloaded && get().project?.path === p.path) {
           get().markDirty();
-          get().toast("Files updated from disk.", "info");
+          get().toast(t("Files updated from disk."), "info");
           get().scheduleAutoCompile();
         }
       });
@@ -236,7 +244,7 @@ export const useStore = create<Store>((set, get) => ({
       await get().openFile(info.meta.mainFile);
       get().runCompile();
       api.cloudStatus(info.path).then((c) =>
-        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
+        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? t("{user} on {host}", { user: c.otherEditor.user, host: c.otherEditor.host }) : null } }),
       ).catch(() => {});
     } catch (e) {
       get().toast(errMsg(e), "error");
@@ -286,14 +294,14 @@ export const useStore = create<Store>((set, get) => ({
     return run;
   },
 
-  openFile: async (file, line, col) => {
+  openFile: async (file, line, col, len) => {
     const p = get().project;
     if (!p) return;
     set((s) => ({
       openFiles: s.openFiles.includes(file) ? s.openFiles : [...s.openFiles, file],
       activeFile: file,
       showHistory: false,
-      gotoTarget: line ? { file, line, col, tick: ++gotoSeq } : null,
+      gotoTarget: line ? { file, line, col, len, tick: ++gotoSeq } : null,
     }));
   },
 
@@ -305,7 +313,7 @@ export const useStore = create<Store>((set, get) => ({
         try {
           await flushDoc(p.path, file);
         } catch (e) {
-          get().toast(`Save failed: ${errMsg(e)}`, "error");
+          get().toast(t("Save failed: {error}", { error: errMsg(e) }), "error");
           throw e;
         }
         if (docs.get(file) !== doc || get().project?.path !== p.path) return;
@@ -329,7 +337,7 @@ export const useStore = create<Store>((set, get) => ({
       await flushAll(p.path);
       if (dirty) set((s) => ({ dirtyTick: s.dirtyTick + 1 }));
     } catch (e) {
-      get().toast(`Save failed: ${errMsg(e)}`, "error");
+      get().toast(t("Save failed: {error}", { error: errMsg(e) }), "error");
       throw e;
     }
   },
@@ -347,7 +355,7 @@ export const useStore = create<Store>((set, get) => ({
     }
     const my = ++compileSeq;
     window.clearTimeout(autoTimer);
-    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Saving…", lastStart: Date.now() } }));
+    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: t("Saving…"), lastStart: Date.now() } }));
     try {
       await get().saveAll();
     } catch {
@@ -372,7 +380,7 @@ export const useStore = create<Store>((set, get) => ({
       ...opts,
     };
     delete (options as any).auto;
-    set((s) => ({ compile: { ...s.compile, pending: false, stage: "Starting…" } }));
+    set((s) => ({ compile: { ...s.compile, pending: false, stage: t("Starting…") } }));
     try {
       const result = await api.compile(project.path, options);
       if (get().project?.path !== project.path || my !== compileSeq) return;

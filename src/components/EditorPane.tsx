@@ -11,7 +11,7 @@ import {
 import { useStore } from "../store";
 import { api, errMsg } from "../api";
 import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced } from "../docs";
-import { buildExtensions, reconfigureAll } from "../editor/setup";
+import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../editor/setup";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
 import { setLintFile, requestRelint } from "../editor/lint";
 import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
@@ -20,6 +20,7 @@ import SymbolPalette from "./SymbolPalette";
 import HistoryView from "./HistoryView";
 import { kbd } from "../platform";
 import { dialectLabel, effectiveDialect } from "../settings";
+import { t, tn, useLocale } from "../i18n";
 
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|pdf|eps|tiff?|zip|gz|ttf|otf|woff2?)$/i;
 
@@ -129,7 +130,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         reconfigureAll(view, useStore.getState().settings, darkRef.current);
         const g = useStore.getState().gotoTarget;
         if (g && g.file === activeFile) {
-          gotoLine(view, g.line, g.col);
+          gotoLine(view, g.line, g.col, g.len);
           useStore.setState({ gotoTarget: null });
         }
         view.focus();
@@ -139,7 +140,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         if (cancelled) return;
         setLintFile(null);
         view.setState(makeState(""));
-        useStore.getState().toast(`Cannot open ${activeFile}: ${errMsg(e)}`, "error");
+        useStore.getState().toast(t("Cannot open {file}: {error}", { file: activeFile, error: errMsg(e) }), "error");
       })
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
@@ -150,7 +151,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   useEffect(() => {
     const v = viewRef.current;
     if (v && gotoTarget && gotoTarget.file === fileRef.current) {
-      gotoLine(v, gotoTarget.line, gotoTarget.col);
+      gotoLine(v, gotoTarget.line, gotoTarget.col, gotoTarget.len);
       useStore.setState({ gotoTarget: null });
     }
   }, [gotoTarget?.tick]);
@@ -160,6 +161,12 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     const v = viewRef.current;
     if (v) reconfigureAll(v, settings, dark);
   }, [settings.editor, dark]);
+
+  // The editor's own texts (find panel…) follow the interface language.
+  const locale = useLocale();
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: phrasesC.reconfigure(editorPhrases()) });
+  }, [locale]);
 
   // Re-lint after a compile (to show compile errors inline) and when app or project lint settings change.
   const result = s.compile.result;
@@ -230,40 +237,40 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         {openFiles.map((f) => (
           <div key={f} className={`tab ${f === activeFile ? "active" : ""}`} onClick={() => s.openFile(f)} title={f} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(f); } }}>
             <span className="tname">{f.split("/").pop()}</span>
-            {isDirty(f) ? <span className="dirty" title="Unsaved (autosaves in a moment)" /> : null}
+            {isDirty(f) ? <span className="dirty" title={t("Unsaved (autosaves in a moment)")} /> : null}
             <span className="x" onClick={(e) => { e.stopPropagation(); closeTab(f); }}><X size={13} /></span>
           </div>
         ))}
       </div>
       {!showHistory && !isBinary && !!activeFile && (
         <div className="toolbar">
-          <button className="btn ghost icon" title={kbd("Undo (Ctrl+Z)")} onClick={() => undo(v())}><Undo2 size={16} /></button>
-          <button className="btn ghost icon" title={kbd("Redo (Ctrl+Y)")} onClick={() => redo(v())}><Redo2 size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Undo (Ctrl+Z)"))} onClick={() => undo(v())}><Undo2 size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Redo (Ctrl+Y)"))} onClick={() => redo(v())}><Redo2 size={16} /></button>
           <div className="sep" />
-          <MenuButton className="btn ghost small" title="Section level" label={<><Heading size={15} /></>} items={[
-            ["part", "Part"], ["chapter", "Chapter"], ["section", "Section"], ["subsection", "Subsection"], ["subsubsection", "Subsubsection"], ["paragraph", "Paragraph"],
+          <MenuButton className="btn ghost small" title={t("Section level")} label={<><Heading size={15} /></>} items={[
+            ["part", t("Part")], ["chapter", t("Chapter")], ["section", t("Section")], ["subsection", t("Subsection")], ["subsubsection", t("Subsubsection")], ["paragraph", t("Paragraph")],
           ].map(([c, l]) => ({ label: l, onClick: () => wrapCommand(v(), c) }))} />
-          <button className="btn ghost icon" title={kbd("Bold (Ctrl+B)")} onClick={() => wrapCommand(v(), "textbf")}><Bold size={16} /></button>
-          <button className="btn ghost icon" title={kbd("Italic (Ctrl+I)")} onClick={() => wrapCommand(v(), "textit")}><Italic size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Bold (Ctrl+B)"))} onClick={() => wrapCommand(v(), "textbf")}><Bold size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Italic (Ctrl+I)"))} onClick={() => wrapCommand(v(), "textit")}><Italic size={16} /></button>
           <div className="sep" />
-          <button className="btn ghost icon" title="Inline math" onClick={() => insertSnippet(v(), "$${1:${SELECTION}}$")}><Sigma size={16} /></button>
-          <button className={`btn ghost icon ${showSymbols ? "active" : ""}`} title="Symbol palette" onClick={() => useStore.setState({ showSymbols: !showSymbols })}><Omega size={16} /></button>
+          <button className="btn ghost icon" title={t("Inline math")} onClick={() => insertSnippet(v(), "$${1:${SELECTION}}$")}><Sigma size={16} /></button>
+          <button className={`btn ghost icon ${showSymbols ? "active" : ""}`} title={t("Symbol palette")} onClick={() => useStore.setState({ showSymbols: !showSymbols })}><Omega size={16} /></button>
           <div className="sep" />
-          <button className="btn ghost icon" title="Link" onClick={() => insertSnippet(v(), "\\href{${1:https://}}{${2:${SELECTION}}}")}><Link size={16} /></button>
-          <button className="btn ghost icon" title="Cross-reference" onClick={() => insertSnippet(v(), "\\ref{${1}}")}><Hash size={16} /></button>
-          <button className="btn ghost icon" title="Citation" onClick={() => insertSnippet(v(), "\\cite{${1}}")}><Quote size={16} /></button>
-          <button className="btn ghost icon" title="Insert figure" onClick={() => s.setDialog({ kind: "insertFigure" })}><ImageIcon size={16} /></button>
-          <button className="btn ghost icon" title="Insert table" onClick={() => s.setDialog({ kind: "insertTable" })}><Table size={16} /></button>
-          <button className="btn ghost icon" title="Bulleted list" onClick={() => wrapEnvironment(v(), "itemize", true)}><List size={16} /></button>
-          <button className="btn ghost icon" title="Numbered list" onClick={() => wrapEnvironment(v(), "enumerate", true)}><ListOrdered size={16} /></button>
-          <button className="btn ghost icon" title="Add a % TODO comment" onClick={() => insertSnippet(v(), "% TODO: ${1}")}><MessageSquarePlus size={16} /></button>
+          <button className="btn ghost icon" title={t("Link")} onClick={() => insertSnippet(v(), "\\href{${1:https://}}{${2:${SELECTION}}}")}><Link size={16} /></button>
+          <button className="btn ghost icon" title={t("Cross-reference")} onClick={() => insertSnippet(v(), "\\ref{${1}}")}><Hash size={16} /></button>
+          <button className="btn ghost icon" title={t("Citation")} onClick={() => insertSnippet(v(), "\\cite{${1}}")}><Quote size={16} /></button>
+          <button className="btn ghost icon" title={t("Insert figure")} onClick={() => s.setDialog({ kind: "insertFigure" })}><ImageIcon size={16} /></button>
+          <button className="btn ghost icon" title={t("Insert table")} onClick={() => s.setDialog({ kind: "insertTable" })}><Table size={16} /></button>
+          <button className="btn ghost icon" title={t("Bulleted list")} onClick={() => wrapEnvironment(v(), "itemize", true)}><List size={16} /></button>
+          <button className="btn ghost icon" title={t("Numbered list")} onClick={() => wrapEnvironment(v(), "enumerate", true)}><ListOrdered size={16} /></button>
+          <button className="btn ghost icon" title={t("Add a % TODO comment")} onClick={() => insertSnippet(v(), "% TODO: ${1}")}><MessageSquarePlus size={16} /></button>
           <div className="grow" />
-          <div className="seg" title="Code editor or visual (rich text) editor">
-            <button className={!visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: false } })}>Code</button>
-            <button className={visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: true } })}>Visual</button>
+          <div className="seg" title={t("Code editor or visual (rich text) editor")}>
+            <button className={!visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: false } })}>{t("Code")}</button>
+            <button className={visual ? "on" : ""} onClick={() => s.setSettings({ editor: { visual: true } })}>{t("Visual")}</button>
           </div>
-          <button className="btn ghost icon" title={kbd("Find / replace (Ctrl+F)")} onClick={() => openSearchPanel(v())}><SearchIcon size={16} /></button>
-          <button className="btn ghost icon" title={kbd("Show this line in the PDF (Ctrl+Alt+→)")} onClick={() => syncForward()}><ArrowRight size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Find / replace (Ctrl+F)"))} onClick={() => openSearchPanel(v())}><SearchIcon size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Show this line in the PDF (Ctrl+Alt+→)"))} onClick={() => syncForward()}><ArrowRight size={16} /></button>
         </div>
       )}
       {showHistory ? <HistoryView /> : null}
@@ -271,32 +278,32 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         {loading && <div className="pdf-progress" />}
       </div>
       {!showHistory && !activeFile && (
-        <div className="empty muted">Select a file from the project tree to edit.</div>
+        <div className="empty muted">{t("Select a file from the project tree to edit.")}</div>
       )}
       {isBinary && !showHistory && (
         <div className="binary-view">
-          {imgUrl ? <img src={imgUrl} alt={activeFile ?? ""} /> : <div className="muted">{activeFile} — binary file (preview not available)</div>}
+          {imgUrl ? <img src={imgUrl} alt={activeFile ?? ""} /> : <div className="muted">{t("{file} — binary file (preview not available)", { file: activeFile ?? "" })}</div>}
         </div>
       )}
       {showSymbols && !showHistory && !isBinary && !!activeFile && <SymbolPalette onInsert={(cmd) => insertSnippet(v(), cmd)} />}
       <div className="statusbar">
-        <span className="item">{activeFile ?? "No file"}</span>
-        {!isBinary && <span className="item">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selected)` : ""}</span>}
+        <span className="item">{activeFile ?? t("No file")}</span>
+        {!isBinary && <span className="item">{t("Ln {line}, Col {col}", { line: cursor.line, col: cursor.col })}{cursor.sel ? ` ${t("({n} selected)", { n: cursor.sel })}` : ""}</span>}
         <div className="grow" />
         {lintCount > 0 && (
           <span
             className="item click"
-            title="Spelling, grammar and LaTeX issues in this file (click or press F8 to jump)"
+            title={t("Spelling, grammar and LaTeX issues in this file (click or press F8 to jump)")}
             onClick={() => { const x = viewRef.current; if (x) { nextDiagnostic(x); x.focus(); } }}
           >
-            {lintCount} issue{lintCount === 1 ? "" : "s"}
+            {tn("{n} issue", "{n} issues", lintCount)}
           </span>
         )}
-        <span className="item click" onClick={() => s.setDialog({ kind: "wordcount" })}>Word count</span>
-        <span className="item" title={`Spell-check language: ${dialectLabel(effectiveDialect(project?.meta, settings.lint.dialect))}`}>
+        <span className="item click" onClick={() => s.setDialog({ kind: "wordcount" })}>{t("Word count")}</span>
+        <span className="item" title={t("Spell-check language: {language}", { language: dialectLabel(effectiveDialect(project?.meta, settings.lint.dialect)) })}>
           {((d) => (d === "en" ? "en (US/UK)" : d))(effectiveDialect(project?.meta, settings.lint.dialect))}
         </span>
-        <span className="item">{s.settings.compile.autoCompile ? "Auto-compile on" : "Auto-compile off"}</span>
+        <span className="item">{s.settings.compile.autoCompile ? t("Auto-compile on") : t("Auto-compile off")}</span>
       </div>
     </div>
   );

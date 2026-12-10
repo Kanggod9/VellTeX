@@ -21,6 +21,7 @@ import PackagesPanel from "./PackagesPanel";
 import CitePanel from "./CitePanel";
 import { getActiveView, wrapCommand, insertSnippet, wrapEnvironment } from "../editor/commands";
 import { kbd } from "../platform";
+import { t, tn } from "../i18n";
 
 export default function EditorLayout({ dark }: { dark: boolean }) {
   const s = useStore();
@@ -53,12 +54,12 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
   // Heartbeat for the cloud-folder "someone else is editing" lock.
   useEffect(() => {
     if (!project) return;
-    const t = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       api.cloudStatus(project.path).then((c) =>
-        useStore.getState().project?.path === project.path && useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
+        useStore.getState().project?.path === project.path && useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? t("{user} on {host}", { user: c.otherEditor.user, host: c.otherEditor.host }) : null } }),
       ).catch(() => {});
     }, 60_000);
-    return () => window.clearInterval(t);
+    return () => window.clearInterval(timer);
   }, [project?.path]);
 
   if (!project) return null;
@@ -67,34 +68,34 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
   const setLayout = (m: "split" | "editor" | "pdf") => s.setSettings({ layout: { mode: m } });
 
   const fileMenu: MenuItem[] = [
-    { label: "New file…", onClick: () => window.dispatchEvent(new CustomEvent("vt-new-file")) },
-    { label: "Upload files…", onClick: async () => {
-      const files = await openDialog({ multiple: true, title: "Add files to the project" });
+    { label: t("New file…"), onClick: () => window.dispatchEvent(new CustomEvent("vt-new-file")) },
+    { label: t("Upload files…"), onClick: async () => {
+      const files = await openDialog({ multiple: true, title: t("Add files to the project") });
       if (!files) return;
       try { await api.importPaths(project.path, "", (Array.isArray(files) ? files : [files]) as string[]); s.refreshTree(); } catch (e) { s.toast(errMsg(e), "error"); }
     } },
-    { label: "Import Word document as a .tex file…", onClick: async () => {
-      const f = await pickFile({ title: "Import a Word document into this project", filters: [{ name: "Word document", extensions: ["docx", "docm"] }] });
+    { label: t("Import Word document as a .tex file…"), onClick: async () => {
+      const f = await pickFile({ title: t("Import a Word document into this project"), filters: [{ name: t("Word document"), extensions: ["docx", "docm"] }] });
       if (!f) return;
-      s.toast("Converting the Word document to LaTeX…");
+      s.toast(t("Converting the Word document to LaTeX…"));
       try {
         const { file, report } = await api.docxImportInto(project.path, f);
         await s.refreshTree();
         await s.openFile(file);
-        s.setDialog({ kind: "report", title: "Word document imported", intro: `Converted with ${report.converter} into ${file}.`, items: report.warnings });
+        s.setDialog({ kind: "report", title: t("Word document imported"), intro: t("Converted with {converter} into {file}.", { converter: report.converter, file }), items: report.warnings });
       } catch (e) { s.toast(errMsg(e), "error"); }
     } },
     { divider: true },
-    { label: "Download PDF…", disabled: !s.compile.pdfPath, onClick: async () => {
+    { label: t("Download PDF…"), disabled: !s.compile.pdfPath, onClick: async () => {
       const dest = await saveDialog({ defaultPath: `${project.meta.name}.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
-      if (dest && s.compile.pdfPath) api.copyFileOut(s.compile.pdfPath, dest).then(() => s.toast("PDF saved.", "success")).catch((e) => s.toast(errMsg(e), "error"));
+      if (dest && s.compile.pdfPath) api.copyFileOut(s.compile.pdfPath, dest).then(() => s.toast(t("PDF saved."), "success")).catch((e) => s.toast(errMsg(e), "error"));
     } },
-    { label: "Download source (Overleaf zip)…", onClick: async () => {
+    { label: t("Download source (Overleaf zip)…"), onClick: async () => {
       const dest = await saveDialog({ defaultPath: `${project.meta.name}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
-      if (dest) s.saveAll().then(() => api.exportZip(project.path, dest)).then((n) => s.toast(`Saved ${n} files. Upload on Overleaf via New Project → Upload Project.`, "success")).catch((e) => s.toast(errMsg(e), "error"));
+      if (dest) s.saveAll().then(() => api.exportZip(project.path, dest)).then((n) => s.toast(`${tn("Saved {n} file.", "Saved {n} files.", n)} ${t("Upload on Overleaf via New Project → Upload Project.")}`, "success")).catch((e) => s.toast(errMsg(e), "error"));
     } },
-    { label: "Download as Word (.docx)…", onClick: async () => {
-      const dest = await pickSavePath({ defaultPath: `${project.meta.name}.docx`, filters: [{ name: "Word document", extensions: ["docx"] }] });
+    { label: t("Download as Word (.docx)…"), onClick: async () => {
+      const dest = await pickSavePath({ defaultPath: `${project.meta.name}.docx`, filters: [{ name: t("Word document"), extensions: ["docx"] }] });
       if (!dest) return;
       try {
         // Reference numbers come from the last compile's .aux files: recompile if missing or edited since last compile.
@@ -104,80 +105,80 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
         if (needsCompile) {
           await st.runCompile();
         }
-        s.toast("Exporting to Word…");
+        s.toast(t("Exporting to Word…"));
         const report = await api.docxExport(project.path, dest);
-        s.toast(`Saved ${dest.split(/[\\/]/).pop()} (${report.converter}).`, "success");
+        s.toast(t("Saved {file} ({converter}).", { file: dest.split(/[\\/]/).pop() ?? dest, converter: report.converter }), "success");
         if (report.warnings.length) {
-          s.setDialog({ kind: "report", title: "Word export notes", intro: `Exported with ${report.converter}. Some content could not be carried over exactly:`, items: report.warnings });
+          s.setDialog({ kind: "report", title: t("Word export notes"), intro: t("Exported with {converter}. Some content could not be carried over exactly:", { converter: report.converter }), items: report.warnings });
         }
       } catch (e) { s.toast(errMsg(e), "error"); }
     } },
-    { label: "Check Overleaf compatibility…", onClick: () => s.setDialog({ kind: "compat" }) },
-    { label: "Save as template…", onClick: () => s.setDialog({ kind: "prompt", title: "Save as template", label: "Template name", value: project.meta.name, onOk: (name) => s.saveAll().then(() => api.saveAsTemplate(project.path, name, "My templates", "")).then(() => s.toast("Template saved.", "success")).catch((e) => s.toast(errMsg(e), "error")) }) },
+    { label: t("Check Overleaf compatibility…"), onClick: () => s.setDialog({ kind: "compat" }) },
+    { label: t("Save as template…"), onClick: () => s.setDialog({ kind: "prompt", title: t("Save as template"), label: t("Template name"), value: project.meta.name, onOk: (name) => s.saveAll().then(() => api.saveAsTemplate(project.path, name, "My templates", "")).then(() => s.toast(t("Template saved."), "success")).catch((e) => s.toast(errMsg(e), "error")) }) },
     { divider: true },
-    { label: "Word count", onClick: () => s.setDialog({ kind: "wordcount" }) },
-    { label: "Show project folder", onClick: () => api.openFolder(project.path).catch((e) => s.toast(errMsg(e), "error")) },
-    { label: "Project settings…", onClick: () => s.setDialog({ kind: "settings", tab: "project" }) },
+    { label: t("Word count"), onClick: () => s.setDialog({ kind: "wordcount" }) },
+    { label: t("Show project folder"), onClick: () => api.openFolder(project.path).catch((e) => s.toast(errMsg(e), "error")) },
+    { label: t("Project settings…"), onClick: () => s.setDialog({ kind: "settings", tab: "project" }) },
     { divider: true },
-    { label: "Back to projects", onClick: backToProjects },
+    { label: t("Back to projects"), onClick: backToProjects },
   ];
   const editMenu: MenuItem[] = [
-    { label: "Undo", keys: "Ctrl+Z", onClick: () => { const x = v(); if (x) undo(x); } },
-    { label: "Redo", keys: "Ctrl+Y", onClick: () => { const x = v(); if (x) redo(x); } },
+    { label: t("Undo"), keys: "Ctrl+Z", onClick: () => { const x = v(); if (x) undo(x); } },
+    { label: t("Redo"), keys: "Ctrl+Y", onClick: () => { const x = v(); if (x) redo(x); } },
     { divider: true },
-    { label: "Find / replace", keys: "Ctrl+F", onClick: () => { const x = v(); if (x) openSearchPanel(x); } },
-    { label: "Search the project", keys: "Ctrl+Shift+F", onClick: () => s.setSidePanel("search") },
-    { label: "Select all", keys: "Ctrl+A", onClick: () => { const x = v(); if (x) selectAll(x); } },
+    { label: t("Find / replace"), keys: "Ctrl+F", onClick: () => { const x = v(); if (x) openSearchPanel(x); } },
+    { label: t("Search the project"), keys: "Ctrl+Shift+F", onClick: () => s.setSidePanel("search") },
+    { label: t("Select all"), keys: "Ctrl+A", onClick: () => { const x = v(); if (x) selectAll(x); } },
   ];
   const insertMenu: MenuItem[] = [
-    { label: "Inline math  $…$", onClick: () => { const x = v(); if (x) insertSnippet(x, "$${1:${SELECTION}}$"); } },
-    { label: "Display math  \\[…\\]", onClick: () => { const x = v(); if (x) insertSnippet(x, "\\[\n\t${1:${SELECTION}}\n\\]"); } },
-    { label: "Numbered equation", onClick: () => { const x = v(); if (x) insertSnippet(x, "\\begin{equation}\n\t${1}\n\t\\label{eq:${2}}\n\\end{equation}"); } },
+    { label: t("Inline math  $…$"), onClick: () => { const x = v(); if (x) insertSnippet(x, "$${1:${SELECTION}}$"); } },
+    { label: t("Display math  \\[…\\]"), onClick: () => { const x = v(); if (x) insertSnippet(x, "\\[\n\t${1:${SELECTION}}\n\\]"); } },
+    { label: t("Numbered equation"), onClick: () => { const x = v(); if (x) insertSnippet(x, "\\begin{equation}\n\t${1}\n\t\\label{eq:${2}}\n\\end{equation}"); } },
     { divider: true },
-    { label: "Figure…", onClick: () => s.setDialog({ kind: "insertFigure" }) },
-    { label: "Table…", onClick: () => s.setDialog({ kind: "insertTable" }) },
-    { label: "Symbol palette", onClick: () => useStore.setState({ showSymbols: !s.showSymbols }) },
+    { label: t("Figure…"), onClick: () => s.setDialog({ kind: "insertFigure" }) },
+    { label: t("Table…"), onClick: () => s.setDialog({ kind: "insertTable" }) },
+    { label: t("Symbol palette"), onClick: () => useStore.setState({ showSymbols: !s.showSymbols }) },
     { divider: true },
-    { label: "Citation (search papers)…", onClick: () => s.setSidePanel("cite") },
-    { label: "Cross-reference \\ref{}", onClick: () => { const x = v(); if (x) insertSnippet(x, "\\ref{${1}}"); } },
-    { label: "Link \\href{}{}", onClick: () => { const x = v(); if (x) insertSnippet(x, "\\href{${1:url}}{${2:${SELECTION}}}"); } },
-    { label: "Footnote", onClick: () => { const x = v(); if (x) insertSnippet(x, "\\footnote{${1:${SELECTION}}}"); } },
+    { label: t("Citation (search papers)…"), onClick: () => s.setSidePanel("cite") },
+    { label: t("Cross-reference \\ref{}"), onClick: () => { const x = v(); if (x) insertSnippet(x, "\\ref{${1}}"); } },
+    { label: t("Link \\href{}{}"), onClick: () => { const x = v(); if (x) insertSnippet(x, "\\href{${1:url}}{${2:${SELECTION}}}"); } },
+    { label: t("Footnote"), onClick: () => { const x = v(); if (x) insertSnippet(x, "\\footnote{${1:${SELECTION}}}"); } },
   ];
   const viewMenu: MenuItem[] = [
-    { label: "Editor & PDF", checked: mode === "split", onClick: () => setLayout("split") },
-    { label: "Editor only", checked: mode === "editor", onClick: () => setLayout("editor") },
-    { label: "PDF only", checked: mode === "pdf", onClick: () => setLayout("pdf") },
+    { label: t("Editor & PDF"), checked: mode === "split", onClick: () => setLayout("split") },
+    { label: t("Editor only"), checked: mode === "editor", onClick: () => setLayout("editor") },
+    { label: t("PDF only"), checked: mode === "pdf", onClick: () => setLayout("pdf") },
     { divider: true },
-    { label: "Visual editor (rich text)", checked: settings.editor.visual, onClick: () => s.setSettings({ editor: { visual: !settings.editor.visual } }) },
-    { label: "Word wrap", checked: settings.editor.wrap, onClick: () => s.setSettings({ editor: { wrap: !settings.editor.wrap } }) },
-    { label: "Line numbers", checked: settings.editor.lineNumbers, onClick: () => s.setSettings({ editor: { lineNumbers: !settings.editor.lineNumbers } }) },
-    { label: "Dark PDF", checked: settings.pdf.darkMode, onClick: () => s.setSettings({ pdf: { darkMode: !settings.pdf.darkMode } }) },
+    { label: t("Visual editor (rich text)"), checked: settings.editor.visual, onClick: () => s.setSettings({ editor: { visual: !settings.editor.visual } }) },
+    { label: t("Word wrap"), checked: settings.editor.wrap, onClick: () => s.setSettings({ editor: { wrap: !settings.editor.wrap } }) },
+    { label: t("Line numbers"), checked: settings.editor.lineNumbers, onClick: () => s.setSettings({ editor: { lineNumbers: !settings.editor.lineNumbers } }) },
+    { label: t("Dark PDF"), checked: settings.pdf.darkMode, onClick: () => s.setSettings({ pdf: { darkMode: !settings.pdf.darkMode } }) },
     { divider: true },
-    { label: dark ? "Light theme" : "Dark theme", onClick: () => s.setSettings({ theme: dark ? "light" : "dark" }) },
-    { label: "Zoom editor in", keys: "", onClick: () => s.setSettings({ editor: { fontSize: settings.editor.fontSize + 1 } }) },
-    { label: "Zoom editor out", onClick: () => s.setSettings({ editor: { fontSize: Math.max(9, settings.editor.fontSize - 1) } }) },
+    { label: dark ? t("Light theme") : t("Dark theme"), onClick: () => s.setSettings({ theme: dark ? "light" : "dark" }) },
+    { label: t("Zoom editor in"), keys: "", onClick: () => s.setSettings({ editor: { fontSize: settings.editor.fontSize + 1 } }) },
+    { label: t("Zoom editor out"), onClick: () => s.setSettings({ editor: { fontSize: Math.max(9, settings.editor.fontSize - 1) } }) },
   ];
   const formatMenu: MenuItem[] = [
-    { label: "Bold", keys: "Ctrl+B", onClick: () => { const x = v(); if (x) wrapCommand(x, "textbf"); } },
-    { label: "Italic", keys: "Ctrl+I", onClick: () => { const x = v(); if (x) wrapCommand(x, "textit"); } },
-    { label: "Underline", keys: "Ctrl+U", onClick: () => { const x = v(); if (x) wrapCommand(x, "underline"); } },
-    { label: "Monospace", onClick: () => { const x = v(); if (x) wrapCommand(x, "texttt"); } },
-    { label: "Emphasis", onClick: () => { const x = v(); if (x) wrapCommand(x, "emph"); } },
+    { label: t("Bold"), keys: "Ctrl+B", onClick: () => { const x = v(); if (x) wrapCommand(x, "textbf"); } },
+    { label: t("Italic"), keys: "Ctrl+I", onClick: () => { const x = v(); if (x) wrapCommand(x, "textit"); } },
+    { label: t("Underline"), keys: "Ctrl+U", onClick: () => { const x = v(); if (x) wrapCommand(x, "underline"); } },
+    { label: t("Monospace"), onClick: () => { const x = v(); if (x) wrapCommand(x, "texttt"); } },
+    { label: t("Emphasis"), onClick: () => { const x = v(); if (x) wrapCommand(x, "emph"); } },
     { divider: true },
-    { label: "Bulleted list", onClick: () => { const x = v(); if (x) wrapEnvironment(x, "itemize", true); } },
-    { label: "Numbered list", onClick: () => { const x = v(); if (x) wrapEnvironment(x, "enumerate", true); } },
-    { label: "Center", onClick: () => { const x = v(); if (x) wrapEnvironment(x, "center"); } },
+    { label: t("Bulleted list"), onClick: () => { const x = v(); if (x) wrapEnvironment(x, "itemize", true); } },
+    { label: t("Numbered list"), onClick: () => { const x = v(); if (x) wrapEnvironment(x, "enumerate", true); } },
+    { label: t("Center"), onClick: () => { const x = v(); if (x) wrapEnvironment(x, "center"); } },
     { divider: true },
-    { label: "Section", onClick: () => { const x = v(); if (x) wrapCommand(x, "section"); } },
-    { label: "Subsection", onClick: () => { const x = v(); if (x) wrapCommand(x, "subsection"); } },
+    { label: t("Section"), onClick: () => { const x = v(); if (x) wrapCommand(x, "section"); } },
+    { label: t("Subsection"), onClick: () => { const x = v(); if (x) wrapCommand(x, "subsection"); } },
   ];
   const helpMenu: MenuItem[] = [
-    { label: "Keyboard shortcuts", onClick: () => s.setDialog({ kind: "shortcuts" }) },
-    { label: "LaTeX documentation (Overleaf Learn)", onClick: () => openUrl("https://www.overleaf.com/learn") },
-    { label: "Find packages on CTAN", onClick: () => openUrl("https://ctan.org") },
+    { label: t("Keyboard shortcuts"), onClick: () => s.setDialog({ kind: "shortcuts" }) },
+    { label: t("LaTeX documentation (Overleaf Learn)"), onClick: () => openUrl("https://www.overleaf.com/learn") },
+    { label: t("Find packages on CTAN"), onClick: () => openUrl("https://ctan.org") },
     { divider: true },
-    { label: "Set up TeX Live and Pandoc…", onClick: () => s.setDialog({ kind: "setup" }) },
-    { label: "About VellTeX", onClick: () => s.setDialog({ kind: "about" }) },
+    { label: t("Set up TeX Live and Pandoc…"), onClick: () => s.setDialog({ kind: "setup" }) },
+    { label: t("About VellTeX"), onClick: () => s.setDialog({ kind: "about" }) },
   ];
 
   const sidebar = sidePanel && mode !== "pdf";
@@ -188,42 +189,42 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
   return (
     <div className="app">
       <div className="topbar">
-        <div className="logo" onClick={backToProjects} title="Back to projects">
+        <div className="logo" onClick={backToProjects} title={t("Back to projects")}>
           <img src="/logo.svg" alt="" />
         </div>
-        <MenuButton label="File" items={fileMenu} />
-        <MenuButton label="Edit" items={editMenu} />
-        <MenuButton label="Insert" items={insertMenu} />
-        <MenuButton label="View" items={viewMenu} />
-        <MenuButton label="Format" items={formatMenu} />
-        <MenuButton label="Help" items={helpMenu} />
-        <div className="title" onClick={() => s.setDialog({ kind: "prompt", title: "Rename project", label: "Project name", value: project.meta.name, onOk: (name) => { if (name.trim()) s.updateMeta({ name: name.trim() }).catch((e) => s.toast(errMsg(e), "error")); } })}>
+        <MenuButton label={t("File")} items={fileMenu} />
+        <MenuButton label={t("Edit")} items={editMenu} />
+        <MenuButton label={t("Insert")} items={insertMenu} />
+        <MenuButton label={t("View")} items={viewMenu} />
+        <MenuButton label={t("Format")} items={formatMenu} />
+        <MenuButton label={t("Help")} items={helpMenu} />
+        <div className="title" onClick={() => s.setDialog({ kind: "prompt", title: t("Rename project"), label: t("Project name"), value: project.meta.name, onOk: (name) => { if (name.trim()) s.updateMeta({ name: name.trim() }).catch((e) => s.toast(errMsg(e), "error")); } })}>
           {project.meta.name}
-          {otherEditor && <span className="chip" style={{ marginLeft: 8, color: "var(--warn)" }}>Also open by {otherEditor}</span>}
-          {s.cloud?.conflicts.length ? <span className="chip" style={{ marginLeft: 8, color: "var(--danger)" }} title={s.cloud.conflicts.join("\n")}>{s.cloud.conflicts.length} sync conflict file(s)</span> : null}
+          {otherEditor && <span className="chip" style={{ marginLeft: 8, color: "var(--warn)" }}>{t("Also open by {who}", { who: otherEditor })}</span>}
+          {s.cloud?.conflicts.length ? <span className="chip" style={{ marginLeft: 8, color: "var(--danger)" }} title={s.cloud.conflicts.join("\n")}>{tn("{n} sync conflict file", "{n} sync conflict files", s.cloud.conflicts.length)}</span> : null}
         </div>
-        <button className={`btn ghost small ${s.showHistory ? "active" : ""}`} onClick={() => useStore.setState({ showHistory: !s.showHistory })}><HistoryIcon size={15} /> History</button>
-        <MenuButton className="btn ghost small" align="right" label={<><Columns2 size={15} /> Layout</>} items={[
-          { label: "Editor & PDF", checked: mode === "split", onClick: () => setLayout("split") },
-          { label: "Editor only", checked: mode === "editor", onClick: () => setLayout("editor") },
-          { label: "PDF only", checked: mode === "pdf", onClick: () => setLayout("pdf") },
+        <button className={`btn ghost small ${s.showHistory ? "active" : ""}`} onClick={() => useStore.setState({ showHistory: !s.showHistory })}><HistoryIcon size={15} /> {t("History")}</button>
+        <MenuButton className="btn ghost small" align="right" label={<><Columns2 size={15} /> {t("Layout")}</>} items={[
+          { label: t("Editor & PDF"), checked: mode === "split", onClick: () => setLayout("split") },
+          { label: t("Editor only"), checked: mode === "editor", onClick: () => setLayout("editor") },
+          { label: t("PDF only"), checked: mode === "pdf", onClick: () => setLayout("pdf") },
           { divider: true },
-          { label: "Toggle sidebar", onClick: () => useStore.setState({ sidePanel: sidePanel ? null : "files" }) },
+          { label: t("Toggle sidebar"), onClick: () => useStore.setState({ sidePanel: sidePanel ? null : "files" }) },
         ]} />
-        <button className="btn primary small" onClick={() => s.setDialog({ kind: "share" })}><Share2 size={14} /> Share</button>
+        <button className="btn primary small" onClick={() => s.setDialog({ kind: "share" })}><Share2 size={14} /> {t("Share")}</button>
       </div>
       <div className="workspace" ref={workRef}>
         <div className="rail">
-          <button className={sidePanel === "files" ? "active" : ""} title="Files & outline" onClick={() => s.setSidePanel("files")}><Files size={19} /></button>
-          <button className={sidePanel === "search" ? "active" : ""} title={kbd("Search project (Ctrl+Shift+F)")} onClick={() => s.setSidePanel("search")}><Search size={19} /></button>
-          <button className={sidePanel === "git" ? "active" : ""} title="Git / GitHub & cloud sync" onClick={() => s.setSidePanel("git")}><GitBranch size={19} /></button>
-          <button className={sidePanel === "cite" ? "active" : ""} title="Citations: search papers, insert BibTeX" onClick={() => s.setSidePanel("cite")}><BookMarked size={19} /></button>
-          <button className={sidePanel === "ai" ? "active" : ""} title="AI assistant" onClick={() => s.setSidePanel("ai")}><Sparkles size={19} /></button>
-          <button className={sidePanel === "packages" ? "active" : ""} title="TeX packages" onClick={() => s.setSidePanel("packages")}><Package size={19} /></button>
+          <button className={sidePanel === "files" ? "active" : ""} title={t("Files & outline")} onClick={() => s.setSidePanel("files")}><Files size={19} /></button>
+          <button className={sidePanel === "search" ? "active" : ""} title={kbd(t("Search project (Ctrl+Shift+F)"))} onClick={() => s.setSidePanel("search")}><Search size={19} /></button>
+          <button className={sidePanel === "git" ? "active" : ""} title={t("Git / GitHub & cloud sync")} onClick={() => s.setSidePanel("git")}><GitBranch size={19} /></button>
+          <button className={sidePanel === "cite" ? "active" : ""} title={t("Citations: search papers, insert BibTeX")} onClick={() => s.setSidePanel("cite")}><BookMarked size={19} /></button>
+          <button className={sidePanel === "ai" ? "active" : ""} title={t("AI assistant")} onClick={() => s.setSidePanel("ai")}><Sparkles size={19} /></button>
+          <button className={sidePanel === "packages" ? "active" : ""} title={t("TeX packages")} onClick={() => s.setSidePanel("packages")}><Package size={19} /></button>
           <div className="spacer" />
-          <button title="Projects" onClick={backToProjects}><Home size={19} /></button>
-          <button title="Help & shortcuts" onClick={() => s.setDialog({ kind: "shortcuts" })}><HelpCircle size={19} /></button>
-          <button title={kbd("Settings (Ctrl+,)")} onClick={() => s.setDialog({ kind: "settings" })}><Gear size={19} /></button>
+          <button title={t("Projects")} onClick={backToProjects}><Home size={19} /></button>
+          <button title={t("Help & shortcuts")} onClick={() => s.setDialog({ kind: "shortcuts" })}><HelpCircle size={19} /></button>
+          <button title={kbd(t("Settings (Ctrl+,)"))} onClick={() => s.setDialog({ kind: "settings" })}><Gear size={19} /></button>
         </div>
         {sidebar && (
           <>

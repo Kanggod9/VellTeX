@@ -9,8 +9,10 @@ import { PdfViewer, type ZoomMode } from "../pdf/viewer";
 import { MenuButton, type MenuItem } from "./ui";
 import LogsPanel from "./LogsPanel";
 import { getActiveView, getActiveViewFile, currentLine } from "../editor/commands";
-import { currentText } from "../docs";
+import { currentText, loadDoc } from "../docs";
+import { findWordInSource } from "../pdf/sourceWord";
 import { kbd } from "../platform";
+import { t, tn, tx } from "../i18n";
 
 function extractIncludes(tex: string): string[] {
   const out: string[] = [];
@@ -60,14 +62,26 @@ export default function PdfPane() {
     v.onPageChange = (cur, total) => setPage({ cur, total });
     v.onScaleChange = (sc) => setScale(sc);
     v.onSearchChange = (cur, total) => setFindState({ cur, total });
-    v.onDoubleClick = async (pg, x, y) => {
+    v.onDoubleClick = async (pg, x, y, word) => {
       const st = useStore.getState();
       const r = st.compile.result;
       if (!st.project || !r?.synctex) return;
+      const project = st.project.path;
       try {
-        const loc = await api.synctexInverse(st.project.path, r.synctex, r.texCwd, pg, x, y);
-        if (loc && loc.inProject) st.openFile(loc.file, loc.line);
-        else if (loc) st.toast(`That text comes from ${loc.file}:${loc.line} (outside the project).`);
+        const loc = await api.synctexInverse(project, r.synctex, r.texCwd, pg, x, y);
+        if (loc && loc.inProject) {
+          // SyncTeX gives the line; the double-clicked word pins down the column.
+          let spot = null;
+          if (word) {
+            try {
+              const d = await loadDoc(project, loc.file);
+              spot = findWordInSource(d.state ? d.state.doc.toString() : d.text, loc.line, word);
+            } catch { /* the file cannot be read: jump to the line */ }
+          }
+          if (useStore.getState().project?.path !== project) return;
+          if (spot) st.openFile(loc.file, spot.line, spot.col, spot.len);
+          else st.openFile(loc.file, loc.line);
+        } else if (loc) st.toast(t("That text comes from {place} (outside the project).", { place: `${loc.file}:${loc.line}` }));
       } catch (e) { st.toast(errMsg(e), "error"); }
     };
     viewerRef.current = v;
@@ -117,7 +131,7 @@ export default function PdfPane() {
 
   useEffect(() => {
     const v = viewerRef.current;
-    if (v && compile.pdfData) v.load(compile.pdfData).catch((e) => s.toast(`PDF display error: ${errMsg(e)}`, "error"));
+    if (v && compile.pdfData) v.load(compile.pdfData).catch((e) => s.toast(t("PDF display error: {error}", { error: errMsg(e) }), "error"));
     if (v && !compile.pdfData) v.clear();
   }, [compile.pdfVersion, project?.path]);
 
@@ -149,33 +163,33 @@ export default function PdfPane() {
   };
 
   const compileMenu: MenuItem[] = [
-    { heading: "Auto compile" },
-    { label: "On", checked: settings.compile.autoCompile, onClick: () => s.setSettings({ compile: { autoCompile: true } }) },
-    { label: "Off", checked: !settings.compile.autoCompile, onClick: () => s.setSettings({ compile: { autoCompile: false } }) },
-    { heading: "Compile mode" },
-    { label: "Normal", checked: !settings.compile.draftAuto, onClick: () => s.setSettings({ compile: { draftAuto: false } }) },
-    { label: "Fast [draft] for auto-compile", checked: settings.compile.draftAuto, onClick: () => s.setSettings({ compile: { draftAuto: true } }) },
-    { heading: "Compile error handling" },
-    { label: "Stop on first error", checked: settings.compile.haltOnError, onClick: () => s.setSettings({ compile: { haltOnError: true } }) },
-    { label: "Try to compile despite errors", checked: !settings.compile.haltOnError, onClick: () => s.setSettings({ compile: { haltOnError: false } }) },
-    { heading: "Compiler" },
+    { heading: t("Auto compile") },
+    { label: t("On"), checked: settings.compile.autoCompile, onClick: () => s.setSettings({ compile: { autoCompile: true } }) },
+    { label: t("Off"), checked: !settings.compile.autoCompile, onClick: () => s.setSettings({ compile: { autoCompile: false } }) },
+    { heading: t("Compile mode") },
+    { label: t("Normal"), checked: !settings.compile.draftAuto, onClick: () => s.setSettings({ compile: { draftAuto: false } }) },
+    { label: t("Fast [draft] for auto-compile"), checked: settings.compile.draftAuto, onClick: () => s.setSettings({ compile: { draftAuto: true } }) },
+    { heading: t("Compile error handling") },
+    { label: t("Stop on first error"), checked: settings.compile.haltOnError, onClick: () => s.setSettings({ compile: { haltOnError: true } }) },
+    { label: t("Try to compile despite errors"), checked: !settings.compile.haltOnError, onClick: () => s.setSettings({ compile: { haltOnError: false } }) },
+    { heading: t("Compiler") },
     ...["pdflatex", "xelatex", "lualatex", "latex"].map((e) => ({ label: ENGINE_LABEL[e], checked: meta.engine === e, onClick: () => s.updateMeta({ engine: e }).then(() => s.runCompile()) })),
-    { heading: "Focus mode (\\includeonly)" },
+    { heading: t("Focus mode (\\includeonly)") },
     ...(includes.length > 0
       ? [
-          { label: "All chapters", checked: !s.includeOnly, onClick: () => { s.setIncludeOnly(null); s.runCompile({ includeOnly: null }); } },
+          { label: t("All chapters"), checked: !s.includeOnly, onClick: () => { s.setIncludeOnly(null); s.runCompile({ includeOnly: null }); } },
           ...includes.map((ch) => ({
             label: ch,
             checked: !!s.includeOnly?.includes(ch),
             onClick: () => toggleFocusChapter(ch),
           })),
         ]
-      : [{ label: "No \\include{…} chapters in main file", disabled: true }]),
+      : [{ label: t("No \\include{…} chapters in main file"), disabled: true }]),
     { divider: true },
-    { label: "Precompiled preamble cache", checked: settings.compile.fastPreamble, onClick: () => s.setSettings({ compile: { fastPreamble: !settings.compile.fastPreamble } }) },
-    { label: "Recompile from scratch", onClick: () => s.runCompile({ clean: true }) },
-    { label: "Clear cached files", onClick: () => api.cleanBuild(project.path).then(() => s.toast("Build cache cleared.", "success")) },
-    { label: "Stop compilation", keys: "Ctrl+.", disabled: !compile.running, onClick: () => s.stopCompile() },
+    { label: t("Precompiled preamble cache"), checked: settings.compile.fastPreamble, onClick: () => s.setSettings({ compile: { fastPreamble: !settings.compile.fastPreamble } }) },
+    { label: t("Recompile from scratch"), onClick: () => s.runCompile({ clean: true }) },
+    { label: t("Clear cached files"), onClick: () => api.cleanBuild(project.path).then(() => s.toast(t("Build cache cleared."), "success")) },
+    { label: t("Stop compilation"), keys: "Ctrl+.", disabled: !compile.running, onClick: () => s.stopCompile() },
   ];
 
   const errors = r?.errors ?? 0;
@@ -186,26 +200,27 @@ export default function PdfPane() {
     <div className="pdf-pane">
       <div className="pdf-toolbar">
         <div className={`recompile ${compile.running ? "running" : ""}`}>
-          <button onClick={() => (compile.running ? s.stopCompile() : s.runCompile())} title={compile.running ? kbd("Stop (Ctrl+.)") : kbd("Recompile (Ctrl+Enter)")}>
-            {compile.running ? <><span className="spinner" /> {compile.stage || "Compiling…"}</> : <><RefreshCw size={15} /> Recompile</>}
+          <button onClick={() => (compile.running ? s.stopCompile() : s.runCompile())} title={compile.running ? kbd(t("Stop (Ctrl+.)")) : kbd(t("Recompile (Ctrl+Enter)"))}>
+            {compile.running ? <><span className="spinner" /> <span className="label">{compile.stage || t("Compiling…")}</span></> : <><RefreshCw size={15} /> <span className="label">{t("Recompile")}</span></>}
           </button>
           <MenuButton className="dd" label={<ChevronDown size={15} />} items={compileMenu} />
         </div>
         <button
           className={`btn ghost small ${rightView === "logs" ? "active" : ""}`}
-          title="Logs and output files"
+          title={t("Logs and output files")}
           onClick={() => s.setRightView(rightView === "logs" ? "pdf" : "logs")}
         >
           <FileWarning size={15} />
           {errors > 0 && <span className="badge error">{errors}</span>}
           {warnings > 0 && <span className="badge warning">{warnings}</span>}
-          {r && errors === 0 && warnings === 0 && <span className="muted">Logs</span>}
+          {r && errors === 0 && warnings === 0 && <span className="muted tb-optional">{t("Logs")}</span>}
         </button>
-        <button className="btn ghost icon small" title="Download PDF" disabled={!compile.pdfPath} onClick={async () => {
+        <button className="btn ghost icon small" title={t("Download PDF")} disabled={!compile.pdfPath} onClick={async () => {
           const dest = await saveDialog({ defaultPath: `${meta.name}.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
-          if (dest && compile.pdfPath) api.copyFileOut(compile.pdfPath, dest).then(() => s.toast("PDF saved.", "success")).catch((e) => s.toast(errMsg(e), "error"));
+          if (dest && compile.pdfPath) api.copyFileOut(compile.pdfPath, dest).then(() => s.toast(t("PDF saved."), "success")).catch((e) => s.toast(errMsg(e), "error"));
         }}><Download size={15} /></button>
-        <button className="btn ghost icon small" title={kbd("Show current editor line in PDF (Ctrl+Alt+→)")} onClick={() => {
+        {/* Optional: the editor toolbar has the same button. */}
+        <button className="btn ghost icon small tb-optional" title={kbd(t("Show current editor line in PDF (Ctrl+Alt+→)"))} onClick={() => {
           const v = getActiveView();
           const vf = getActiveViewFile();
           if (!v || !vf) return;
@@ -213,7 +228,7 @@ export default function PdfPane() {
         }}><ArrowLeft size={15} style={{ transform: "rotate(180deg)" }} /></button>
         <button
           className={`btn ghost icon small ${findOpen ? "active" : ""}`}
-          title={kbd("Find in PDF (Ctrl+Shift+P)")}
+          title={kbd(t("Find in PDF (Ctrl+Shift+P)"))}
           disabled={!compile.pdfData}
           onClick={() => {
             if (findOpen) closeFind();
@@ -225,19 +240,19 @@ export default function PdfPane() {
           }}
         ><Search size={14} /></button>
         {s.includeOnly && (
-          <span className="chip" style={{ color: "var(--accent)", cursor: "pointer" }} title={`Focus mode active (\\includeonly{${s.includeOnly.join(",")}}) — click to compile all chapters`} onClick={() => { s.setIncludeOnly(null); s.runCompile({ includeOnly: null }); }}>
-            Focus: {s.includeOnly.length === 1 ? s.includeOnly[0] : `${s.includeOnly.length} ch.`} ×
+          <span className="chip" style={{ color: "var(--accent)", cursor: "pointer" }} title={t("Focus mode active ({command}) — click to compile all chapters", { command: `\\includeonly{${s.includeOnly.join(",")}}` })} onClick={() => { s.setIncludeOnly(null); s.runCompile({ includeOnly: null }); }}>
+            {t("Focus:")} {s.includeOnly.length === 1 ? s.includeOnly[0] : tn("{n} chapter", "{n} chapters", s.includeOnly.length)} ×
           </span>
         )}
         <div className="grow" />
         {r && !compile.running && (
-          <span className="faint small" title={r.passes.map((p) => `${p.label}: ${p.ms} ms`).join("\n") + `\npreamble cache: ${r.preambleCache}`}>
+          <span className="faint small tb-optional" title={r.passes.map((p) => `${p.label}: ${p.ms} ms`).join("\n") + `\n${t("preamble cache: {state}", { state: r.preambleCache })}`}>
             {(r.durationMs / 1000).toFixed(2)}s{r.preambleCache === "used" ? " ⚡" : ""}
           </span>
         )}
-        <button className="btn ghost icon small" title={settings.pdf.darkMode ? "Normal PDF colours" : "Dark PDF"} onClick={() => s.setSettings({ pdf: { darkMode: !settings.pdf.darkMode } })}>{settings.pdf.darkMode ? <Sun size={15} /> : <Moon size={15} />}</button>
-        <button className="btn ghost icon small" title="Previous page" onClick={() => viewerRef.current?.goToPage(page.cur - 1)}><ChevronUp size={15} /></button>
-        <button className="btn ghost icon small" title="Next page" onClick={() => viewerRef.current?.goToPage(page.cur + 1)}><ChevronDown size={15} /></button>
+        <button className="btn ghost icon small" title={settings.pdf.darkMode ? t("Normal PDF colours") : t("Dark PDF")} onClick={() => s.setSettings({ pdf: { darkMode: !settings.pdf.darkMode } })}>{settings.pdf.darkMode ? <Sun size={15} /> : <Moon size={15} />}</button>
+        <button className="btn ghost icon small" title={t("Previous page")} onClick={() => viewerRef.current?.goToPage(page.cur - 1)}><ChevronUp size={15} /></button>
+        <button className="btn ghost icon small" title={t("Next page")} onClick={() => viewerRef.current?.goToPage(page.cur + 1)}><ChevronDown size={15} /></button>
         <input
           className="input"
           style={{ width: 42, height: 26, textAlign: "center", padding: 0 }}
@@ -255,16 +270,16 @@ export default function PdfPane() {
           }}
           onBlur={() => setPageInput(null)}
         />
-        <span className="muted small">/ {page.total}</span>
-        <button className="btn ghost icon small" title="Zoom out" onClick={() => setZoom(Math.max(0.25, scale / 1.15))}><ZoomOut size={15} /></button>
+        <span className="muted small" style={{ whiteSpace: "nowrap" }}>/ {page.total}</span>
+        <button className="btn ghost icon small" title={t("Zoom out")} onClick={() => setZoom(Math.max(0.25, scale / 1.15))}><ZoomOut size={15} /></button>
         <MenuButton className="btn ghost small" align="right" label={`${Math.round(scale * 100)}%`} items={[
-          { label: "Fit to width", onClick: () => setZoom("page-width") },
-          { label: "Fit to page", onClick: () => setZoom("page-fit") },
+          { label: t("Fit to width"), onClick: () => setZoom("page-width") },
+          { label: t("Fit to page"), onClick: () => setZoom("page-fit") },
           { divider: true },
           ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({ label: `${z * 100}%`, onClick: () => setZoom(z) })),
         ]} />
-        <button className="btn ghost icon small" title="Zoom in" onClick={() => setZoom(Math.min(5, scale * 1.15))}><ZoomIn size={15} /></button>
-        <button className="btn ghost icon small" title="Fit width" onClick={() => setZoom("page-width")}><Maximize2 size={14} /></button>
+        <button className="btn ghost icon small" title={t("Zoom in")} onClick={() => setZoom(Math.min(5, scale * 1.15))}><ZoomIn size={15} /></button>
+        <button className="btn ghost icon small" title={t("Fit width")} onClick={() => setZoom("page-width")}><Maximize2 size={14} /></button>
       </div>
       {findOpen && rightView !== "logs" && (
         <div className="pdf-findbar">
@@ -273,7 +288,7 @@ export default function PdfPane() {
             ref={searchInputRef}
             className="input"
             style={{ height: 24, width: 220 }}
-            placeholder="Find in PDF…"
+            placeholder={t("Find in PDF…")}
             value={findQuery}
             onChange={(e) => setFindQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -282,32 +297,32 @@ export default function PdfPane() {
             }}
           />
           <span className="small muted" style={{ minWidth: 56 }}>
-            {findQuery.trim() ? (findState.total ? `${findState.cur} / ${findState.total}` : "No match") : ""}
+            {findQuery.trim() ? (findState.total ? `${findState.cur} / ${findState.total}` : t("No match")) : ""}
           </span>
-          <button className="btn ghost icon small" title={kbd("Previous match (Shift+Enter)")} disabled={!findState.total} onClick={() => viewerRef.current?.nextMatch(-1)}><ChevronUp size={14} /></button>
-          <button className="btn ghost icon small" title="Next match (Enter)" disabled={!findState.total} onClick={() => viewerRef.current?.nextMatch(1)}><ChevronDown size={14} /></button>
-          <button className="btn ghost icon small" title="Close (Esc)" onClick={closeFind}><X size={14} /></button>
+          <button className="btn ghost icon small" title={kbd(t("Previous match (Shift+Enter)"))} disabled={!findState.total} onClick={() => viewerRef.current?.nextMatch(-1)}><ChevronUp size={14} /></button>
+          <button className="btn ghost icon small" title={t("Next match (Enter)")} disabled={!findState.total} onClick={() => viewerRef.current?.nextMatch(1)}><ChevronDown size={14} /></button>
+          <button className="btn ghost icon small" title={t("Close (Esc)")} onClick={closeFind}><X size={14} /></button>
         </div>
       )}
       <div style={{ flex: 1, position: "relative", display: rightView === "logs" ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
         {compile.running && <div className="pdf-progress" />}
-        {stale && <div className="stale-banner" onClick={() => s.setRightView("logs")}>This compile failed — showing the last successful PDF. Click to see why.</div>}
+        {stale && <div className="stale-banner" onClick={() => s.setRightView("logs")}>{t("This compile failed — showing the last successful PDF. Click to see why.")}</div>}
         <div className="pdf-scroll" ref={scrollRef} style={{ display: compile.pdfData ? undefined : "none" }} />
         {!compile.pdfData && (
           <div className="pdf-empty">
             {compile.running ? (
-              <><span className="spinner" /><div>{compile.stage || "Compiling…"}</div></>
+              <><span className="spinner" /><div>{compile.stage || t("Compiling…")}</div></>
             ) : r ? (
               <>
                 <FileWarning size={36} color="var(--danger)" />
-                <div style={{ fontSize: 15, fontWeight: 600 }}>No PDF was produced.</div>
-                <div className="muted">{errors > 0 ? `${errors} error(s) stopped the compile.` : r.consoleTail.split("\n").slice(-3).join(" ")}</div>
-                <button className="btn primary" onClick={() => s.setRightView("logs")}>View logs and suggested fixes</button>
+                <div style={{ fontSize: 15, fontWeight: 600 }}>{t("No PDF was produced.")}</div>
+                <div className="muted">{errors > 0 ? tn("{n} error stopped the compile.", "{n} errors stopped the compile.", errors) : r.consoleTail.split("\n").slice(-3).join(" ")}</div>
+                <button className="btn primary" onClick={() => s.setRightView("logs")}>{t("View logs and suggested fixes")}</button>
               </>
             ) : (
               <>
-                <div className="muted">Press <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> or Recompile to build the PDF.</div>
-                {!s.env?.tex && s.env && <button className="btn" onClick={() => s.setDialog({ kind: "setup", focus: "tex" })}><Square size={14} /> Set up a TeX distribution</button>}
+                <div className="muted">{tx("Press {keys} or Recompile to build the PDF.", { keys: <><span className="kbd">Ctrl</span>+<span className="kbd">Enter</span></> })}</div>
+                {!s.env?.tex && s.env && <button className="btn" onClick={() => s.setDialog({ kind: "setup", focus: "tex" })}><Square size={14} /> {t("Set up a TeX distribution")}</button>}
               </>
             )}
           </div>

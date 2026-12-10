@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { errMsg, updatesApi, type AvailableUpdate, type UpdateInfo, type UpdateProgress } from "./api";
 import { useStore } from "./store";
 import { anyDirty } from "./docs";
+import { t, tk } from "./i18n";
 
 export type UpdatePhase = "idle" | "checking" | "upToDate" | "available" | "downloading" | "ready" | "installing" | "error";
 
@@ -100,7 +101,7 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
       // Every open file is saved and any running compile is stopped before VellTeX quits.
       await useStore.getState().saveAll();
       if (anyDirty()) {
-        set({ phase: "ready", error: "Some open files could not be saved, so the update was not installed. Save them (or close them), then try again." });
+        set({ phase: "ready", error: t("Some open files could not be saved, so the update was not installed. Save them (or close them), then try again.") });
         return;
       }
       await useStore.getState().stopCompile();
@@ -130,24 +131,24 @@ export function startUpdateChecks() {
 }
 
 export const INSTALL_KIND_LABEL: Record<UpdateInfo["installKind"], string> = {
-  nsis: "Windows installer",
-  msi: "Windows installer (.msi)",
-  portable: "Windows portable",
-  app: "macOS app",
-  appimage: "Linux AppImage",
-  deb: "Linux .deb package",
-  rpm: "Linux .rpm package",
-  unbundled: "development build",
+  nsis: tk("Windows installer"),
+  msi: tk("Windows installer (.msi)"),
+  portable: tk("Windows portable"),
+  app: tk("macOS app"),
+  appimage: tk("Linux AppImage"),
+  deb: tk("Linux .deb package"),
+  rpm: tk("Linux .rpm package"),
+  unbundled: tk("development build"),
 };
 
 /** What happens when the update is installed, per kind of install. */
 export const INSTALL_NOTE: Record<UpdateInfo["installKind"], string> = {
-  nsis: "VellTeX saves your files and closes; the installer updates it (a small progress window appears) and reopens VellTeX.",
-  msi: "VellTeX saves your files and closes; the installer updates it and reopens VellTeX. Windows may ask for administrator permission.",
-  portable: "VellTeX saves your files, replaces its own files in this folder and restarts.",
-  app: "VellTeX saves your files, replaces the app and restarts. macOS may ask for your password if the app is in a folder you can't write to.",
-  appimage: "VellTeX saves your files, replaces the AppImage and restarts.",
-  deb: "VellTeX saves your files, installs the new package (you'll be asked for your password) and restarts.",
-  rpm: "VellTeX saves your files, installs the new package (you'll be asked for your password) and restarts.",
-  unbundled: "This copy was not installed from a release (for example a development build), so it can't update itself. Download the new version instead.",
+  nsis: tk("VellTeX saves your files and closes; the installer updates it (a small progress window appears) and reopens VellTeX."),
+  msi: tk("VellTeX saves your files and closes; the installer updates it and reopens VellTeX. Windows may ask for administrator permission."),
+  portable: tk("VellTeX saves your files, replaces its own files in this folder and restarts."),
+  app: tk("VellTeX saves your files, replaces the app and restarts. macOS may ask for your password if the app is in a folder you can't write to."),
+  appimage: tk("VellTeX saves your files, replaces the AppImage and restarts."),
+  deb: tk("VellTeX saves your files, installs the new package (you'll be asked for your password) and restarts."),
+  rpm: tk("VellTeX saves your files, installs the new package (you'll be asked for your password) and restarts."),
+  unbundled: tk("This copy was not installed from a release (for example a development build), so it can't update itself. Download the new version instead."),
 };

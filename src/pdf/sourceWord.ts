@@ -1,0 +1,257 @@
+// Finds a word double-clicked in the PDF in the LaTeX source.
+//
+// SyncTeX only knows source *lines* (often a whole paragraph). The source around that line is turned
+// into the text it typesets (commands dropped, accents and dashes resolved), keeping a map back to source
+// offsets; then the clicked word is looked up there, and when it occurs more than once the occurrence
+// whose neighbouring words best match the PDF's wins.
+
+/** What the PDF side knows about the clicked word (see `PdfWord` in glyphs.ts). */
+export interface ClickedWord {
+  text: string;
+  fragment: string;
+  before: string[];
+  after: string[];
+}
+
+/** 1-based line, 0-based column (UTF-16 units) and length of the word in the source. */
+export interface SourceSpot { line: number; col: number; len: number }
+
+const ACCENT_MARKS: Record<string, string> = {
+  "'": "\u0301", "`": "\u0300", "^": "\u0302", '"': "\u0308", "~": "\u0303", "=": "\u0304", ".": "\u0307",
+  u: "\u0306", v: "\u030C", H: "\u030B", c: "\u0327", k: "\u0328", r: "\u030A", d: "\u0323", b: "\u0331",
+};
+const SYMBOLS: Record<string, string> = {
+  ss: "ß", o: "ø", O: "Ø", ae: "æ", AE: "Æ", oe: "œ", OE: "Œ", aa: "å", AA: "Å", l: "ł", L: "Ł", i: "ı", j: "ȷ",
+  textendash: "–", textemdash: "—", ldots: "…", dots: "…", textellipsis: "…", LaTeX: "LaTeX", TeX: "TeX",
+  textquoteright: "’", textquoteleft: "‘", textquotedblleft: "“", textquotedblright: "”",
+};
+/** Commands whose (first) argument is not typeset as text. */
+const SKIP_ARG = new Set([
+  "label", "ref", "eqref", "pageref", "autoref", "cref", "Cref", "nameref", "begin", "end", "documentclass",
+  "usepackage", "RequirePackage", "includegraphics", "input", "include", "bibliography", "bibliographystyle",
+  "hspace", "vspace", "setlength", "addtolength", "setcounter", "addcontentsline", "newcommand", "renewcommand",
+]);
+
+interface Plain {
+  text: string;
+  /** Source offset range each plain character comes from. */
+  from: number[];
+  to: number[];
+}
+
+const isLetter = (c: string) => /[A-Za-z@]/.test(c);
+
+/** The text that `src[start, end)` typesets, with a map back to source offsets. */
+export function latexToPlain(src: string, start = 0, end = src.length): Plain {
+  const out: Plain = { text: "", from: [], to: [] };
+  const emit = (s: string, a: number, b: number) => {
+    for (const ch of s) {
+      out.text += ch;
+      for (let k = 0; k < ch.length; k++) {
+        out.from.push(a);
+        out.to.push(b);
+      }
+    }
+  };
+  const space = (a: number, b: number) => {
+    if (!out.text.endsWith(" ")) emit(" ", a, b);
+  };
+  // Skips `[...]` then one `{...}` group (or a single token) starting at `i`; returns the index after it.
+  const skipArg = (i: number) => {
+    while (i < end && /\s/.test(src[i])) i++;
+    if (src[i] === "[") {
+      const close = src.indexOf("]", i);
+      if (close >= 0 && close < end) i = close + 1;
+    }
+    while (i < end && /\s/.test(src[i])) i++;
+    if (src[i] !== "{") return i;
+    let depth = 0;
+    for (; i < end; i++) {
+      if (src[i] === "\\") i++;
+      else if (src[i] === "{") depth++;
+      else if (src[i] === "}" && --depth === 0) return i + 1;
+    }
+    return end;
+  };
+  // Reads an accent's argument (`e`, `{e}`, ` e`, `{\i}`); returns [base letters, index after].
+  const accentArg = (i: number): [string, number] => {
+    while (i < end && src[i] === " ") i++;
+    if (src[i] === "{") {
+      const close = src.indexOf("}", i);
+      if (close < 0 || close >= end) return ["", i];
+      const inner = src.slice(i + 1, close).trim();
+      const base = inner === "\\i" ? "i" : inner === "\\j" ? "j" : inner;
+      return [base, close + 1];
+    }
+    if (src[i] === "\\" && (src[i + 1] === "i" || src[i + 1] === "j") && !isLetter(src[i + 2] ?? "")) return [src[i + 1], i + 2];
+    return [src[i] ?? "", i + 1];
+  };
+  let i = start;
+  while (i < end) {
+    const c = src[i];
+    if (c === "%") {
+      const nl = src.indexOf("\n", i);
+      i = nl < 0 || nl >= end ? end : nl;
+      continue;
+    }
+    if (c === "\\") {
+      const n = src[i + 1] ?? "";
+      if (isLetter(n)) {
+        let j = i + 1;
+        while (j < end && isLetter(src[j])) j++;
+        const name = src.slice(i + 1, j);
+        if (name.length === 1 && ACCENT_MARKS[name] && (src[j] === "{" || src[j] === " ")) {
+          const [base, after] = accentArg(j);
+          if (base) emit((base + ACCENT_MARKS[name]).normalize("NFC"), i, after);
+          i = after;
+          continue;
+        }
+        if (SYMBOLS[name] !== undefined) {
+          emit(SYMBOLS[name], i, j);
+          if (src[j] === "{" && src[j + 1] === "}") j += 2;
+          i = j;
+          continue;
+        }
+        if (SKIP_ARG.has(name)) {
+          i = skipArg(j);
+          continue;
+        }
+        i = j; // other commands typeset their arguments, which follow as text
+        continue;
+      }
+      if (n && "'`^\"~=.".includes(n)) {
+        const [base, after] = accentArg(i + 2);
+        if (base) emit((base + ACCENT_MARKS[n]).normalize("NFC"), i, after);
+        i = after;
+        continue;
+      }
+      if (n === "-" || n === "/") {
+        i += 2; // discretionary hyphen, italic correction
+        continue;
+      }
+      if ("%&#_${}".includes(n) && n) {
+        emit(n, i, i + 2);
+        i += 2;
+        continue;
+      }
+      space(i, i + 2); // \\, \, \; \  …
+      i += 2;
+      continue;
+    }
+    if (c === "{" || c === "}") {
+      i++;
+      continue;
+    }
+    if (c === "~" || /\s/.test(c)) {
+      space(i, i + 1);
+      i++;
+      continue;
+    }
+    if (c === "-" && src[i + 1] === "-") {
+      const triple = src[i + 2] === "-";
+      emit(triple ? "—" : "–", i, i + (triple ? 3 : 2));
+      i += triple ? 3 : 2;
+      continue;
+    }
+    if ((c === "`" || c === "'") && src[i + 1] === c) {
+      emit(c === "`" ? "“" : "”", i, i + 2);
+      i += 2;
+      continue;
+    }
+    emit(c === "`" ? "‘" : c === "'" ? "’" : c, i, i + 1);
+    i++;
+  }
+  return out;
+}
+
+interface Token { word: string; from: number; to: number }
+
+const WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+const norm = (s: string) => s.normalize("NFC").replace(/’/g, "'");
+
+function tokens(p: Plain): Token[] {
+  const res: Token[] = [];
+  for (const m of p.text.matchAll(WORD_RE)) {
+    const a = m.index!;
+    const b = a + m[0].length - 1;
+    res.push({ word: norm(m[0]), from: p.from[a], to: p.to[b] });
+  }
+  return res;
+}
+
+/** How well `src` (source words, nearest first) matches `pdf` (PDF words, nearest first). */
+function contextScore(pdf: string[], src: string[]): number {
+  let score = 0;
+  let j = 0;
+  for (let k = 0; k < pdf.length && j < src.length; k++) {
+    const want = norm(pdf[k]).toLowerCase();
+    let hit = -1;
+    for (let d = 0; d < 3 && j + d < src.length; d++) {
+      if (src[j + d].toLowerCase() === want) {
+        hit = j + d;
+        break;
+      }
+    }
+    if (hit >= 0) {
+      score += 1 / (1 + 0.2 * k);
+      j = hit + 1;
+    } else {
+      j += 1; // e.g. a citation typeset as "[12]" whose source says \cite{key}
+    }
+  }
+  return score;
+}
+
+function lineStarts(src: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < src.length; i++) if (src[i] === "\n") starts.push(i + 1);
+  return starts;
+}
+
+function lineOf(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+/**
+ * Where `word` (double-clicked in the PDF) is in `src`, given the 1-based line SyncTeX reported.
+ * Looks up to 4 lines either side of it; null when the word is not there.
+ */
+export function findWordInSource(src: string, line: number, word: ClickedWord): SourceSpot | null {
+  const starts = lineStarts(src);
+  const L = Math.max(1, Math.min(line, starts.length));
+  const near = 4;
+  const ctxLines = 30;
+  const startOf = (l: number) => starts[Math.max(1, Math.min(l, starts.length)) - 1];
+  const from = startOf(L - ctxLines);
+  const to = L + ctxLines >= starts.length ? src.length : startOf(L + ctxLines + 1);
+  const toks = tokens(latexToPlain(src, from, to));
+  const lines = toks.map((t) => lineOf(starts, t.from));
+  const targets = [...new Set([word.text, word.fragment].map(norm).filter(Boolean))];
+  for (const caseless of [false, true]) {
+    for (const target of targets) {
+      const want = caseless ? target.toLowerCase() : target;
+      let best: { i: number; score: number } | null = null;
+      for (let i = 0; i < toks.length; i++) {
+        if (Math.abs(lines[i] - L) > near) continue;
+        if ((caseless ? toks[i].word.toLowerCase() : toks[i].word) !== want) continue;
+        const before = toks.slice(Math.max(0, i - 10), i).map((t) => t.word).reverse();
+        const after = toks.slice(i + 1, i + 11).map((t) => t.word);
+        const score = contextScore(word.before, before) + contextScore(word.after, after) - 0.3 * Math.abs(lines[i] - L);
+        if (!best || score > best.score + 1e-9) best = { i, score };
+      }
+      if (best) {
+        const t = toks[best.i];
+        const ln = lines[best.i];
+        return { line: ln, col: t.from - starts[ln - 1], len: t.to - t.from };
+      }
+    }
+  }
+  return null;
+}
