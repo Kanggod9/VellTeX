@@ -80,7 +80,7 @@ interface Store {
   syncTarget: { rects: { page: number; x: number; y: number; w: number; h: number }[]; tick: number } | null;
   /** A jump request for the editor; with `len`, those characters from `col` on are selected. */
   gotoTarget: { file: string; line: number; col?: number; len?: number; tick: number } | null;
-  cloud: { provider: string | null; conflicts: string[]; otherEditor: string | null } | null;
+  cloud: { provider: string | null; conflicts: string[]; otherEditor: { user: string; host: string } | null } | null;
 
   init: () => Promise<void>;
   setSettings: (patch: Partial<Settings> | Record<string, any>) => Promise<void>;
@@ -115,6 +115,7 @@ let compileSeq = 0;
 let transition = Promise.resolve();
 let metaChain: Promise<void> = Promise.resolve();
 let gotoSeq = 1;
+let syncSeq = 1;
 function changeProject(action: () => Promise<void>) {
   const next = transition.then(action);
   transition = next.catch(() => {});
@@ -244,7 +245,7 @@ export const useStore = create<Store>((set, get) => ({
       await get().openFile(info.meta.mainFile);
       get().runCompile();
       api.cloudStatus(info.path).then((c) =>
-        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? t("{user} on {host}", { user: c.otherEditor.user, host: c.otherEditor.host }) : null } }),
+        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? { user: c.otherEditor.user, host: c.otherEditor.host } : null } }),
       ).catch(() => {});
     } catch (e) {
       get().toast(errMsg(e), "error");
@@ -449,9 +450,11 @@ export const useStore = create<Store>((set, get) => ({
     const { project, compile } = get();
     const r = compile.result;
     if (!project || !r?.synctex) return;
+    const projPath = project.path;
     try {
-      const rects = await api.synctexForward(project.path, r.synctex, r.texCwd, file, line);
-      if (rects.length) set({ syncTarget: { rects, tick: Date.now() } });
+      const rects = await api.synctexForward(projPath, r.synctex, r.texCwd, file, line);
+      if (get().project?.path !== projPath) return;
+      if (rects.length) set({ syncTarget: { rects, tick: ++syncSeq } });
     } catch (e) {
       get().toast(errMsg(e), "error");
     }

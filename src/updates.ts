@@ -29,6 +29,7 @@ interface UpdatesStore {
 }
 
 let listenerPromise: Promise<void> | null = null;
+let checkInFlight: Promise<void> | null = null;
 function ensureListener(): Promise<void> {
   if (listenerPromise) return listenerPromise;
   listenerPromise = listen<UpdateProgress>("update-progress", (e) => {
@@ -60,6 +61,7 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
   },
 
   check: async (quiet = false) => {
+    if (checkInFlight) return checkInFlight;
     const before = get().phase;
     if (before === "checking" || before === "downloading" || before === "installing") return;
     if (quiet && before === "ready") return;
@@ -68,16 +70,27 @@ export const useUpdates = create<UpdatesStore>((set, get) => ({
     if (!(quiet && before === "available")) {
       set({ phase: "checking", error: quiet ? get().error : null });
     }
-    try {
-      const u = await updatesApi.check();
-      set({ update: u, phase: !u ? "upToDate" : u.downloaded ? "ready" : "available", checkedAt: Date.now(), error: null });
-    } catch (e) {
-      if (quiet) set({ phase: before });
-      else set({ phase: "error", error: errMsg(e), checkedAt: Date.now() });
-    }
+    const run = (async () => {
+      try {
+        const u = await updatesApi.check();
+        const now = get().phase;
+        if (now === "downloading" || now === "installing") return;
+        set({ update: u, phase: !u ? "upToDate" : u.downloaded ? "ready" : "available", checkedAt: Date.now(), error: null });
+      } catch (e) {
+        const now = get().phase;
+        if (now === "downloading" || now === "installing") return;
+        if (quiet) set({ phase: before });
+        else set({ phase: "error", error: errMsg(e), checkedAt: Date.now() });
+      } finally {
+        checkInFlight = null;
+      }
+    })();
+    checkInFlight = run;
+    return run;
   },
 
   download: async () => {
+    if (checkInFlight) await checkInFlight;
     if (get().phase !== "available") return;
     await ensureListener();
     set({ phase: "downloading", progress: { downloaded: 0, total: null }, error: null });

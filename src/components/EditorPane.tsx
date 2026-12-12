@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { diagnosticCount, nextDiagnostic } from "@codemirror/lint";
 import { undo, redo } from "@codemirror/commands";
-import { openSearchPanel } from "@codemirror/search";
+import { closeSearchPanel, openSearchPanel, searchPanelOpen } from "@codemirror/search";
 import {
   X, Undo2, Redo2, Bold, Italic, Sigma, Omega, Link, Quote, Image as ImageIcon, Table, List, ListOrdered,
   Search as SearchIcon, ArrowRight, Heading, MessageSquarePlus, Hash,
@@ -12,6 +12,7 @@ import { useStore } from "../store";
 import { api, errMsg } from "../api";
 import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced } from "../docs";
 import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../editor/setup";
+import { clearFlash } from "../editor/flash";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
 import { setLintFile, requestRelint } from "../editor/lint";
 import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
@@ -103,6 +104,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     const view = viewRef.current;
     if (!view || !project) return;
     const prev = fileRef.current;
+    clearFlash(view);
     if (prev && docs.get(prev)) docs.get(prev)!.state = view.state;
     fileRef.current = null; // until the next document is actually in the view
     setActiveViewFile(null);
@@ -165,16 +167,25 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   // The editor's own texts (find panel…) follow the interface language.
   const locale = useLocale();
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: phrasesC.reconfigure(editorPhrases()) });
+    const v = viewRef.current;
+    if (!v) return;
+    v.dispatch({ effects: phrasesC.reconfigure(editorPhrases()) });
+    // CodeMirror's SearchPanel captures phrases only in its constructor; recreate it if already open.
+    if (searchPanelOpen(v.state)) {
+      const prevFocus = document.activeElement as HTMLElement | null;
+      closeSearchPanel(v);
+      openSearchPanel(v);
+      if (prevFocus && prevFocus.isConnected && !v.dom.contains(prevFocus)) prevFocus.focus();
+    }
   }, [locale]);
 
-  // Re-lint after a compile (to show compile errors inline) and when app or project lint settings change.
+  // Re-lint after a compile (to show compile errors inline) and when app, language or project lint settings change.
   const result = s.compile.result;
   const meta = s.project?.meta;
   useEffect(() => {
     const v = viewRef.current;
     if (v) requestRelint(v);
-  }, [result, settings.lint, meta?.spellLanguage, meta?.spellLanguageChosen, meta?.dictionary]);
+  }, [result, settings.lint, meta?.spellLanguage, meta?.spellLanguageChosen, meta?.dictionary, locale]);
 
   // External reload of a clean document.
   useEffect(() => { const un = onDocReplaced((f) => {
@@ -183,7 +194,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     if (!v || !d) return;
     d.state = makeState(d.text);
     if (fileRef.current === f) {
-      const head = Math.min(v.state.selection.main.head, d.text.length);
+      const head = Math.min(v.state.selection.main.head, d.state.doc.length);
       v.setState(d.state);
       v.dispatch({ selection: { anchor: head } });
     }

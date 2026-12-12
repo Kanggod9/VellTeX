@@ -13,7 +13,7 @@ import { SPELL_DIALECTS, dialectLabel } from "../settings";
 import { AgentSettings } from "../../agent/webview/AgentUi";
 import { UpdateSettings } from "./Updates";
 import { useUpdates } from "../updates";
-import { LANGUAGES, resolveLocale, t, tk, tn, tx } from "../i18n";
+import { currentLocale, LANGUAGES, resolveLocale, t, tk, tn, tx } from "../i18n";
 
 export default function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -94,7 +94,7 @@ function PromptDialog({ d, onClose }: { d: Extract<D, { kind: "prompt" }>; onClo
   const [v, setV] = useState(d.value);
   const ok = () => { onClose(); if (v.trim()) d.onOk(v); };
   return (
-    <Dialog title={d.title} onClose={onClose} footer={<><button className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" onClick={ok}>{d.okText ?? "OK"}</button></>}>
+    <Dialog title={d.title} onClose={onClose} footer={<><button className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" onClick={ok}>{d.okText ?? t("OK")}</button></>}>
       <div className="col">
         <label className="muted small">{d.label}</label>
         <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok()} onFocus={(e) => e.target.select()} />
@@ -105,7 +105,7 @@ function PromptDialog({ d, onClose }: { d: Extract<D, { kind: "prompt" }>; onClo
 
 function ConfirmDialog({ d, onClose }: { d: Extract<D, { kind: "confirm" }>; onClose: () => void }) {
   return (
-    <Dialog title={d.title} onClose={onClose} footer={<><button className="btn" onClick={onClose}>{t("Cancel")}</button><button className={`btn ${d.danger ? "danger" : "primary"}`} autoFocus onClick={() => { onClose(); d.onOk(); }}>{d.okText ?? "OK"}</button></>}>
+    <Dialog title={d.title} onClose={onClose} footer={<><button className="btn" onClick={onClose}>{t("Cancel")}</button><button className={`btn ${d.danger ? "danger" : "primary"}`} autoFocus onClick={() => { onClose(); d.onOk(); }}>{d.okText ?? t("OK")}</button></>}>
       <p style={{ margin: 0 }}>{d.message}</p>
     </Dialog>
   );
@@ -300,10 +300,11 @@ function GeneralSettings() {
     window.dispatchEvent(new Event("vt-projects-changed"));
   };
   const systemLanguage = LANGUAGES.find((l) => l.code === resolveLocale("system"))?.name ?? "English";
+  const selectedLang = LANGUAGES.some((l) => l.code === s.settings.language) ? s.settings.language : "system";
   return (
     <div className="form-grid">
       <label>{t("Interface language")}</label>
-      <select className="select" value={s.settings.language || "system"} onChange={(e) => s.setSettings({ language: e.target.value })}>
+      <select className="select" value={selectedLang} onChange={(e) => s.setSettings({ language: e.target.value })}>
         <option value="system">{t("System default ({language})", { language: systemLanguage })}</option>
         {LANGUAGES.map((l) => <option key={l.code} value={l.code} lang={l.code}>{l.name}</option>)}
       </select>
@@ -580,13 +581,13 @@ function WordCountDialog({ onClose }: { onClose: () => void }) {
       {!wc ? <div className="empty"><span className="spinner" /></div> : (
         <div className="col">
           <div className="form-grid" style={{ gridTemplateColumns: "1fr auto" }}>
-            <b>{t("Total words")}</b><b style={{ fontSize: 18 }}>{(wc.words + wc.headerWords + wc.captionWords).toLocaleString()}</b>
-            <span>{t("Words in text")}</span><span>{wc.words.toLocaleString()}</span>
-            <span>{t("Words in headers")}</span><span>{wc.headerWords.toLocaleString()}</span>
-            <span>{t("Words in captions")}</span><span>{wc.captionWords.toLocaleString()}</span>
+            <b>{t("Total words")}</b><b style={{ fontSize: 18 }}>{(wc.words + wc.headerWords + wc.captionWords).toLocaleString(currentLocale())}</b>
+            <span>{t("Words in text")}</span><span>{wc.words.toLocaleString(currentLocale())}</span>
+            <span>{t("Words in headers")}</span><span>{wc.headerWords.toLocaleString(currentLocale())}</span>
+            <span>{t("Words in captions")}</span><span>{wc.captionWords.toLocaleString(currentLocale())}</span>
             <span>{t("Headers / floats")}</span><span>{wc.headers} / {wc.floats}</span>
             <span>{t("Math (inline / display)")}</span><span>{wc.mathInline} / {wc.mathDisplay}</span>
-            <span>{t("Characters")}</span><span>{wc.characters.toLocaleString()}</span>
+            <span>{t("Characters")}</span><span>{wc.characters.toLocaleString(currentLocale())}</span>
           </div>
           {wc.sections.length > 0 && (
             <div style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--border)", borderRadius: 8 }}>
@@ -654,7 +655,7 @@ function TemplatesDialog({ onClose }: { onClose: () => void }) {
     }>
       <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
         <input className="input" style={{ width: 220 }} placeholder={t("Search templates…")} value={q} onChange={(e) => setQ(e.target.value)} />
-        <div className="seg" style={{ flexWrap: "wrap" }}>{cats.map((c) => <button key={c} className={cat === c ? "on" : ""} onClick={() => setCat(c)}>{c}</button>)}</div>
+        <div className="seg" style={{ flexWrap: "wrap" }}>{cats.map((c) => <button key={c} className={cat === c ? "on" : ""} onClick={() => setCat(c)}>{c === "All" ? t("All") : c}</button>)}</div>
       </div>
       <div className="tpl-grid">
         {shown.map((tp) => (

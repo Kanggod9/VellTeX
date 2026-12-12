@@ -82,7 +82,7 @@ test("OT1 accents, ligature glyphs and apostrophes stay inside the word", () => 
 test("LaTeX is reduced to the text it typesets, mapped back to the source", () => {
   const src = "Belle\\textendash{}Vue caf\\'{e}~terraces % note\n\\cite{key} hyph\\-en\\-ation ``q'' a--b \\label{x}";
   const p = latexToPlain(src);
-  assert.equal(p.text, "Belle–Vue café terraces key hyphenation “q” a–b ");
+  assert.equal(p.text, "Belle–Vue café terraces hyphenation “q” a–b ");
   const e = p.text.indexOf("é");
   assert.equal(src.slice(p.from[e], p.to[e]), "\\'{e}");
 });
@@ -124,4 +124,50 @@ test("a word in different case is still found; a word that is not near the line 
   const s = findWordInSource(src, 2, { text: "Harbour", fragment: "Harbour", before: ["The"], after: ["was"] });
   assert.equal(spot(src, s), "harbour");
   assert.equal(findWordInSource(src, 2, { text: "away", fragment: "away", before: [], after: [] }), null);
+});
+
+test("latexToPlain skips non-text args, handles \\verb/\\%/starred commands, and avoids off-line false positives", () => {
+  const src = [
+    "As shown in the figure below.",
+    "\\caption[Short]{Measured theory\\cite{einstein1905} and word\\footnote{Extra note} with \\textcolor{blue}{hello} and \\href{https://example.com}{click}.}",
+    "Use \\verb|100%| for percentages and \\hspace*{1cm}foo and \\multicolumn{2}{c}{Total}.",
+  ].join("\n");
+  assert.equal(spot(src, findWordInSource(src, 2, { text: "theory", fragment: "theory", before: ["Measured"], after: ["and"] })), "theory");
+  assert.equal(spot(src, findWordInSource(src, 2, { text: "word", fragment: "word", before: ["and"], after: ["with"] })), "word");
+  assert.equal(spot(src, findWordInSource(src, 2, { text: "hello", fragment: "hello", before: ["with"], after: ["and"] })), "hello");
+  assert.equal(spot(src, findWordInSource(src, 2, { text: "click", fragment: "click", before: ["and"], after: [] })), "click");
+  assert.equal(spot(src, findWordInSource(src, 3, { text: "percentages", fragment: "percentages", before: ["for"], after: ["and"] })), "percentages");
+  assert.equal(spot(src, findWordInSource(src, 3, { text: "foo", fragment: "foo", before: ["and"], after: ["and"] })), "foo");
+  assert.equal(spot(src, findWordInSource(src, 3, { text: "Total", fragment: "Total", before: ["and"], after: [] })), "Total");
+  // Clicking auto-generated "Figure" in "Figure 1: Measured" must not jump to unrelated "figure" on line 1.
+  assert.equal(findWordInSource(src, 2, { text: "Figure", fragment: "Figure", before: [], after: ["1", "Measured"] }), null);
+});
+
+test("OT1 dotless i, tilde, raised cap accents, zero-width combining marks, and l'école stay intact", () => {
+  // na\"{\i}ve with OT1 diaeresis over dotless ı
+  const naive = [
+    ...line("na", 100, 700),
+    { text: "¨", x0: 110.5, x1: 114.5, base: 700, size: 10, space: false },
+    { text: "ı", x0: 110, x1: 114, base: 700, size: 10, space: false },
+    ...line("ve", 114, 700),
+  ];
+  assert.deepEqual(segmentWords(naive).map((w) => w.text), ["naïve"]);
+
+  // Zero-width combining acute mark in OpenType font must not split the word.
+  const openType = [
+    { text: "e", x0: 100, x1: 105, base: 700, size: 10, space: false },
+    { text: "\u0301", x0: 102, x1: 102, base: 700, size: 10, space: false },
+    ...line("cole", 105, 700),
+  ];
+  assert.deepEqual(segmentWords(openType).map((w) => w.text), ["école"]);
+
+  // Apostrophe before OT1 accent: l'école
+  const lecole = [
+    { text: "l", x0: 92, x1: 96, base: 700, size: 10, space: false },
+    { text: "’", x0: 96, x1: 99, base: 700, size: 10, space: false },
+    { text: "´", x0: 100, x1: 104, base: 704, size: 10, space: false },
+    { text: "e", x0: 99, x1: 104, base: 700, size: 10, space: false },
+    ...line("cole", 104, 700),
+  ];
+  assert.deepEqual(segmentWords(lecole).map((w) => w.text), ["l'école"]);
 });

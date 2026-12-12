@@ -10,9 +10,10 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, errMsg, type CompileResult, type FileNode, type LogEntry, type LogLevel } from "../../src/api";
 import { useStore } from "../../src/store";
 import { docs, currentText, isDirty, flushDoc, reloadDocFromDisk, waitPendingLoad } from "../../src/docs";
-import { getActiveView, getActiveViewFile, viewForFile } from "../../src/editor/commands";
+import { getActiveView, getActiveViewFile, gotoLine, viewForFile } from "../../src/editor/commands";
 import { undo as cmUndo, redo as cmRedo } from "@codemirror/commands";
 import { effectiveDialect } from "../../src/settings";
+import { LANGUAGES } from "../../src/i18n";
 import { OS } from "../../src/platform";
 import { useSetup } from "../../src/components/SetupDialog";
 
@@ -786,8 +787,16 @@ export const handlers: Record<string, Handler> = {
         throw new Error(`${f} does not exist`);
       }
     }
-    await useStore.getState().openFile(f, line ? Number(line) : undefined, column ? Number(column) - 1 : undefined);
-    if (!BINARY.test(f)) await viewForFile(f, 5000);
+    const targetLine = line ? Number(line) : undefined;
+    const targetCol = column ? Math.max(0, Number(column) - 1) : 0;
+    await useStore.getState().openFile(f, targetLine, column ? targetCol : undefined);
+    if (!BINARY.test(f)) {
+      const view = await viewForFile(f, 5000);
+      if (view && targetLine !== undefined) {
+        gotoLine(view, targetLine, targetCol);
+        if (useStore.getState().gotoTarget?.file === f) useStore.setState({ gotoTarget: null });
+      }
+    }
     return { opened: f, line: line ?? undefined };
   },
 
@@ -1232,6 +1241,13 @@ export const handlers: Record<string, Handler> = {
     if ("docx" in patch) {
       if (!isPlainObj(patch.docx) || "pandocPath" in patch.docx) {
         throw new Error("docx.pandocPath can only be changed by the user in Settings → Word.");
+      }
+    }
+    if ("language" in patch) {
+      const lang = patch.language;
+      if (typeof lang !== "string" || (lang !== "system" && !LANGUAGES.some((l) => l.code === lang))) {
+        const valid = ["system", ...LANGUAGES.map((l) => l.code)].join(", ");
+        throw new Error(`Invalid language ${JSON.stringify(lang)}. Valid values: ${valid}`);
       }
     }
     await useStore.getState().setSettings(patch);

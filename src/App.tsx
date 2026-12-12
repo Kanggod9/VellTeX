@@ -17,9 +17,16 @@ function useLanguage(loaded: boolean) {
   useEffect(() => {
     if (!loaded) return;
     let cancelled = false;
-    setLocale(resolveLocale(setting))
-      .catch((e) => console.error("language", e))
-      .finally(() => { if (!cancelled) setReady(true); });
+    const apply = () =>
+      setLocale(resolveLocale(setting))
+        .catch((e) => console.error("language", e))
+        .finally(() => { if (!cancelled) setReady(true); });
+    void apply();
+    if (!setting || setting === "system") {
+      const onChange = () => { void apply(); };
+      window.addEventListener("languagechange", onChange);
+      return () => { cancelled = true; window.removeEventListener("languagechange", onChange); };
+    }
     return () => { cancelled = true; };
   }, [loaded, setting]);
   return ready;

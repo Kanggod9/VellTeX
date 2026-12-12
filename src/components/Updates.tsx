@@ -70,12 +70,14 @@ export function UpdateSettings() {
           <label>{t("Status")}</label>
           <div className="col" style={{ gap: 8 }}>
             {u.phase === "upToDate" && <div className="small" style={{ color: "var(--accent)" }}><CheckCircle2 size={13} style={{ verticalAlign: "-2px" }} /> {t("VellTeX is up to date.")}</div>}
-            {u.update && (u.phase === "available" || u.phase === "downloading" || u.phase === "ready" || u.phase === "installing") && (
+            {u.update && (u.phase === "available" || u.phase === "downloading" || u.phase === "ready" || u.phase === "installing") && (() => {
+              const released = fmtDate(u.update.date);
+              return (
               <>
                 <div className="row small">
                   <Download size={14} />
-                  <span className="grow">{u.update.date
-                    ? tx("{version} is available (released {date}).", { version: <b>VellTeX {u.update.version}</b>, date: fmtDate(u.update.date) })
+                  <span className="grow">{released
+                    ? tx("{version} is available (released {date}).", { version: <b>VellTeX {u.update.version}</b>, date: released })
                     : tx("{version} is available.", { version: <b>VellTeX {u.update.version}</b> })}</span>
                   <a href="#" onClick={(e) => { e.preventDefault(); openUrl(releasePage(u.update!.version)).catch((err) => s.toast(errMsg(err), "error")); }}>{t("Release page")} <ExternalLink size={11} style={{ verticalAlign: "-1px" }} /></a>
                 </div>
@@ -114,7 +116,8 @@ export function UpdateSettings() {
                   </>
                 )}
               </>
-            )}
+              );
+            })()}
             {u.error && (
               <div className="small" style={{ color: "var(--danger)", whiteSpace: "pre-wrap", wordBreak: "break-word", userSelect: "text" }}>
                 <AlertTriangle size={13} style={{ verticalAlign: "-2px" }} /> {u.error}

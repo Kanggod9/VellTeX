@@ -5,7 +5,7 @@ import { api, errMsg, type DiffLine, type HistoryEntry } from "../api";
 import { docs, flushDoc, replaceDocText } from "../docs";
 import { rebuildIndex } from "../editor/projectIndex";
 import { fmtTime } from "./ui";
-import { t, tn } from "../i18n";
+import { currentLocale, t, tn } from "../i18n";
 
 /** Overleaf-style history: versions of the current file on the right, diff against the current text. */
 export default function HistoryView() {
@@ -56,13 +56,13 @@ export default function HistoryView() {
     const target = sel;
     setDialog({
       kind: "confirm", title: t("Restore this version?"), okText: t("Restore"),
-      message: t("{file} will be replaced with the version from {date}. The current text is kept in history, so you can undo this.", { file: target.file, date: new Date(target.ts).toLocaleString() }),
+      message: t("{file} will be replaced with the version from {date}. The current text is kept in history, so you can undo this.", { file: target.file, date: new Date(target.ts).toLocaleString(currentLocale()) }),
       onOk: async () => {
         try {
           // Save unsaved edits, then pin the current text as a labelled version: without the label,
           // the restore's own save (within 2 minutes) would overwrite that version in history.
           if (docs.has(target.file)) await flushDoc(project.path, target.file);
-          await api.historyCheckpoint(project.path, target.file, t("Before restoring the version from {date}", { date: new Date(target.ts).toLocaleString() })).catch(() => false);
+          await api.historyCheckpoint(project.path, target.file, t("Before restoring the version from {date}", { date: new Date(target.ts).toLocaleString(currentLocale()) })).catch(() => false);
           await api.writeText(project.path, target.file, text);
           if (docs.has(target.file)) replaceDocText(target.file, text);
           const st = useStore.getState();
@@ -86,7 +86,7 @@ export default function HistoryView() {
           <>
             <div className="row" style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", position: "sticky", top: 0, background: "var(--panel)", fontFamily: "var(--font-ui)" }}>
               <b>{sel.file}</b>
-              <span className="muted">{t("{date} → now", { date: new Date(sel.ts).toLocaleString() })} · {tn("{n} changed line", "{n} changed lines", changed)}</span>
+              <span className="muted">{t("{date} → now", { date: new Date(sel.ts).toLocaleString(currentLocale()) })} · {tn("{n} changed line", "{n} changed lines", changed)}</span>
               <div className="grow" />
               <button className="btn small" onClick={restore}><RotateCcw size={13} /> {t("Restore this version")}</button>
             </div>
@@ -128,7 +128,7 @@ export default function HistoryView() {
             </div>
             <div className="small muted">
               {e.label ? e.file : null}
-              {!e.label && <><span style={{ color: "var(--accent)" }}>+{e.added}</span> <span style={{ color: "var(--danger)" }}>−{e.removed}</span> · {new Date(e.ts).toLocaleTimeString()}</>}
+              {!e.label && <><span style={{ color: "var(--accent)" }}>+{e.added}</span> <span style={{ color: "var(--danger)" }}>−{e.removed}</span> · {new Date(e.ts).toLocaleTimeString(currentLocale())}</>}
             </div>
           </div>
         ))}

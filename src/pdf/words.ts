@@ -39,10 +39,11 @@ export const DESCENT = 0.22;
 // Spacing accents as drawn by OT1-encoded TeX fonts (accent glyph + base letter) → combining marks.
 const ACCENT_MARKS: Record<string, string> = {
   "\u00B4": "\u0301", "\u02CA": "\u0301", "`": "\u0300", "\u02CB": "\u0300", "\u02C6": "\u0302", "^": "\u0302",
-  "\u02DC": "\u0303", "\u00A8": "\u0308", "\u00AF": "\u0304", "\u02C9": "\u0304", "\u02D8": "\u0306", "\u02D9": "\u0307",
+  "\u02DC": "\u0303", "~": "\u0303", "\u00A8": "\u0308", "\u00AF": "\u0304", "\u02C9": "\u0304", "\u02D8": "\u0306", "\u02D9": "\u0307",
   "\u02DA": "\u030A", "\u02C7": "\u030C", "\u02DD": "\u030B", "\u00B8": "\u0327", "\u02DB": "\u0328",
 };
 const WORD_CHARS = /^[\p{L}\p{M}\p{N}]+$/u;
+const COMBINING_ONLY = /^[\p{M}]+$/u;
 const HYPHENS = new Set(["-", "\u2010", "\u00AD"]);
 const APOSTROPHES = new Set(["'", "’"]);
 
@@ -50,8 +51,13 @@ interface WordSpan { text: string; first: number; last: number; base: number; si
 
 const sameLine = (a: Glyph, b: Glyph) => Math.abs(a.base - b.base) < 0.3 * Math.max(a.size, b.size);
 const touching = (a: Glyph, b: Glyph) => sameLine(a, b) && b.x0 - a.x1 < 0.12 * Math.max(a.size, b.size) && b.x1 > a.x0 - 0.05 * a.size;
-const overlapping = (a: Glyph, b: Glyph) => sameLine(a, b) && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.2 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
+const overlapping = (a: Glyph, b: Glyph, yTol = 0.3) =>
+  Math.abs(a.base - b.base) < yTol * Math.max(a.size, b.size) &&
+  Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.2 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
 const isLetters = (g: Glyph) => !g.space && WORD_CHARS.test(g.text.normalize("NFKC"));
+const isCombiningMark = (g: Glyph) => !g.space && COMBINING_ONLY.test(g.text);
+const normalizeAccentBase = (s: string, hasMark: boolean) =>
+  hasMark ? s.replace(/\u0131/g, "i").replace(/\u0237/g, "j") : s;
 
 /** Splits the glyph stream into words (maximal runs of touching letters, digits and attached accents). */
 export function segmentWords(glyphs: Glyph[]): WordSpan[] {
@@ -59,7 +65,7 @@ export function segmentWords(glyphs: Glyph[]): WordSpan[] {
   let idx: number[] = []; // glyphs of the current word
   let text = "";
   let pending = ""; // accent marks waiting for their letter
-  let lastLetter = -1; // the current word's last letter glyph
+  let lastLetter = -1; // the current word's last non-combining letter glyph
   const finish = () => {
     if (text) {
       const gs = idx.map((i) => glyphs[i]);
@@ -80,28 +86,44 @@ export function segmentWords(glyphs: Glyph[]): WordSpan[] {
     const g = glyphs[i];
     const next = i + 1 < glyphs.length ? glyphs[i + 1] : null;
     const mark = ACCENT_MARKS[g.text];
-    if (mark && next && isLetters(next) && overlapping(g, next)) {
-      // An OT1 accent is drawn before its letter; the mark follows the letter in the word.
+    if (mark && next && isLetters(next) && overlapping(g, next, 0.55)) {
+      // An OT1 accent is drawn before its letter (sometimes raised above caps); the mark follows the letter.
       if (lastLetter >= 0 && !touching(glyphs[lastLetter], next)) finish();
       idx.push(i);
       pending += mark;
       continue;
     }
-    if (mark && lastLetter === i - 1 && overlapping(glyphs[lastLetter], g)) {
+    if (mark && lastLetter >= 0 && idx.length > 0 && idx[idx.length - 1] === i - 1 && overlapping(glyphs[lastLetter], g, 0.55)) {
       idx.push(i);
+      if (text.endsWith("\u0131")) text = text.slice(0, -1) + "i";
+      else if (text.endsWith("\u0237")) text = text.slice(0, -1) + "j";
       text += mark;
       continue;
     }
     if (isLetters(g)) {
+      const combining = isCombiningMark(g);
+      if (combining && lastLetter >= 0 && idx.length > 0 && idx[idx.length - 1] === i - 1) {
+        idx.push(i);
+        if (text.endsWith("\u0131")) text = text.slice(0, -1) + "i";
+        else if (text.endsWith("\u0237")) text = text.slice(0, -1) + "j";
+        text += g.text;
+        continue;
+      }
       if (lastLetter >= 0 && !touching(glyphs[lastLetter], g) && !overlapping(glyphs[lastLetter], g)) finish();
       idx.push(i);
-      text += g.text.normalize("NFKC") + pending;
+      const piece = normalizeAccentBase(g.text.normalize("NFKC"), pending.length > 0);
+      text += piece + pending;
       pending = "";
       lastLetter = i;
       continue;
     }
-    // An apostrophe between two letters stays inside the word ("don't", "Müller's").
-    if (APOSTROPHES.has(g.text) && lastLetter === i - 1 && next && isLetters(next) && touching(glyphs[lastLetter], g) && touching(g, next)) {
+    // An apostrophe between two letters (including an OT1 accented letter like l'école) stays inside the word.
+    const nextLetter = next && isLetters(next)
+      ? next
+      : next && ACCENT_MARKS[next.text] && i + 2 < glyphs.length && isLetters(glyphs[i + 2]) && overlapping(next, glyphs[i + 2], 0.55)
+        ? glyphs[i + 2]
+        : null;
+    if (APOSTROPHES.has(g.text) && lastLetter >= 0 && idx.length > 0 && idx[idx.length - 1] === i - 1 && nextLetter && touching(glyphs[lastLetter], g) && touching(g, nextLetter)) {
       idx.push(i);
       text += "'";
       lastLetter = i;
@@ -136,8 +158,18 @@ export function wordAt(glyphs: Glyph[], x: number, y: number): PdfWord | null {
   const hyphenAfter = (k: number) => {
     const end = words[k].last;
     const h = glyphs[end + 1];
-    const after = glyphs[end + 2];
-    return Boolean(h && HYPHENS.has(h.text) && touching(glyphs[end], h) && (!after || !sameLine(h, after)) && words[k + 1] && !sameLine(glyphs[end], glyphs[words[k + 1].first]));
+    if (!h || !HYPHENS.has(h.text) || !touching(glyphs[end], h)) return false;
+    // Skip any trailing space glyph emitted at the end of the line (e.g. XeLaTeX/tagpdf).
+    let nextNonSpace = end + 2;
+    while (nextNonSpace < glyphs.length && glyphs[nextNonSpace].space && sameLine(h, glyphs[nextNonSpace])) nextNonSpace++;
+    const after = glyphs[nextNonSpace];
+    if (after && sameLine(h, after)) return false;
+    const nw = words[k + 1];
+    if (!nw) return false;
+    const nextFirst = glyphs[nw.first];
+    if (sameLine(glyphs[end], nextFirst)) return false;
+    const drop = words[k].base - nw.base;
+    return drop > 0.4 * words[k].size && drop < 2.6 * Math.max(words[k].size, nw.size);
   };
   let start = best;
   let end = best;

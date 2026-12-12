@@ -32,6 +32,7 @@ interface TextState {
   hScale: number;
   leading: number;
   rise: number;
+  renderMode: number;
 }
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
@@ -39,7 +40,7 @@ const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 function initialState(): TextState {
   return {
     ctm: IDENTITY, tm: IDENTITY, x: 0, y: 0, lineX: 0, lineY: 0, font: null, fontSize: 0, fontDirection: 1,
-    fontMatrix: [0.001, 0, 0, 0.001, 0, 0], charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0,
+    fontMatrix: [0.001, 0, 0, 0.001, 0, 0], charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, renderMode: 0,
   };
 }
 
@@ -48,8 +49,19 @@ async function fontObject(page: PDFPageProxy, name: string): Promise<any> {
   if (!objs) return null;
   if (objs.has(name)) return objs.get(name);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), 2000);
-    objs.get(name, (f: any) => { clearTimeout(timer); resolve(f); });
+    let settled = false;
+    const done = (v: any) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => done(null), 2000);
+    try {
+      objs.get(name, (f: any) => done(f), () => done(null));
+    } catch {
+      done(null);
+    }
   });
 }
 
@@ -57,13 +69,12 @@ async function fontObject(page: PDFPageProxy, name: string): Promise<any> {
 export async function pageGlyphs(page: PDFPageProxy): Promise<Glyph[]> {
   const ops = await page.getOperatorList();
   const O = pdfjs.OPS as Record<string, number>;
-  const fonts = new Map<string, any>();
+  const fontNames = new Set<string>();
   for (let i = 0; i < ops.fnArray.length; i++) {
-    if (ops.fnArray[i] === O.setFont) {
-      const name = ops.argsArray[i][0] as string;
-      if (!fonts.has(name)) fonts.set(name, await fontObject(page, name));
-    }
+    if (ops.fnArray[i] === O.setFont) fontNames.add(ops.argsArray[i][0] as string);
   }
+  const fonts = new Map<string, any>();
+  await Promise.all([...fontNames].map(async (name) => { fonts.set(name, await fontObject(page, name)); }));
   const out: Glyph[] = [];
   const stack: TextState[] = [];
   let st = initialState();
@@ -135,6 +146,9 @@ export async function pageGlyphs(page: PDFPageProxy): Promise<Glyph[]> {
       case O.setTextRise:
         st.rise = a[0];
         break;
+      case O.setTextRenderingMode:
+        st.renderMode = a[0];
+        break;
       case O.showText:
       case O.showSpacedText:
         showText(st, a[0], out);
@@ -147,6 +161,7 @@ export async function pageGlyphs(page: PDFPageProxy): Promise<Glyph[]> {
 function showText(st: TextState, glyphs: any[], out: Glyph[]) {
   const font = st.font;
   if (!font || st.fontSize === 0 || !Array.isArray(glyphs)) return;
+  const invisible = st.renderMode === 3;
   const vertical = Boolean(font.vertical);
   const textHScale = st.hScale * st.fontDirection;
   const widthAdvanceScale = st.fontSize * st.fontMatrix[0];
@@ -160,7 +175,7 @@ function showText(st: TextState, glyphs: any[], out: Glyph[]) {
     }
     const spacing = (g.isSpace ? st.wordSpacing : 0) + st.charSpacing;
     const w = (g.width ?? 0) * widthAdvanceScale;
-    if (!vertical) {
+    if (!vertical && !invisible) {
       const lx = st.x + x * textHScale;
       const ly = st.y + st.rise;
       const [ax, ay] = apply(m, lx, ly);

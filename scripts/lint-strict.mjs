@@ -290,6 +290,33 @@ for (const file of rustFiles) {
   }
 }
 
+// 5b. Tauri State<'_, T> parameters in #[tauri::command] must match types managed via .manage(...) in main.rs.
+const managedTypes = new Set();
+if (/let\s+state\s*=\s*Arc::new\(AppState::new\(\)\)/.test(mainRs) && /\.manage\(state\.clone\(\)\)/.test(mainRs)) {
+  managedTypes.add("Arc<AppState>");
+}
+for (const m of mainRs.matchAll(/\.manage\(\s*(?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*)::default\(\)\s*\)/g)) {
+  managedTypes.add(m[1]);
+}
+for (const file of walkFiles("src-tauri/src", [".rs"])) {
+  const srcText = readUtf8(file);
+  for (const m of srcText.matchAll(/\bState<\s*'[^,>]+,\s*/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    const start = i;
+    while (i < srcText.length && depth > 0) {
+      if (srcText[i] === "<") depth++;
+      else if (srcText[i] === ">") depth--;
+      i++;
+    }
+    const raw = srcText.slice(start, i - 1).trim();
+    const norm = raw.replace(/\s+/g, "").replace(/(?:[A-Za-z0-9_]+::)+/g, "");
+    if (!managedTypes.has(norm)) {
+      fail("tauri-state", `${file}: State<'_, ${raw}> does not match any .manage(...) type in src-tauri/src/main.rs (managed: ${[...managedTypes].join(", ")})`);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 6. translations
 const i18nKeys = collectKeys();
 const i18nCatalogs = catalogs();

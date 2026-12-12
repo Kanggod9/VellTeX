@@ -25,12 +25,32 @@ const SYMBOLS: Record<string, string> = {
   textendash: "–", textemdash: "—", ldots: "…", dots: "…", textellipsis: "…", LaTeX: "LaTeX", TeX: "TeX",
   textquoteright: "’", textquoteleft: "‘", textquotedblleft: "“", textquotedblright: "”",
 };
-/** Commands whose (first) argument is not typeset as text. */
+/** Commands whose (first) argument is not typeset as text (and skipped completely). */
 const SKIP_ARG = new Set([
   "label", "ref", "eqref", "pageref", "autoref", "cref", "Cref", "nameref", "begin", "end", "documentclass",
   "usepackage", "RequirePackage", "includegraphics", "input", "include", "bibliography", "bibliographystyle",
-  "hspace", "vspace", "setlength", "addtolength", "setcounter", "addcontentsline", "newcommand", "renewcommand",
+  "cite", "citep", "citet", "autocite", "textcite", "footcite", "nocite", "parencite", "citeauthor", "citeyear",
+  "index", "color", "hspace", "vspace", "setlength", "addtolength", "setcounter", "addcontentsline",
+  "newcommand", "renewcommand", "providecommand", "DeclareMathOperator",
 ]);
+/** Commands that skip N leading non-text `{...}` arguments before their typeset text argument. */
+const SKIP_LEADING_ARGS: Record<string, number> = {
+  href: 1, textcolor: 1, foreignlanguage: 1, colorbox: 1,
+  multicolumn: 2, multirow: 2,
+};
+/** Commands that always create a word boundary when dropped (preventing adjacent words from fusing). */
+const SPACE_CMD = new Set([
+  "hspace", "vspace", "quad", "qquad", "hfill", "hfil", "vfill", "par", "newline", "linebreak",
+  "pagebreak", "clearpage", "cleardoublepage", "item", "footnote", "marginpar", "textsuperscript", "textsubscript",
+  "cite", "citep", "citet", "autocite", "textcite", "footcite", "nocite", "parencite",
+  "ref", "eqref", "pageref", "autoref", "cref", "Cref", "nameref",
+]);
+/** Sectioning / caption commands whose optional `[...]` short title is not typeset inline in the body. */
+const SKIP_OPT_ARG = new Set([
+  "part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "caption", "item",
+]);
+/** Verbatim environments whose contents are typeset literally (no `%` comments or TeX commands). */
+const VERBATIM_ENVS = new Set(["verbatim", "verbatim*", "lstlisting", "minted", "Verbatim", "BVerbatim"]);
 
 interface Plain {
   text: string;
@@ -40,6 +60,7 @@ interface Plain {
 }
 
 const isLetter = (c: string) => /[A-Za-z@]/.test(c);
+const isCjk = (c: string) => /[\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/.test(c);
 
 /** The text that `src[start, end)` typesets, with a map back to source offsets. */
 export function latexToPlain(src: string, start = 0, end = src.length): Plain {
@@ -56,22 +77,45 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
   const space = (a: number, b: number) => {
     if (!out.text.endsWith(" ")) emit(" ", a, b);
   };
-  // Skips `[...]` then one `{...}` group (or a single token) starting at `i`; returns the index after it.
-  const skipArg = (i: number) => {
-    while (i < end && /\s/.test(src[i])) i++;
-    if (src[i] === "[") {
-      const close = src.indexOf("]", i);
-      if (close >= 0 && close < end) i = close + 1;
-    }
-    while (i < end && /\s/.test(src[i])) i++;
-    if (src[i] !== "{") return i;
+  const skipOpt = (i: number) => {
+    let k = i;
+    while (k < end && /\s/.test(src[k])) k++;
+    if (src[k] !== "[") return i;
     let depth = 0;
-    for (; i < end; i++) {
-      if (src[i] === "\\") i++;
-      else if (src[i] === "{") depth++;
-      else if (src[i] === "}" && --depth === 0) return i + 1;
+    for (; k < end; k++) {
+      if (src[k] === "\\") k++;
+      else if (src[k] === "[") depth++;
+      else if (src[k] === "]" && --depth === 0) return k + 1;
     }
     return end;
+  };
+  const skipBrace = (i: number) => {
+    let k = i;
+    while (k < end && /\s/.test(src[k])) k++;
+    if (src[k] !== "{") return i;
+    let depth = 0;
+    for (; k < end; k++) {
+      if (src[k] === "\\") k++;
+      else if (src[k] === "{") depth++;
+      else if (src[k] === "}" && --depth === 0) return k + 1;
+    }
+    return end;
+  };
+  // Skips optional `[...]` groups then one `{...}` group starting at `i`; returns the index after it.
+  const skipArg = (i: number) => {
+    while (i < end) {
+      const next = skipOpt(i);
+      if (next === i) break;
+      i = next;
+    }
+    return skipBrace(i);
+  };
+  const readBrace = (i: number): [string, number] | null => {
+    let k = i;
+    while (k < end && /\s/.test(src[k])) k++;
+    if (src[k] !== "{") return null;
+    const after = skipBrace(k);
+    return [src.slice(k + 1, after - 1), after];
   };
   // Reads an accent's argument (`e`, `{e}`, ` e`, `{\i}`); returns [base letters, index after].
   const accentArg = (i: number): [string, number] => {
@@ -90,8 +134,14 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
   while (i < end) {
     const c = src[i];
     if (c === "%") {
+      // TeX ignores `%` through the newline AND leading spaces/tabs on the next line (joining words across `%\n`).
       const nl = src.indexOf("\n", i);
-      i = nl < 0 || nl >= end ? end : nl;
+      if (nl < 0 || nl >= end) {
+        i = end;
+      } else {
+        i = nl + 1;
+        while (i < end && (src[i] === " " || src[i] === "\t")) i++;
+      }
       continue;
     }
     if (c === "\\") {
@@ -100,23 +150,92 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
         let j = i + 1;
         while (j < end && isLetter(src[j])) j++;
         const name = src.slice(i + 1, j);
-        if (name.length === 1 && ACCENT_MARKS[name] && (src[j] === "{" || src[j] === " ")) {
+        // Optional `*` variant (e.g. `\hspace*`, `\section*`, `\verb*`).
+        const starred = src[j] === "*";
+        const jAfter = starred ? j + 1 : j;
+        if (name === "verb" && jAfter < end) {
+          const delim = src[jAfter];
+          let k = jAfter + 1;
+          while (k < end && src[k] !== delim && src[k] !== "\n") {
+            emit(src[k], k, k + 1);
+            k++;
+          }
+          i = k < end && src[k] === delim ? k + 1 : k;
+          continue;
+        }
+        if (name === "url") {
+          const braced = readBrace(jAfter);
+          if (braced) {
+            const [urlText, after] = braced;
+            const bodyStart = after - 1 - urlText.length;
+            for (let k = 0; k < urlText.length; k++) emit(urlText[k], bodyStart + k, bodyStart + k + 1);
+            i = after;
+            continue;
+          }
+        }
+        if (name.length === 1 && !starred && ACCENT_MARKS[name] && (src[j] === "{" || src[j] === " ")) {
           const [base, after] = accentArg(j);
           if (base) emit((base + ACCENT_MARKS[name]).normalize("NFC"), i, after);
           i = after;
           continue;
         }
-        if (SYMBOLS[name] !== undefined) {
-          emit(SYMBOLS[name], i, j);
-          if (src[j] === "{" && src[j + 1] === "}") j += 2;
-          i = j;
+        if (!starred && SYMBOLS[name] !== undefined) {
+          const afterSym = src[j] === "{" && src[j + 1] === "}" ? j + 2 : j;
+          emit(SYMBOLS[name], i, afterSym);
+          i = afterSym;
+          continue;
+        }
+        if (name === "begin") {
+          const env = readBrace(jAfter);
+          if (env) {
+            const [envName, afterEnv] = env;
+            const trimmed = envName.trim();
+            space(i, afterEnv);
+            if (VERBATIM_ENVS.has(trimmed)) {
+              const endTag = `\\end{${trimmed}}`;
+              const closeIdx = src.indexOf(endTag, afterEnv);
+              const stop = closeIdx >= 0 && closeIdx < end ? closeIdx : end;
+              for (let k = afterEnv; k < stop; k++) {
+                if (/\s/.test(src[k])) space(k, k + 1);
+                else emit(src[k], k, k + 1);
+              }
+              i = closeIdx >= 0 && closeIdx < end ? closeIdx + endTag.length : end;
+              continue;
+            }
+            let k = afterEnv;
+            // Skip column specs / width args on tabular, array, minipage, etc.
+            if (/^(?:tabular|tabularx|tabulary|longtable|array|minipage)\*?$/.test(trimmed)) {
+              k = skipArg(k);
+              if (/^(?:tabularx|tabulary)$/.test(trimmed)) k = skipBrace(k);
+            } else {
+              k = skipOpt(k);
+            }
+            i = k;
+            continue;
+          }
+        }
+        if (SKIP_LEADING_ARGS[name]) {
+          let k = jAfter;
+          k = skipOpt(k);
+          for (let s = 0; s < SKIP_LEADING_ARGS[name]; s++) k = skipBrace(k);
+          i = k;
           continue;
         }
         if (SKIP_ARG.has(name)) {
-          i = skipArg(j);
+          let k = skipArg(jAfter);
+          if (name === "setlength" || name === "addtolength" || name === "setcounter") k = skipBrace(k);
+          else if (name === "addcontentsline") k = skipBrace(skipBrace(k));
+          else if (name === "newcommand" || name === "renewcommand" || name === "providecommand") {
+            k = skipOpt(k);
+            k = skipOpt(k);
+            k = skipBrace(k);
+          }
+          if (SPACE_CMD.has(name)) space(i, k);
+          i = k;
           continue;
         }
-        i = j; // other commands typeset their arguments, which follow as text
+        if (SPACE_CMD.has(name)) space(i, jAfter);
+        i = SKIP_OPT_ARG.has(name) ? skipOpt(jAfter) : jAfter;
         continue;
       }
       if (n && "'`^\"~=.".includes(n)) {
@@ -143,6 +262,12 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
       continue;
     }
     if (c === "~" || /\s/.test(c)) {
+      // Single newlines between adjacent CJK characters do not insert spaces in xeCJK/luatexja.
+      const prevChar = out.text.length ? out.text[out.text.length - 1] : "";
+      if (c === "\n" && prevChar && isCjk(prevChar) && i + 1 < end && isCjk(src[i + 1])) {
+        i++;
+        continue;
+      }
       space(i, i + 1);
       i++;
       continue;
@@ -179,27 +304,30 @@ function tokens(p: Plain): Token[] {
   return res;
 }
 
-/** How well `src` (source words, nearest first) matches `pdf` (PDF words, nearest first). */
+/**
+ * Weighted LCS similarity between `pdf` (PDF neighbouring words, nearest first) and `src` (source
+ * neighbouring words, nearest first). Tolerates extra words on either side (e.g. expanded citations
+ * or macros) without losing alignment on the remaining words.
+ */
 function contextScore(pdf: string[], src: string[]): number {
-  let score = 0;
-  let j = 0;
-  for (let k = 0; k < pdf.length && j < src.length; k++) {
-    const want = norm(pdf[k]).toLowerCase();
-    let hit = -1;
-    for (let d = 0; d < 3 && j + d < src.length; d++) {
-      if (src[j + d].toLowerCase() === want) {
-        hit = j + d;
-        break;
+  const n = pdf.length;
+  const m = src.length;
+  if (!n || !m) return 0;
+  const pdfL = pdf.map((w) => norm(w).toLowerCase());
+  const srcL = src.map((w) => w.toLowerCase());
+  const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
+  for (let k = 1; k <= n; k++) {
+    const weight = 1 / (1 + 0.2 * (k - 1));
+    for (let j = 1; j <= m; j++) {
+      let best = Math.max(dp[k - 1][j], dp[k][j - 1]);
+      if (pdfL[k - 1] === srcL[j - 1]) {
+        const diag = dp[k - 1][j - 1] + weight;
+        if (diag > best) best = diag;
       }
-    }
-    if (hit >= 0) {
-      score += 1 / (1 + 0.2 * k);
-      j = hit + 1;
-    } else {
-      j += 1; // e.g. a citation typeset as "[12]" whose source says \cite{key}
+      dp[k][j] = best;
     }
   }
-  return score;
+  return dp[n][m];
 }
 
 function lineStarts(src: string): number[] {
@@ -234,16 +362,23 @@ export function findWordInSource(src: string, line: number, word: ClickedWord): 
   const toks = tokens(latexToPlain(src, from, to));
   const lines = toks.map((t) => lineOf(starts, t.from));
   const targets = [...new Set([word.text, word.fragment].map(norm).filter(Boolean))];
+  const hasContext = word.before.length + word.after.length > 0;
   for (const caseless of [false, true]) {
     for (const target of targets) {
       const want = caseless ? target.toLowerCase() : target;
       let best: { i: number; score: number } | null = null;
       for (let i = 0; i < toks.length; i++) {
-        if (Math.abs(lines[i] - L) > near) continue;
+        const dist = Math.abs(lines[i] - L);
+        if (dist > near) continue;
         if ((caseless ? toks[i].word.toLowerCase() : toks[i].word) !== want) continue;
         const before = toks.slice(Math.max(0, i - 10), i).map((t) => t.word).reverse();
         const after = toks.slice(i + 1, i + 11).map((t) => t.word);
-        const score = contextScore(word.before, before) + contextScore(word.after, after) - 0.3 * Math.abs(lines[i] - L);
+        const ctx = contextScore(word.before, before) + contextScore(word.after, after);
+        // When the clicked word sits inside a sentence (has PDF neighbours), don't jump to an
+        // unrelated occurrence on another line that shares little/no context (e.g. clicking
+        // auto-generated "Figure" in "Figure 1:" matching prose "figure" on an adjacent line).
+        if (hasContext && ((dist > 0 && (ctx === 0 || (caseless && ctx < 1))) || (caseless && ctx === 0))) continue;
+        const score = ctx - 0.3 * dist;
         if (!best || score > best.score + 1e-9) best = { i, score };
       }
       if (best) {

@@ -11,7 +11,7 @@ import LogsPanel from "./LogsPanel";
 import { getActiveView, getActiveViewFile, currentLine } from "../editor/commands";
 import { currentText, loadDoc } from "../docs";
 import { findWordInSource } from "../pdf/sourceWord";
-import { kbd } from "../platform";
+import { IS_MAC, kbd } from "../platform";
 import { t, tn, tx } from "../i18n";
 
 function extractIncludes(tex: string): string[] {
@@ -62,23 +62,28 @@ export default function PdfPane() {
     v.onPageChange = (cur, total) => setPage({ cur, total });
     v.onScaleChange = (sc) => setScale(sc);
     v.onSearchChange = (cur, total) => setFindState({ cur, total });
+    let dblSeq = 0;
     v.onDoubleClick = async (pg, x, y, word) => {
+      const seq = ++dblSeq;
       const st = useStore.getState();
       const r = st.compile.result;
       if (!st.project || !r?.synctex) return;
       const project = st.project.path;
       try {
         const loc = await api.synctexInverse(project, r.synctex, r.texCwd, pg, x, y);
+        if (seq !== dblSeq || useStore.getState().project?.path !== project) return;
         if (loc && loc.inProject) {
           // SyncTeX gives the line; the double-clicked word pins down the column.
           let spot = null;
           if (word) {
             try {
               const d = await loadDoc(project, loc.file);
-              spot = findWordInSource(d.state ? d.state.doc.toString() : d.text, loc.line, word);
+              if (seq !== dblSeq) return;
+              const srcText = d.state ? d.state.doc.toString() : d.text.replace(/\r\n?/g, "\n");
+              spot = findWordInSource(srcText, loc.line, word);
             } catch { /* the file cannot be read: jump to the line */ }
           }
-          if (useStore.getState().project?.path !== project) return;
+          if (seq !== dblSeq || useStore.getState().project?.path !== project) return;
           if (spot) st.openFile(loc.file, spot.line, spot.col, spot.len);
           else st.openFile(loc.file, loc.line);
         } else if (loc) st.toast(t("That text comes from {place} (outside the project).", { place: `${loc.file}:${loc.line}` }));
@@ -321,7 +326,7 @@ export default function PdfPane() {
               </>
             ) : (
               <>
-                <div className="muted">{tx("Press {keys} or Recompile to build the PDF.", { keys: <><span className="kbd">Ctrl</span>+<span className="kbd">Enter</span></> })}</div>
+                <div className="muted">{tx("Press {keys} or Recompile to build the PDF.", { keys: <><span className="kbd">{IS_MAC ? "⌘" : "Ctrl"}</span>+<span className="kbd">{IS_MAC ? "↩" : "Enter"}</span></> })}</div>
                 {!s.env?.tex && s.env && <button className="btn" onClick={() => s.setDialog({ kind: "setup", focus: "tex" })}><Square size={14} /> {t("Set up a TeX distribution")}</button>}
               </>
             )}
