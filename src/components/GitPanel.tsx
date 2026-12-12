@@ -5,7 +5,7 @@ import { useStore } from "../store";
 import { api, errMsg, type Commit, type GitStatus } from "../api";
 import { docs, reloadDocFromDisk } from "../docs";
 import { OS } from "../platform";
-import { t, tn, tx } from "../i18n";
+import { currentLocale, t, tn, tx } from "../i18n";
 
 export default function GitPanel() {
   const { project, toast, setDialog, refreshTree, cloud, env } = useStore();
@@ -71,12 +71,12 @@ export default function GitPanel() {
           ) : (
             <div className="small muted">{t("Not in a synced folder.")} {env?.cloud.length ? t("Detected: {list}. Use Share → Cloud to move or copy it there.", { list: env.cloud.map((c) => c.provider).join(", ") }) : t("Install OneDrive, Google Drive or Dropbox to sync through the cloud.")}</div>
           )}
-          {cloud?.otherEditor && <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={12} /> {t("Also open by {who}. Avoid editing the same file at the same time.", { who: cloud.otherEditor })}</div>}
+          {cloud?.otherEditor && <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={12} /> {t("Also open by {who}. Avoid editing the same file at the same time.", { who: t("{user} on {host}", cloud.otherEditor) })}</div>}
           {cloud?.conflicts.length ? <div className="small" style={{ color: "var(--danger)" }}><AlertTriangle size={12} /> {t("Sync conflict copies: {list}", { list: cloud.conflicts.join(", ") })}</div> : null}
         </div>
         <div className="row" style={{ marginBottom: 6 }}><GitBranch size={15} /><b>Git</b></div>
         {!st ? <span className="spinner" /> : !st.gitAvailable ? (
-          <div className="small muted">{t("Git is not installed.")} {OS === "macos" ? tx("Run {cmd} in Terminal (or {brew}), or see {link}.", { cmd: <code>xcode-select --install</code>, brew: <code>brew install git</code>, link: <a href="#" onClick={() => openUrl("https://git-scm.com/download/mac")}>git-scm.com</a> }) : OS === "linux" ? tx("Install it with your package manager, e.g. {cmd} ({more}).", { cmd: <code>sudo apt install git</code>, more: <a href="#" onClick={() => openUrl("https://git-scm.com/download/linux")}>{t("more")}</a> }) : <a href="#" onClick={() => openUrl("https://git-scm.com/download/win")}>{t("Download Git for Windows")}</a>}.</div>
+          <div className="small muted">{t("Git is not installed.")} {OS === "macos" ? tx("Run {cmd} in Terminal (or {brew}), or see {link}.", { cmd: <code>xcode-select --install</code>, brew: <code>brew install git</code>, link: <a href="#" onClick={() => openUrl("https://git-scm.com/download/mac")}>git-scm.com</a> }) : OS === "linux" ? tx("Install it with your package manager, e.g. {cmd} ({more}).", { cmd: <code>sudo apt install git</code>, more: <a href="#" onClick={() => openUrl("https://git-scm.com/download/linux")}>{t("more")}</a> }) : <><a href="#" onClick={() => openUrl("https://git-scm.com/download/win")}>{t("Download Git for Windows")}</a>.</>}</div>
         ) : !st.isRepo ? (
           <div className="col">
             <div className="small muted">{t("Track versions and collaborate through GitHub, GitLab or Overleaf's Git integration.")}</div>
@@ -132,7 +132,7 @@ export default function GitPanel() {
                 {log.slice(0, 30).map((c) => (
                   <div key={c.hash} className="small" style={{ padding: "4px 0", borderBottom: "1px solid var(--border)" }}>
                     <div>{c.subject}</div>
-                    <div className="faint">{c.hash} · {c.author} · {new Date(c.date).toLocaleString()}</div>
+                    <div className="faint">{c.hash} · {c.author} · {new Date(c.date).toLocaleString(currentLocale())}</div>
                   </div>
                 ))}
               </>

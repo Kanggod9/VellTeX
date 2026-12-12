@@ -99,3 +99,16 @@ test("pluralCategories lists the forms each language needs for whole numbers", (
   assert.deepEqual(pluralCategories("cs"), ["few", "one", "other"]);
   assert.deepEqual(pluralCategories("ja"), ["other"]);
 });
+
+test("setLocale ignores stale async loads when switched rapidly, and checkCatalogs catches dropped plural placeholders", async () => {
+  const pJa = setLocale("ja");
+  const pEn = setLocale("en");
+  await Promise.all([pJa, pEn]);
+  assert.equal(currentLocale(), "en");
+  assert.equal(t("Settings"), "Settings");
+
+  const keys = new Map([["{n} file in {dir}|{n} files in {dir}", { plural: true, files: new Set(["a.tsx"]) }]]);
+  const bad = checkCatalogs(keys, [{ code: "de", file: "de.json", data: { "{n} file in {dir}|{n} files in {dir}": { one: "1 Datei", other: "Dateien in {dir}" } } }]).join("\n");
+  assert.match(bad, /missing \{dir\}/);
+  assert.match(bad, /missing \{n\}/);
+});

@@ -168,7 +168,10 @@ export function buildExtensions(settings: Settings, dark: boolean, hooks: Editor
   ];
 }
 
-const activeKeymap = new WeakMap<EditorView, string>();
+export function isVimEnabled(state: EditorState): boolean {
+  const cur = keymapC.get(state);
+  return !!cur && (!Array.isArray(cur) || cur.length > 0);
+}
 
 export function reconfigureAll(view: EditorView, settings: Settings, dark: boolean) {
   const x = settingsExtensions(settings, dark);
@@ -183,10 +186,10 @@ export function reconfigureAll(view: EditorView, settings: Settings, dark: boole
     visualC.reconfigure(x.visual),
     indentC.reconfigure(x.indent),
     activeLineC.reconfigure(x.activeLine),
+    phrasesC.reconfigure(editorPhrases()),
   ];
-  const prevKm = activeKeymap.get(view);
-  if (prevKm !== settings.editor.keymap) {
-    activeKeymap.set(view, settings.editor.keymap);
+  const wantVim = settings.editor.keymap === "vim";
+  if (isVimEnabled(view.state) !== wantVim) {
     effects.push(keymapC.reconfigure(x.keymap));
   }
   view.dispatch({ effects });

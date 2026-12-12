@@ -56,7 +56,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     if (!project) return;
     const timer = window.setInterval(() => {
       api.cloudStatus(project.path).then((c) =>
-        useStore.getState().project?.path === project.path && useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? t("{user} on {host}", { user: c.otherEditor.user, host: c.otherEditor.host }) : null } }),
+        useStore.getState().project?.path === project.path && useStore.setState({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? { user: c.otherEditor.user, host: c.otherEditor.host } : null } }),
       ).catch(() => {});
     }, 60_000);
     return () => window.clearInterval(timer);
@@ -200,7 +200,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
         <MenuButton label={t("Help")} items={helpMenu} />
         <div className="title" onClick={() => s.setDialog({ kind: "prompt", title: t("Rename project"), label: t("Project name"), value: project.meta.name, onOk: (name) => { if (name.trim()) s.updateMeta({ name: name.trim() }).catch((e) => s.toast(errMsg(e), "error")); } })}>
           {project.meta.name}
-          {otherEditor && <span className="chip" style={{ marginLeft: 8, color: "var(--warn)" }}>{t("Also open by {who}", { who: otherEditor })}</span>}
+          {otherEditor && <span className="chip" style={{ marginLeft: 8, color: "var(--warn)" }}>{t("Also open by {who}", { who: t("{user} on {host}", otherEditor) })}</span>}
           {s.cloud?.conflicts.length ? <span className="chip" style={{ marginLeft: 8, color: "var(--danger)" }} title={s.cloud.conflicts.join("\n")}>{tn("{n} sync conflict file", "{n} sync conflict files", s.cloud.conflicts.length)}</span> : null}
         </div>
         <button className={`btn ghost small ${s.showHistory ? "active" : ""}`} onClick={() => useStore.setState({ showHistory: !s.showHistory })}><HistoryIcon size={15} /> {t("History")}</button>

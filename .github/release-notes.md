@@ -1,11 +1,11 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.11
+### What's new in 0.1.12
 
-* **Double-click a word in the PDF to find that exact word in the source.** VellTeX used to jump only to the paragraph; it now selects the word itself in the editor, including words with accents, ligatures or hyphenation.
-* **Accurate word highlight in the PDF:** double-clicking a word now highlights the whole word, never part of it and never the space after it.
-* **The interface in 18 languages:** English, 简体中文, 日本語, 한국어, Français, Deutsch, Español, Português, Русский, Italiano, Čeština, Svenska, Türkçe, Norsk, Dansk, Nederlands, Polski and Suomi. VellTeX follows your system language; change it in **Settings → General → Interface language**. The switch is instant, with no restart.
-* **Tidier toolbars:** the PDF toolbar keeps the page number and zoom visible in a narrow pane and with long labels.
+* **Fixed in-app update install on macOS, Linux, and Windows:** fixed a Tauri state mismatch in `update_install` that caused clicking *Restart and update* in `0.1.10`/`0.1.11` to fail with a `.manage()` error, added a build-time linter rule to prevent unmanaged `State` regressions, and prevented background update checks from racing with manual downloads. *(If you are updating from 0.1.10 or 0.1.11, install 0.1.12 by hand once so future in-app updates work automatically.)*
+* **More accurate PDF exact-word sync & copying:** skips non-text arguments (`\cite`, `\href`, `\textcolor`, `\multicolumn`, `\hspace*`, optional short titles), preserves `\verb`/`\url`/verbatim blocks and `%` line-joins, improves OT1 accents (`\i`, `\~`, raised caps, zero-width combining marks, `l'école`), prevents off-line false-positive jumps, fixes Ctrl+C copying for ligatures/accents/curly quotes/split spans, fixes triple-click selection and rapid double-click races, and prevents the PDF zoom from collapsing to 20% while the Logs tab is open.
+* **Smoother editor & Vim mode:** PDF double-click no longer forces Vim Normal mode into Visual mode, Vim/default keymaps and CodeMirror phrases stay synced across all open tabs, word flashes clear cleanly on tab switch and replay on repeat clicks, and external CRLF reloads clamp cursor positions safely.
+* **Polished 18-language interface & MCP:** prevents stale async locale overwrites when switching languages quickly, reacts live to OS language changes in System mode, updates open Find/Replace panels and inline lint quick-fixes immediately on language switch, localizes remaining `OK`/`All`/Word Count/Git/History/macOS shortcut labels, validates `language` in MCP `update_settings`, and applies `open_file` cursor jumps synchronously on already-open files.
 
 ### Downloads
 

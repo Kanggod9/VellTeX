@@ -84,10 +84,21 @@ export function checkCatalogs(keys = collectKeys(), list = catalogs()) {
         for (const [c, v] of Object.entries(e)) {
           if (!cats.includes(c)) problems.push(`${file}: ${JSON.stringify(key)} has a "${c}" form, which ${code} does not use`);
           else if (typeof v === "string") {
-            // Every form may drop {n} (e.g. "one file"), but must not invent placeholders the English lacks.
-            const allowed = new Set([...placeholders(one).split(","), ...placeholders(other).split(","), "n"].filter(Boolean));
-            for (const p of placeholders(v).split(",").filter(Boolean)) {
+            // Every form may drop {n} (e.g. "one file"), but must not invent placeholders the English lacks
+            // and must keep every non-{n} placeholder that the English uses.
+            const onePh = placeholders(one).split(",").filter(Boolean);
+            const otherPh = placeholders(other).split(",").filter(Boolean);
+            const allowed = new Set([...onePh, ...otherPh, "n"]);
+            const required = new Set([...onePh, ...otherPh].filter((p) => p !== "n"));
+            const got = new Set(placeholders(v).split(",").filter(Boolean));
+            for (const p of got) {
               if (!allowed.has(p)) problems.push(`${file}: ${JSON.stringify(key)} "${c}" uses {${p}}, which the English does not have`);
+            }
+            for (const p of required) {
+              if (!got.has(p)) problems.push(`${file}: ${JSON.stringify(key)} "${c}" is missing {${p}}`);
+            }
+            if (c !== "one" && otherPh.includes("n") && !got.has("n")) {
+              problems.push(`${file}: ${JSON.stringify(key)} "${c}" is missing {n}`);
             }
           }
         }

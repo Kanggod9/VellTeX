@@ -353,7 +353,7 @@ pub async fn update_cancel(updates: State<'_, UpdateState>) -> CmdResult<bool> {
 #[tauri::command]
 pub async fn update_install<R: Runtime>(
     app: AppHandle<R>,
-    state: State<'_, crate::state::AppState>,
+    state: State<'_, std::sync::Arc<crate::state::AppState>>,
     updates: State<'_, UpdateState>,
 ) -> CmdResult<()> {
     let kind = install_kind();

@@ -41,12 +41,20 @@ let locale: Locale = "en";
 let catalog: Catalog = {};
 let plurals = new Intl.PluralRules("en");
 let version = 0;
+let loadSeq = 0;
 const listeners = new Set<() => void>();
 
 export const currentLocale = () => locale;
 
 /** The language to show for the `language` setting ("system" follows the system's preferred languages). */
-export function resolveLocale(setting: string | undefined, preferred: readonly string[] = globalThis.navigator?.languages ?? []): Locale {
+export function resolveLocale(
+  setting: string | undefined,
+  preferred: readonly string[] = globalThis.navigator?.languages?.length
+    ? globalThis.navigator.languages
+    : globalThis.navigator?.language
+      ? [globalThis.navigator.language]
+      : [],
+): Locale {
   if (setting && setting !== "system") {
     const hit = LANGUAGES.find((l) => l.code === setting);
     if (hit) return hit.code;
@@ -64,8 +72,10 @@ export function resolveLocale(setting: string | undefined, preferred: readonly s
 
 /** Switches the interface language; components using `useLocale()` re-render. */
 export async function setLocale(next: Locale): Promise<void> {
+  const seq = ++loadSeq;
   const load = loaders[`./locales/${next}.json`];
   const data = next === "en" || !load ? {} : await load();
+  if (seq !== loadSeq) return;
   catalog = data;
   locale = next;
   plurals = new Intl.PluralRules(next);
