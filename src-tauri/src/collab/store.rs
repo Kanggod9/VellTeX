@@ -179,6 +179,11 @@ impl SessionConfig {
         Self::all().into_iter().find(|c| crate::util::normalize_for_compare(Path::new(&c.root)) == want)
     }
 
+    /// Every saved session of this shared project on this computer.
+    pub fn of_share(share_id: &str) -> Vec<SessionConfig> {
+        Self::all().into_iter().filter(|c| c.share_id == share_id).collect()
+    }
+
     /// A saved session of this shared project whose folder still exists (already joined).
     #[cfg_attr(test, allow(dead_code))]
     pub fn find_share(share_id: &str) -> Option<SessionConfig> {
@@ -237,18 +242,27 @@ pub fn save_addrbook(dir: &Path, b: &HashMap<String, EndpointAddr>) -> anyhow::R
 // ---------------------------------------------------------------------------------- removals
 
 /// This computer was removed from a shared project. Kept apart from the session (which may be
-/// deleted along with the copy), so the app never syncs or joins that project again.
+/// deleted along with the copy), so the app never syncs that copy again and joins the project
+/// again only through an invite link made after the removal (as a new member).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovalRecord {
     pub share_id: String,
     pub project_name: String,
+    /// BLAKE3 of every invite secret the member list named before the removal: links made then
+    /// are refused here at once (they no longer work anyway; this also covers a co-host whose
+    /// list is out of date). Unknown for read-only members, who never see the list.
+    #[serde(default)]
+    pub old_invites: Vec<[u8; 32]>,
     pub root: String,
     pub at: i64,
     /// The host asked for this computer's copy to be deleted, and this folder may be (the one
     /// VellTeX made when joining). Deleted for good once `wiped`.
     pub wipe: Option<String>,
     pub wiped: bool,
+    /// Joined again since, through a new link (a deletion still pending goes on).
+    #[serde(default)]
+    pub readmitted: bool,
 }
 
 /// Where the removal records are kept (outside every session folder).
@@ -262,12 +276,14 @@ pub fn load_removals(file: &Path) -> Vec<RemovalRecord> {
     load_json(file.to_path_buf()).unwrap_or_default()
 }
 
-/// Add a record, or update the one for the same copy (a deletion order is never taken back).
+/// Add a record, or update the one for the same copy (a deletion order is never taken back). A
+/// copy joined again into the same folder and removed again gets a new record.
 pub fn note_removal(file: &Path, rec: RemovalRecord) -> anyhow::Result<()> {
     let _g = REMOVALS.lock();
     let mut all = load_removals(file);
     let same = |r: &RemovalRecord| r.share_id == rec.share_id && r.root == rec.root;
     match all.iter_mut().find(|r| same(r)) {
+        Some(r) if r.readmitted => *r = rec,
         Some(r) => {
             if r.wipe.is_none() {
                 r.wipe = rec.wipe;
@@ -290,9 +306,19 @@ pub fn mark_wiped(file: &Path, share_id: &str, root: &str) {
     let _ = save_json(file.to_path_buf(), &all);
 }
 
-/// Was this computer removed from that project?
+/// Was this computer removed from that project (and not invited back since)?
 pub fn removal(file: &Path, share_id: &str) -> Option<RemovalRecord> {
-    load_removals(file).into_iter().find(|r| r.share_id == share_id)
+    load_removals(file).into_iter().find(|r| r.share_id == share_id && !r.readmitted)
+}
+
+/// Joined the project again through a new link.
+pub fn mark_readmitted(file: &Path, share_id: &str) {
+    let _g = REMOVALS.lock();
+    let mut all = load_removals(file);
+    for r in all.iter_mut().filter(|r| r.share_id == share_id) {
+        r.readmitted = true;
+    }
+    let _ = save_json(file.to_path_buf(), &all);
 }
 
 /// Delete a removed member's copy for good. A link (symlink or junction) in its place is removed

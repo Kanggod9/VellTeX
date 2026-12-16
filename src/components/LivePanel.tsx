@@ -115,7 +115,7 @@ function MemberRow({ st, m, file, busy, act }: {
       )}
       {confirming && (
         <div className="col small" style={{ gap: 6, padding: 8, borderRadius: 6, background: "var(--warn-soft)" }}>
-          <span><b>Remove {m.name}?</b> They are disconnected, the project key is changed and they can never connect to or join this project again. {deleteCopy
+          <span><b>Remove {m.name}?</b> They are disconnected and the project key is changed. They can come back only through a new invite link, as a new member. {deleteCopy
             ? "Their copy in their Projects folder is deleted for good as soon as their VellTeX learns of the removal (a copy they saved elsewhere stays)."
             : "Their own copy of the files stays on their computer."}</span>
           {isHost && (

@@ -277,9 +277,15 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   removed member cannot read anything sent afterwards and is refused by everyone who has the new list
   (an editor is shown the signed version that removed it).
 * **Removal:** the removed member's app records it in `<local data>/collab/removed.json`
-  (`RemovalRecord`, kept even when the session is deleted): it never dials the project again, never
-  joins it again from any link, and answers anyone who still dials it with a refusal plus the signed
-  member-list versions the dialer lacks, so a member whose list is out of date drops it too. Only signed
+  (`RemovalRecord`, kept even when the session is deleted): it never dials the project again, and
+  answers anyone who still dials it with a refusal plus the signed member-list versions the dialer
+  lacks, so a member whose list is out of date drops it too. It joins the project again only through
+  an invite link made after the removal (by the host, or a co-host who may invite: the same right
+  as inviting anyone), and then as a new member: a new identity (the old one stays banned), a new
+  folder, the old copy left as a plain local copy. Links from before are dead (removal renews them)
+  and also refused by the app itself, from the invite hashes it saw (`RemovalRecord::old_invites`),
+  in case it reaches a co-host whose list is out of date; a removed read-only member, who never sees
+  the list, relies on the renewal alone. Only signed
   versions change a list; a peer's say-so never does. The host (only) can add a `WipeOrder` (signed by
   the host, kept in the member list for good) when removing someone: that member's app closes the
   project without saving and deletes the copy for good, together with its session and keys, but only

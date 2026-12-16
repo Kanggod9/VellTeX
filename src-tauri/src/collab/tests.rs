@@ -378,11 +378,12 @@ async fn restarts_and_what_a_removal_leaves() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!text(&droot.join("notes.tex")).contains("after the removal"), "nothing from Bo after its removal");
     assert!(!connected(&di, &droot, &bo_id));
-    // Bo's app keeps a record of the removal: no link lets it join again.
+    // Bo's app keeps a record of the removal: a link from before it is refused at once (even a
+    // co-host whose list is out of date would still accept it).
     let rec = store::removal(bo.removals.as_ref().unwrap(), &st(&bo, &broot).share_id).expect("recorded");
     assert!(rec.wipe.is_none() && broot.join("main.tex").exists(), "Bo keeps its copy");
-    let err = bo.join(&fresh, "Bo", &dir.join("bo-again")).await.expect_err("removed for good").to_string();
-    assert!(err.contains("cannot join it again"), "{err}");
+    let err = bo.join(&link, "Bo", &dir.join("bo-again")).await.expect_err("a link from before the removal").to_string();
+    assert!(err.contains("from before that"), "{err}");
 
     // Ann comes back and removes Di, who is online, and Cy, who is offline, and has both copies
     // deleted. Cy learns it (with the host's order) the next time it connects.
@@ -400,8 +401,8 @@ async fn restarts_and_what_a_removal_leaves() {
         wait_until("the deletion is recorded", || store::load_removals(file).iter().any(|r| r.root == root.to_string_lossy() && r.wiped)).await;
         assert!(SessionConfig::find(root).is_none(), "the session and its keys are gone too");
     }
-    let err = di.join(&fresh, "Di", &dir.join("di")).await.expect_err("removed for good").to_string();
-    assert!(err.contains("cannot join it again"), "{err}");
+    let err = di.join(&fresh, "Di", &dir.join("di")).await.expect_err("a link from before the removal").to_string();
+    assert!(err.contains("from before that"), "{err}");
     wait_until("the deletions are recorded by the host", || {
         let a = host.activity(&hroot);
         ["Di", "Cy"].iter().all(|n| a.iter().any(|e| e.action == "removed" && e.subject_name.as_deref() == Some(n) && e.detail.as_deref() == Some("copy-deleted")))
@@ -409,7 +410,49 @@ async fn restarts_and_what_a_removal_leaves() {
     .await;
     assert!(hroot.join("main.tex").exists(), "the host's project is untouched");
 
-    bo.stop(&broot, true).await.unwrap();
+    // Ann invites Bo again with an ordinary new link (a co-host who may invite could too): Bo
+    // joins as a new member (a new identity; the old one stays banned) and its old copy stays as
+    // a plain local copy.
+    let back = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let broot2 = bo.join(&back, "Bo", &dir.join("bo-again")).await.unwrap();
+    let s = st(&bo, &broot2);
+    assert_eq!(s.my_role, "editor");
+    assert_ne!(s.my_id, bo_id, "a new member");
+    assert_eq!(text(&broot2.join("main.tex")), text(&hroot.join("main.tex")));
+    assert!(broot.join("notes.tex").exists() && !bo.is_shared(&broot), "the old copy is a plain local copy now");
+    wait_until("Ann lists Bo again", || st(&host, &hroot).members.unwrap_or_default().iter().any(|m| m.id == s.my_id)).await;
+    assert!(host.running(&hroot).unwrap().latest().unwrap().is_banned(&bo_id), "the old identity stays banned");
+    std::fs::write(broot2.join("notes.tex"), "Bo is back.\n").unwrap();
+    wait_until("Bo's edit arrives", || text(&hroot.join("notes.tex")) == "Bo is back.\n").await;
+    assert!(store::removal(bo.removals.as_ref().unwrap(), &s.share_id).is_none(), "the record no longer blocks");
+
+    // Bo, back, is made a co-host who may invite: its links bring removed members back too. Di,
+    // whose copy was deleted, joins again into the same place.
+    host.set_role(&hroot, &s.my_id, MemberRole::CoHost).unwrap();
+    host.set_cohost_perms(&hroot, &s.my_id, CoHostPerms { invite: true, remove: false, roles: false }).unwrap();
+    wait_until("Bo may invite", || st(&bo, &broot2).my_perms.invite).await;
+    wait_until("the invite secrets reach Bo", || bo.running(&broot2).unwrap().invites.lock().is_some()).await;
+    let blink = bo.invite(&broot2, MemberRole::Editor).await.unwrap();
+    let droot2 = di.join(&blink, "Di", &dir.join("di")).await.unwrap();
+    assert_eq!(droot2, droot, "the same folder as the deleted copy");
+    assert_eq!(st(&di, &droot2).my_role, "editor");
+    assert_eq!(text(&droot2.join("notes.tex")), "Bo is back.\n");
+    // A deletion still on record (as if it had not finished) never takes the new copy.
+    let file = di.removals.as_ref().unwrap();
+    let mut recs = store::load_removals(file);
+    recs.iter_mut().for_each(|r| r.wiped = false);
+    std::fs::write(file, serde_json::to_string(&recs).unwrap()).unwrap();
+    assert!(di.finish_pending_wipes().is_empty());
+    assert!(droot2.join("main.tex").exists(), "the new copy stays");
+    // Removed a second time (the same folder again): blocked again.
+    let di2 = st(&di, &droot2).my_id;
+    host.remove_member(&hroot, &di2, false).unwrap();
+    wait_until("Di's app records the new removal", || store::removal(file, &s.share_id).is_some()).await;
+    let err = di.join(&blink, "Di", &dir.join("di")).await.expect_err("a link from before the removal").to_string();
+    assert!(err.contains("from before that"), "{err}");
+
+    di.stop(&droot2, true).await.unwrap();
+    bo.stop(&broot2, true).await.unwrap();
     host.stop(&hroot, true).await.unwrap();
 }
 

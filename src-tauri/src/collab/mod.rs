@@ -10,9 +10,10 @@
 //!   sync mode, and removed members, who are never accepted again.
 //! * **Keys:** every frame is also sealed with a project key; a new one is made whenever a member
 //!   is removed and handed only to the remaining members (`crypto.rs`).
-//! * **Removal:** a removed member's app records it for good (`store::RemovalRecord`), refuses
-//!   the project from then on and shows members with an out-of-date list the signed version that
-//!   removed it; the host may also have its copy deleted (`roster::WipeOrder`).
+//! * **Removal:** a removed member's app records it (`store::RemovalRecord`), refuses the
+//!   project from then on and shows members with an out-of-date list the signed version that
+//!   removed it; the host may also have its copy deleted (`roster::WipeOrder`). A new invite link
+//!   (from the host or a co-host who may invite) brings that person back, as a new member.
 //! * **Content:** a Yjs-compatible CRDT document holds every text file; binary files (figures)
 //!   are announced by BLAKE3 hash and transferred on request. Each computer compiles locally.
 //! * **Who did what:** every member signs its own operations; the records are merged.
@@ -157,13 +158,28 @@ impl Manager {
 
     /// Join a shared project from an invite link: creates a new project folder in `parent`,
     /// waits until a host or co-host admits this computer and the first sync is done, and
-    /// returns the folder.
+    /// returns the folder. Someone removed from the project needs a link made after that.
     pub async fn join(&self, ticket: &str, my_name: &str, parent: &Path) -> anyhow::Result<PathBuf> {
         let t = Ticket::decode(ticket)?;
         let share_hex = files::hex_encode(&t.share_id);
-        // Removed once: never again, whatever link is used.
-        if let Some(r) = store::removal(&self.removals(), &share_hex) {
-            anyhow::bail!("You were removed from “{}”, so you cannot join it again.", r.project_name);
+        // Removed once: back only through a link made after the removal (by the host or a co-host
+        // who may invite), and then as a new member: the old identity stays banned, a copy kept
+        // from before stays as a plain local copy.
+        let returning = match store::removal(&self.removals(), &share_hex) {
+            Some(r) if r.old_invites.contains(&roster::hash(&t.invite)) => {
+                anyhow::bail!("You were removed from “{}”. This invite link is from before that; ask for a new one.", r.project_name)
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if returning {
+            for old in SessionConfig::of_share(&share_hex).into_iter().filter(|c| c.gone.is_some()) {
+                let running = self.sessions.lock().remove(&key(Path::new(&old.root)));
+                if let Some(s) = running {
+                    s.stop().await;
+                }
+                forget(&old);
+            }
         }
         // Joined before (the link was opened twice): open that copy. (Tests run several members
         // of one project in one process.)
@@ -185,7 +201,7 @@ impl Manager {
         let root = crate::project::unique_dir(parent, &folder_name);
         std::fs::create_dir_all(&root)?;
         let cfg = SessionConfig {
-            share_id: share_hex,
+            share_id: share_hex.clone(),
             root: root.to_string_lossy().to_string(),
             project_name: t.project_name.clone(),
             my_name: session::clean_name(my_name),
@@ -254,7 +270,12 @@ impl Manager {
         }
         meta.name = t.project_name;
         meta.shell_escape = false;
+        // When this copy was made: a deletion ordered before (of an earlier copy) never takes it.
+        meta.created = store::now_ms();
         crate::project::write_meta(&root, &meta)?;
+        if returning {
+            store::mark_readmitted(&self.removals(), &share_hex);
+        }
         self.sessions.lock().insert(key(&root), s);
         Ok(root)
     }
@@ -335,7 +356,14 @@ impl Manager {
         let mut done = Vec::new();
         for r in store::load_removals(&file) {
             let Some(target) = r.wipe.as_deref().filter(|_| !r.wiped) else { continue };
-            if store::delete_copy(Path::new(target)).is_ok() {
+            // A project made in the same place after the removal (the old copy deleted by hand and
+            // the project joined again, say) is not the copy the host meant: leave it alone.
+            let path = Path::new(target);
+            if path.exists() && crate::project::read_meta(path).created > r.at {
+                store::mark_wiped(&file, &r.share_id, &r.root);
+                continue;
+            }
+            if store::delete_copy(path).is_ok() {
                 if let Some(cfg) = SessionConfig::find(Path::new(&r.root)) {
                     forget(&cfg);
                 }

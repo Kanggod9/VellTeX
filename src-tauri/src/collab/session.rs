@@ -639,22 +639,40 @@ impl Session {
         (in_place && cfg.host_id != self.me).then(|| root.to_path_buf())
     }
 
-    /// Removed from the project (`headline` says by whom). Recorded for good, so this computer
-    /// never syncs or joins the project again; with the host's order, the copy is deleted.
+    /// Removed from the project (`headline` says by whom). Recorded, so this copy never syncs
+    /// again and only a link made after the removal brings this computer back (as a new member);
+    /// with the host's order, the copy is deleted.
     pub(super) fn removed(self: &Arc<Self>, headline: &str, wipe: bool) {
         if self.gone().is_some() && !wipe {
             return;
         }
         let target = if wipe { self.wipe_target() } else { None };
+        // Invite links of the versions this member was in: links made then are refused later.
+        let old_invites: Vec<[u8; 32]> = match &*self.membership.lock() {
+            Membership::Member(chain) => {
+                let mut v: Vec<[u8; 32]> = Vec::new();
+                for r in chain.iter().map(|s| &s.roster).take_while(|r| !r.is_banned(&self.me)) {
+                    for h in [r.invite_hash, r.viewer_invite_hash] {
+                        if !v.contains(&h) {
+                            v.push(h);
+                        }
+                    }
+                }
+                v
+            }
+            _ => Vec::new(),
+        };
         let rec = {
             let cfg = self.cfg.lock();
             store::RemovalRecord {
                 share_id: cfg.share_id.clone(),
                 project_name: cfg.project_name.clone(),
+                old_invites,
                 root: cfg.root.clone(),
                 at: store::now_ms(),
                 wipe: target.as_ref().map(|t| t.to_string_lossy().to_string()),
                 wiped: false,
+                readmitted: false,
             }
         };
         if let Err(e) = store::note_removal(&self.removals, rec) {
