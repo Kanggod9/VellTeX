@@ -747,7 +747,7 @@ impl Session {
         }
     }
 
-    pub async fn stop(&self) {
+    pub async fn stop(self: &Arc<Self>) {
         if self.is_wiping() {
             return;
         }
@@ -873,11 +873,16 @@ impl Session {
     }
 
     /// Write pending files now (before a compile reads them).
-    pub fn flush(&self) {
+    pub fn flush(self: &Arc<Self>) {
         if self.is_wiping() {
             return;
         }
-        let written = self.core.lock().flush_writes();
+        let flushed = self.core.lock().flush_writes();
+        // Saves made here that the folder watcher had not taken in yet were merged first.
+        for fx in flushed.merged {
+            self.after(fx, None, ORIGIN_DISK, None);
+        }
+        let written = flushed.written;
         if written.is_empty() {
             return;
         }

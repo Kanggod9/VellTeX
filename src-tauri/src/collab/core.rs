@@ -69,6 +69,15 @@ pub struct Written {
     pub new: String,
 }
 
+/// What `Core::flush_writes` did.
+#[derive(Default)]
+pub struct Flushed {
+    pub written: Vec<Written>,
+    /// Saves made on this computer that were merged into the document before writing
+    /// (`ORIGIN_DISK` changes, to pass on like those the folder watcher reports).
+    pub merged: Vec<Effects>,
+}
+
 pub struct Core {
     pub root: PathBuf,
     doc: Doc,
@@ -78,6 +87,9 @@ pub struct Core {
     /// Hashes of what this process recently wrote per path, so the folder watcher's echo of our
     /// own writes is not taken in again (even when a newer version is already pending).
     recent: HashMap<String, Vec<(Instant, [u8; 32])>>,
+    /// Per shared text file, the text this process last wrote to or read from disk: the common
+    /// ancestor when the disk and the document both changed since (a 3-way merge keeps both).
+    base: HashMap<String, String>,
     pending_writes: BTreeSet<String>,
     /// Deleted here while the project was closed; awaiting the user's decision.
     held: BTreeSet<String>,
@@ -135,6 +147,7 @@ impl Core {
             meta,
             observed,
             recent: HashMap::new(),
+            base: HashMap::new(),
             pending_writes: BTreeSet::new(),
             held: BTreeSet::new(),
             on_disk: BTreeSet::new(),
@@ -224,11 +237,12 @@ impl Core {
             Effects::default()
         } else {
             let mut txn = self.doc.transact_mut_with(origin);
-            for rel in &on_disk {
-                self.ingest_in(&mut txn, rel);
-            }
+            let read: Vec<(&String, Option<String>)> = on_disk.iter().map(|rel| (rel, self.ingest_in(&mut txn, rel))).collect();
             let update = txn.encode_update_v1();
             drop(txn);
+            for (rel, disk) in read {
+                self.note_read(rel, disk);
+            }
             self.finish(Some(update))
         };
         let have: BTreeSet<&String> = on_disk.iter().collect();
@@ -340,9 +354,10 @@ impl Core {
             return fx;
         }
         let mut txn = self.doc.transact_mut_with(ORIGIN_DISK);
-        self.ingest_in(&mut txn, rel);
+        let disk = self.ingest_in(&mut txn, rel);
         let update = txn.encode_update_v1();
         drop(txn);
+        self.note_read(rel, disk);
         let fx = self.finish(Some(update));
         if !fx.changes.is_empty() {
             self.dirty = true;
@@ -350,32 +365,58 @@ impl Core {
         fx
     }
 
-    fn ingest_in(&self, txn: &mut TransactionMut, rel: &str) {
-        let Some(path) = files::resolve(&self.root, rel) else { return };
+    /// Take the disk's version of `rel` into the document. Returns the text read, if it is a text
+    /// file (pass it to `note_read` once the transaction is done).
+    fn ingest_in(&self, txn: &mut TransactionMut, rel: &str) -> Option<String> {
+        let path = files::resolve(&self.root, rel)?;
         match files::read(&path) {
             None => {
                 // A held file stays in the document until the user decides.
                 if !path.exists() && !self.held.contains(rel) && self.files.get(txn, rel).is_some() {
                     self.files.remove(txn, rel);
                 }
+                None
             }
-            Some(Content::Text(new)) => match self.files.get(txn, rel) {
-                Some(Out::YText(t)) => {
-                    let old = t.get_string(txn);
-                    apply_text_diff(txn, &t, &old, &new);
+            Some(Content::Text(new)) => {
+                match self.files.get(txn, rel) {
+                    Some(Out::YText(t)) => {
+                        let cur = t.get_string(txn);
+                        match self.base.get(rel) {
+                            // The document changed too since the disk was last read or written
+                            // (a collaborator's edit not written yet): only the disk's own
+                            // changes are taken in, so neither edit is lost.
+                            Some(base) if *base != cur => apply_disk_changes(txn, &t, base, &new, &cur),
+                            _ => apply_text_diff(txn, &t, &cur, &new),
+                        }
+                    }
+                    _ => {
+                        self.files.insert(txn, rel, TextPrelim::new(new.clone()));
+                    }
                 }
-                _ => {
-                    self.files.insert(txn, rel, TextPrelim::new(new));
-                }
-            },
+                Some(new)
+            }
             Some(Content::Binary { hash, size }) => {
                 let r = files::blob_ref(&hash, size);
                 let same = matches!(self.files.get(txn, rel), Some(Out::Any(yrs::Any::String(s))) if *s == *r);
                 if !same {
                     self.files.insert(txn, rel, r);
                 }
+                None
             }
         }
+    }
+
+    /// After `ingest_in`: remember what the disk held, and write the document back if the merge
+    /// left it different (it carries a collaborator's edit too).
+    fn note_read(&mut self, rel: &str, disk: Option<String>) {
+        let Some(disk) = disk else {
+            self.base.remove(rel);
+            return;
+        };
+        if self.text(rel).is_some_and(|t| t != disk) {
+            self.pending_writes.insert(rel.to_string());
+        }
+        self.base.insert(rel.to_string(), disk);
     }
 
     /// Collect the changes the observer saw and carry them out on disk.
@@ -410,6 +451,7 @@ impl Core {
                         self.pending_writes.insert(c.path.clone());
                     }
                     Some(Entry::Binary(hash, _)) => {
+                        self.base.remove(&c.path);
                         let have = files::resolve(&self.root, &c.path)
                             .and_then(|p| std::fs::read(p).ok())
                             .is_some_and(|b| *blake3::hash(&b).as_bytes() == hash);
@@ -419,6 +461,7 @@ impl Core {
                     }
                     None => {
                         self.pending_writes.remove(&c.path);
+                        self.base.remove(&c.path);
                         if let Some(p) = files::resolve(&self.root, &c.path) {
                             files::remove(&p, self.use_trash);
                         }
@@ -451,21 +494,34 @@ impl Core {
         !self.pending_writes.is_empty()
     }
 
-    /// Write text files changed by collaborators (or the editor) to disk.
-    pub fn flush_writes(&mut self) -> Vec<Written> {
+    /// Write text files changed by collaborators (or the editor) to disk. A file saved on this
+    /// computer since it was last read or written (by another program, before the folder watcher
+    /// took the save in) is not overwritten: the save is merged into the document first, and that
+    /// change is returned in `merged` to pass on like any change read from disk.
+    pub fn flush_writes(&mut self) -> Flushed {
         let pending = std::mem::take(&mut self.pending_writes);
-        let mut written = Vec::new();
+        let mut out = Flushed::default();
         for rel in pending {
             if self.held.contains(&rel) {
                 continue;
             }
-            let Some(text) = self.text(&rel) else { continue };
             let Some(path) = files::resolve(&self.root, &rel) else { continue };
             let old = std::fs::read(&path).ok();
+            if !self.read_only
+                && old.as_deref().is_some_and(|b| self.base.get(&rel).is_some_and(|base| base.as_bytes() != b))
+            {
+                // `ingest_path` ignores the disk if it holds one of our own recent writes.
+                let fx = self.ingest_path(&rel);
+                if fx.changed || !fx.changes.is_empty() {
+                    out.merged.push(fx);
+                }
+            }
+            let Some(text) = self.text(&rel) else { continue };
             if old.as_deref() == Some(text.as_bytes()) {
                 if self.on_disk.insert(rel.clone()) {
                     self.manifest_dirty = true;
                 }
+                self.base.insert(rel.clone(), text);
                 continue;
             }
             let h = *blake3::hash(text.as_bytes()).as_bytes();
@@ -474,10 +530,12 @@ impl Core {
                 if self.on_disk.insert(rel.clone()) {
                     self.manifest_dirty = true;
                 }
-                written.push(Written { path: rel, old: old.and_then(|b| String::from_utf8(b).ok()), new: text });
+                self.pending_writes.remove(&rel);
+                self.base.insert(rel.clone(), text.clone());
+                out.written.push(Written { path: rel, old: old.and_then(|b| String::from_utf8(b).ok()), new: text });
             }
         }
-        written
+        out
     }
 
     /// Content of a binary file this computer has, for a peer that asks for it by hash.
@@ -617,6 +675,80 @@ fn apply_text_diff(txn: &mut TransactionMut, text: &yrs::TextRef, old: &str, new
     }
 }
 
+/// 3-way merge: apply the edits that turned `base` into `disk` to `text`, whose content `cur`
+/// also changed since `base` (a collaborator's edit). Both survive, as if they had been made
+/// concurrently: characters `disk` deleted are deleted where `cur` still has them, and text
+/// `disk` inserted goes after the nearest preceding character of `base` that `cur` kept.
+fn apply_disk_changes(txn: &mut TransactionMut, text: &yrs::TextRef, base: &str, disk: &str, cur: &str) {
+    if base == disk {
+        return;
+    }
+    enum Edit {
+        /// (char position in `cur`, text)
+        Insert(usize, String),
+        /// (char position in `cur`, char count)
+        Delete(usize, usize),
+    }
+    /// Delete the characters of `base[from..from + len]` that `cur` still has, as runs.
+    fn delete(at: &[Option<usize>], from: usize, len: usize, edits: &mut Vec<Edit>) {
+        let mut run: Option<(usize, usize)> = None;
+        for j in at[from..from + len].iter().flatten().copied() {
+            match run {
+                Some((s, n)) if s + n == j => run = Some((s, n + 1)),
+                _ => {
+                    if let Some((s, n)) = run {
+                        edits.push(Edit::Delete(s, n));
+                    }
+                    run = Some((j, 1));
+                }
+            }
+        }
+        if let Some((s, n)) = run {
+            edits.push(Edit::Delete(s, n));
+        }
+    }
+    let timeout = Duration::from_millis(300);
+    // Where each character of `base` is in `cur` (None: deleted there).
+    let mut at: Vec<Option<usize>> = vec![None; base.chars().count()];
+    for op in similar::TextDiff::configure().timeout(timeout).diff_chars(base, cur).ops() {
+        if let similar::DiffOp::Equal { old_index, new_index, len } = *op {
+            for k in 0..len {
+                at[old_index + k] = Some(new_index + k);
+            }
+        }
+    }
+    // Where text inserted before character `i` of `base` goes in `cur`.
+    let mut gap = Vec::with_capacity(at.len() + 1);
+    gap.push(0);
+    for (i, a) in at.iter().enumerate() {
+        gap.push(a.map_or(gap[i], |j| j + 1));
+    }
+    let disk_chars: Vec<char> = disk.chars().collect();
+    let chunk = |from: usize, len: usize| -> String { disk_chars[from..from + len].iter().collect() };
+    // In increasing order of position in `cur` (an insertion before a deletion at the same spot).
+    let mut edits = Vec::new();
+    for op in similar::TextDiff::configure().timeout(timeout).diff_chars(base, disk).ops() {
+        match *op {
+            similar::DiffOp::Equal { .. } => {}
+            similar::DiffOp::Delete { old_index, old_len, .. } => delete(&at, old_index, old_len, &mut edits),
+            similar::DiffOp::Insert { old_index, new_index, new_len } => edits.push(Edit::Insert(gap[old_index], chunk(new_index, new_len))),
+            similar::DiffOp::Replace { old_index, old_len, new_index, new_len } => {
+                edits.push(Edit::Insert(gap[old_index], chunk(new_index, new_len)));
+                delete(&at, old_index, old_len, &mut edits);
+            }
+        }
+    }
+    // Byte offset of every char boundary of `cur`; apply from the end so they stay valid.
+    let mut bounds: Vec<u32> = cur.char_indices().map(|(i, _)| i as u32).collect();
+    bounds.push(cur.len() as u32);
+    for e in edits.iter().rev() {
+        match *e {
+            Edit::Insert(p, ref s) => text.insert(txn, bounds[p], s),
+            Edit::Delete(p, n) => text.remove_range(txn, bounds[p], bounds[p + n] - bounds[p]),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,7 +800,7 @@ mod tests {
         b.use_trash = false;
         let fx = b.apply_update(&a.diff(&b.state_vector()).unwrap(), "peer:a").unwrap();
         assert_eq!(fx.need_blobs.len(), 1);
-        let w = b.flush_writes();
+        let w = b.flush_writes().written;
         assert_eq!(w.len(), 1);
         assert_eq!((w[0].path.as_str(), w[0].old.as_deref()), ("main.tex", None));
         assert_eq!(std::fs::read_to_string(rb.join("main.tex")).unwrap(), "\\documentclass{article}\n");
@@ -685,7 +817,7 @@ mod tests {
         assert_eq!(fx.changes[0].kind, ChangeKind::Edited);
         let fx = a.apply_update(fx.update.as_ref().unwrap(), "peer:b").unwrap();
         assert_eq!(fx.changes[0].origin, "peer:b");
-        let w = a.flush_writes();
+        let w = a.flush_writes().written;
         assert_eq!(w[0].old.as_deref(), Some("\\documentclass{article}\n"), "the old text is kept for local history");
         assert_eq!(std::fs::read_to_string(ra.join("main.tex")).unwrap(), "\\documentclass{article}\n% from B\n");
 
@@ -714,6 +846,79 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ra);
         let _ = std::fs::remove_dir_all(&rb);
+    }
+
+    #[test]
+    fn disk_save_racing_a_remote_edit_keeps_both() {
+        let (ra, rb) = (tmp("race-a"), tmp("race-b"));
+        let base = "\\begin{document}\nHello.\n\\end{document}\n";
+        std::fs::write(ra.join("main.tex"), base).unwrap();
+        let mut a = Core::new(&ra, None).unwrap();
+        a.import_folder(ORIGIN_INIT, None);
+        let mut b = Core::new(&rb, None).unwrap();
+        b.apply_update(&a.full_state(), "peer:a").unwrap();
+        b.flush_writes();
+
+        // B's edit R reaches A (its write to disk is pending) ...
+        let with_r = "\\begin{document}\nHello.\nRemote line.\n\\end{document}\n";
+        std::fs::write(rb.join("main.tex"), with_r).unwrap();
+        let r = b.ingest_path("main.tex").update.unwrap();
+        a.apply_update(&r, "peer:b").unwrap();
+        // ... just as another program saves A's file with a local edit L, before the folder
+        // watcher takes it in.
+        let with_l = "% local\n\\begin{document}\nHello, world.\n\\end{document}\n";
+        std::fs::write(ra.join("main.tex"), with_l).unwrap();
+        let both = "% local\n\\begin{document}\nHello, world.\nRemote line.\n\\end{document}\n";
+        let f = a.flush_writes();
+        assert_eq!(f.merged.len(), 1, "the save is merged instead of overwritten");
+        assert!(f.merged[0].changes.iter().any(|c| c.origin == ORIGIN_DISK && c.kind == ChangeKind::Edited));
+        assert_eq!(f.written[0].old.as_deref(), Some(with_l), "local history gets the save");
+        assert_eq!(a.text("main.tex").unwrap(), both);
+        assert_eq!(std::fs::read_to_string(ra.join("main.tex")).unwrap(), both);
+        // The watcher's later look at the file is the echo of A's own write.
+        assert!(a.ingest_path("main.tex").update.is_none());
+        // L reaches B as an ordinary change from A's disk.
+        b.apply_update(f.merged[0].update.as_ref().unwrap(), "peer:a").unwrap();
+        b.flush_writes();
+        assert_eq!(std::fs::read_to_string(rb.join("main.tex")).unwrap(), both);
+
+        // The other order: the watcher takes a save in while a remote edit is still pending.
+        // Only the save's own changes are taken in, the remote edit is not undone.
+        std::fs::write(rb.join("main.tex"), format!("{both}% R2\n")).unwrap();
+        let r2 = b.ingest_path("main.tex").update.unwrap();
+        a.apply_update(&r2, "peer:b").unwrap();
+        std::fs::write(ra.join("main.tex"), both.replace("% local", "% local, edited")).unwrap();
+        let fx = a.ingest_path("main.tex");
+        let all = "% local, edited\n\\begin{document}\nHello, world.\nRemote line.\n\\end{document}\n% R2\n";
+        assert_eq!(a.text("main.tex").unwrap(), all);
+        b.apply_update(fx.update.as_ref().unwrap(), "peer:a").unwrap();
+        assert_eq!(b.text("main.tex").unwrap(), all);
+        assert!(a.flush_writes().merged.is_empty());
+        assert_eq!(std::fs::read_to_string(ra.join("main.tex")).unwrap(), all);
+
+        let _ = std::fs::remove_dir_all(&ra);
+        let _ = std::fs::remove_dir_all(&rb);
+    }
+
+    #[test]
+    fn three_way_merge_of_disk_changes() {
+        let merge = |base: &str, disk: &str, cur: &str| {
+            let d = Doc::new();
+            let t = d.get_or_insert_text("t");
+            t.insert(&mut d.transact_mut(), 0, cur);
+            apply_disk_changes(&mut d.transact_mut(), &t, base, disk, cur);
+            let txn = d.transact();
+            t.get_string(&txn)
+        };
+        // Edits in different places.
+        assert_eq!(merge("abc def ghi", "abc DEF ghi", "αβ abc def ghi!"), "αβ abc DEF ghi!");
+        // Both delete the same text.
+        assert_eq!(merge("one two three", "one three", "one three!"), "one three!");
+        // Both insert at the same spot: both insertions stay.
+        assert_eq!(merge("ab", "aXb", "aYb"), "aXYb");
+        // No change on disk, or no other change in the document.
+        assert_eq!(merge("same", "same", "same + more"), "same + more");
+        assert_eq!(merge("x\ny\n", "x\nz\n", "x\ny\n"), "x\nz\n");
     }
 
     #[test]
@@ -749,14 +954,14 @@ mod tests {
         std::fs::write(rb.join("keep.tex"), "keep.tex\nedited by B\n").unwrap();
         let fx_b = b.ingest_path("keep.tex");
         a.apply_update(fx_b.update.as_ref().unwrap(), "peer:b").unwrap();
-        assert!(a.flush_writes().is_empty());
+        assert!(a.flush_writes().written.is_empty());
         assert!(!ra.join("keep.tex").exists());
         // The watcher noticing the missing file does not delete it for everyone either.
         assert!(a.ingest_path("keep.tex").update.is_none());
 
         // Restore one (with B's edit), delete the other for everyone.
         a.resolve_deletion("keep.tex", true).unwrap();
-        assert_eq!(a.flush_writes()[0].path, "keep.tex");
+        assert_eq!(a.flush_writes().written[0].path, "keep.tex");
         assert_eq!(std::fs::read_to_string(ra.join("keep.tex")).unwrap(), "keep.tex\nedited by B\n");
         let fx = a.resolve_deletion("drop.tex", false).unwrap();
         assert!(fx.changes.iter().any(|c| c.path == "drop.tex" && c.kind == ChangeKind::Removed && c.origin == ORIGIN_RESOLVE));

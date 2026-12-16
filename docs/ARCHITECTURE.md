@@ -297,6 +297,10 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   Rust owns the document and the disk; the window keeps a mirror `Y.Doc` bound to CodeMirror with
   `y-codemirror.next` and never saves shared files. Read-only members' updates are never applied; their
   folder mirrors the document (local changes are put back) and their editor is read-only.
+* **Saves by other programs:** taken in as a 3-way merge against the text the session last wrote to or
+  read from that file (`Core::base`): only the disk's own changes are applied to the document, so a save
+  that races a collaborator's edit keeps both. Before writing a file, `flush_writes` takes in a save the
+  folder watcher has not reported yet instead of overwriting it.
 * **Offline deletions:** `manifest.json` lists shared files that were on disk; on resume, a file the
   document has, the manifest lists and the disk lacks was deleted while the project was closed and is
   *held* (not written, not deleted for everyone) until the user restores it or deletes it for everyone.
@@ -318,9 +322,6 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   record and the deletion are enforced by VellTeX itself: a copy made outside VellTeX, or a modified
   app, keeps what it already had (nothing sent after the removal is readable to it). With the relay
   off, a member whose IP address changed (another network) is found again only through another member.
-  A shared file saved by another program at the very moment a collaborator's edit to that file arrives
-  (before the folder watcher took the save in) gets the collaborator's version and loses the save;
-  edits made in VellTeX's editor never go through the disk and are not affected.
 
 ## Implementation notes (learned while testing)
 
