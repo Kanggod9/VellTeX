@@ -124,6 +124,31 @@ async function bindCollab(path: string): Promise<boolean> {
         get().toast("You can edit this shared project again.", "success");
       }
     },
+    wiped: (detail) => {
+      if (get().project?.path !== path) return;
+      discardProject(path).then(() => get().setDialog({ kind: "report", title: "Removed from the project", intro: detail, items: [] }));
+    },
+  });
+}
+
+/** Close a shared project whose copy the host had deleted: unsaved changes are dropped and
+ *  nothing is written to its folder (VellTeX deletes it a moment later). */
+function discardProject(path: string) {
+  const { getState: get, setState: set } = useStore;
+  return changeProject(async () => {
+    if (get().project?.path !== path) return;
+    window.clearTimeout(autoTimer);
+    ++compileSeq;
+    await api.cancelCompile(path).catch(() => {});
+    closeAllDocs();
+    clearIndex();
+    setWindowTitle("VellTeX");
+    set({
+      project: null, view: "dashboard", openFiles: [], activeFile: null, tree: null, cloud: null,
+      showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
+      compile: { running: false, stage: "", result: null, pdfData: null, pdfPath: null, pdfVersion: 0, pending: false, lastStart: 0, preambleCache: "off", compiledDirtyTick: -1 },
+    });
+    await api.closeProject(path).catch(() => {});
   });
 }
 

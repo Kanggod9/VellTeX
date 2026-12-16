@@ -10,6 +10,9 @@
 //!   sync mode, and removed members, who are never accepted again.
 //! * **Keys:** every frame is also sealed with a project key; a new one is made whenever a member
 //!   is removed and handed only to the remaining members (`crypto.rs`).
+//! * **Removal:** a removed member's app records it for good (`store::RemovalRecord`), refuses
+//!   the project from then on and shows members with an out-of-date list the signed version that
+//!   removed it; the host may also have its copy deleted (`roster::WipeOrder`).
 //! * **Content:** a Yjs-compatible CRDT document holds every text file; binary files (figures)
 //!   are announced by BLAKE3 hash and transferred on request. Each computer compiles locally.
 //! * **Who did what:** every member signs its own operations; the records are merged.
@@ -32,7 +35,7 @@ mod tests;
 use parking_lot::{Mutex, RwLock};
 use proto::{RelayChoice, Ticket};
 use roster::{CoHostPerms, MemberRole, Roster, SyncMode, ViewerPerms};
-use session::{Events, Link, NoEvents, Session, Status};
+use session::{Events, Link, NoEvents, Session, SessionOpts, Status};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,11 +47,13 @@ pub struct Manager {
     events: RwLock<Arc<dyn Events>>,
     /// Move files deleted by collaborators to the trash (off in tests).
     pub use_trash: bool,
+    /// Where removals are recorded (`None`: `store::removals_file()`; tests give each member its own).
+    pub removals: Option<PathBuf>,
 }
 
 impl Default for Manager {
     fn default() -> Self {
-        Manager { sessions: Mutex::new(HashMap::new()), events: RwLock::new(Arc::new(NoEvents)), use_trash: true }
+        Manager { sessions: Mutex::new(HashMap::new()), events: RwLock::new(Arc::new(NoEvents)), use_trash: true, removals: None }
     }
 }
 
@@ -66,8 +71,22 @@ impl Manager {
         self.events.read().clone()
     }
 
+    fn removals(&self) -> PathBuf {
+        self.removals.clone().unwrap_or_else(store::removals_file)
+    }
+
+    fn opts(&self) -> SessionOpts {
+        SessionOpts { use_trash: self.use_trash, removals: self.removals() }
+    }
+
     pub fn running(&self, root: &Path) -> Option<Arc<Session>> {
-        self.sessions.lock().get(&key(root)).cloned()
+        let mut all = self.sessions.lock();
+        let k = key(root);
+        // A copy being deleted (the host removed this member and asked for it) is gone.
+        if all.get(&k).is_some_and(|s| s.is_wiping()) {
+            all.remove(&k);
+        }
+        all.get(&k).cloned()
     }
 
     fn session(&self, root: &Path) -> anyhow::Result<Arc<Session>> {
@@ -106,6 +125,8 @@ impl Manager {
             entry: Vec::new(),
             created: store::now_ms(),
             gone: None,
+            port: None,
+            joined_into: None,
         };
         let secrets = Secrets {
             endpoint,
@@ -119,7 +140,7 @@ impl Manager {
         let started = async {
             secrets.save(&cfg.dir(), &cfg.account())?;
             store::save_rosters(&cfg.dir(), &[genesis])?;
-            Session::start(cfg.clone(), secrets, self.events(), self.use_trash).await
+            Session::start(cfg.clone(), secrets, self.events(), self.opts()).await
         };
         let s = match started.await {
             Ok(s) => s,
@@ -140,6 +161,10 @@ impl Manager {
     pub async fn join(&self, ticket: &str, my_name: &str, parent: &Path) -> anyhow::Result<PathBuf> {
         let t = Ticket::decode(ticket)?;
         let share_hex = files::hex_encode(&t.share_id);
+        // Removed once: never again, whatever link is used.
+        if let Some(r) = store::removal(&self.removals(), &share_hex) {
+            anyhow::bail!("You were removed from “{}”, so you cannot join it again.", r.project_name);
+        }
         // Joined before (the link was opened twice): open that copy. (Tests run several members
         // of one project in one process.)
         #[cfg(not(test))]
@@ -169,6 +194,8 @@ impl Manager {
             entry: t.entry.clone(),
             created: store::now_ms(),
             gone: None,
+            port: None,
+            joined_into: Some(parent.to_string_lossy().to_string()),
         };
         let secrets = Secrets { endpoint: crypto::random(), handshake: t.handshake, content: BTreeMap::new(), invites: None, join_invite: Some(t.invite) };
         let cleanup = |cfg: &SessionConfig| {
@@ -178,7 +205,7 @@ impl Manager {
         let started = async {
             cfg.save()?;
             secrets.save(&cfg.dir(), &cfg.account())?;
-            Session::start(cfg.clone(), secrets, self.events(), self.use_trash).await
+            Session::start(cfg.clone(), secrets, self.events(), self.opts()).await
         };
         let s = match started.await {
             Ok(s) => s,
@@ -239,7 +266,7 @@ impl Manager {
         }
         let Some(cfg) = SessionConfig::find(root) else { return Ok(None) };
         let secrets = Secrets::load(&cfg.dir(), &cfg.account())?;
-        let s = Session::start(cfg, secrets, self.events(), self.use_trash).await?;
+        let s = Session::start(cfg, secrets, self.events(), self.opts()).await?;
         s.record(store::Op { action: "online", ..Default::default() });
         self.sessions.lock().insert(key(root), s.clone());
         Ok(Some(s.status()))
@@ -294,10 +321,29 @@ impl Manager {
         Ok(s.status())
     }
 
-    pub fn remove_member(&self, root: &Path, id: &str) -> anyhow::Result<Status> {
+    /// Remove a member; with `delete_copy` (host only), its app also deletes its copy.
+    pub fn remove_member(&self, root: &Path, id: &str, delete_copy: bool) -> anyhow::Result<Status> {
         let s = self.session(root)?;
-        s.remove_member(id)?;
+        s.remove_member(id, delete_copy)?;
         Ok(s.status())
+    }
+
+    /// Copies the host had deleted that could not be deleted then (files were in use): try again
+    /// (at start, before any project is opened). Returns the project folders deleted now.
+    pub fn finish_pending_wipes(&self) -> Vec<PathBuf> {
+        let file = self.removals();
+        let mut done = Vec::new();
+        for r in store::load_removals(&file) {
+            let Some(target) = r.wipe.as_deref().filter(|_| !r.wiped) else { continue };
+            if store::delete_copy(Path::new(target)).is_ok() {
+                if let Some(cfg) = SessionConfig::find(Path::new(&r.root)) {
+                    forget(&cfg);
+                }
+                store::mark_wiped(&file, &r.share_id, &r.root);
+                done.push(PathBuf::from(&r.root));
+            }
+        }
+        done
     }
 
     pub fn set_role(&self, root: &Path, id: &str, role: MemberRole) -> anyhow::Result<Status> {

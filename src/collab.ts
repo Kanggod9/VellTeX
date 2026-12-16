@@ -43,6 +43,8 @@ export interface CollabStatus {
   /** e.g. "X25519MLKEM768" */
   keyExchange: string;
   keyEpoch: number; rosterVersion: number;
+  /** UDP port of this project on this computer (the same after every restart). */
+  port: number | null;
 }
 export interface ActivityEntry {
   actor: string; seq: number; ts: number; until: number; name: string;
@@ -62,7 +64,8 @@ export const collabApi = {
   awareness: (path: string, update: string) => invoke<void>("collab_awareness", { path, update }),
   invite: (path: string, role: "editor" | "viewer") => invoke<string>("collab_invite", { path, role }),
   renewInvites: (path: string) => invoke<CollabStatus>("collab_renew_invites", { path }),
-  removeMember: (path: string, id: string) => invoke<CollabStatus>("collab_remove_member", { path, id }),
+  /** `deleteCopy` (host only): the removed member's app also deletes its copy of the project. */
+  removeMember: (path: string, id: string, deleteCopy = false) => invoke<CollabStatus>("collab_remove_member", { path, id, deleteCopy }),
   setRole: (path: string, id: string, role: Exclude<MemberRole, "host">) => invoke<CollabStatus>("collab_set_role", { path, id, role }),
   setCoHostPerms: (path: string, id: string, perms: CoHostPerms) => invoke<CollabStatus>("collab_set_cohost_perms", { path, id, perms }),
   setViewerPerms: (path: string, perms: ViewerPerms) => invoke<CollabStatus>("collab_set_viewer_perms", { path, perms }),
@@ -154,6 +157,9 @@ export interface CollabHooks {
   remoteEdit: () => void;
   /** This member became read-only, or could edit again. */
   readOnlyChanged: (readOnly: boolean) => void;
+  /** The host removed this member and had this copy deleted: close the project without saving
+   *  (nothing may be written to its folder any more). `detail` says who removed it. */
+  wiped: (detail: string) => void;
 }
 let hooks: CollabHooks | null = null;
 
@@ -188,6 +194,14 @@ async function ensureListeners() {
   });
   await listen<{ root: string; paths: string[] }>("collab-files", (e) => {
     if (live && samePath(e.payload.root, live.root)) hooks?.filesWritten(e.payload.paths);
+  });
+  await listen<{ root: string; detail: string; done: boolean }>("collab-wiped", (e) => {
+    // Deleted: the projects page lists it no more.
+    if (e.payload.done) window.dispatchEvent(new Event("vt-projects-changed"));
+    if (e.payload.done || !live || !samePath(e.payload.root, live.root)) return;
+    const h = hooks;
+    detachCollab();
+    h?.wiped(e.payload.detail);
   });
   await listen<{ root: string; update: string }>("collab-awareness", (e) => {
     if (live && samePath(e.payload.root, live.root)) {
@@ -410,7 +424,7 @@ export function activityText(e: ActivityEntry): string {
     case "offline": return "went offline";
     case "left": return "left the project";
     case "admitted": return `admitted ${who}${e.detail ? ` as ${e.detail === "viewer" ? "read-only member" : roleLabel(e.detail)}` : ""}`;
-    case "removed": return `removed ${who}`;
+    case "removed": return `removed ${who}${e.detail === "copy-deleted" ? " and had their copy deleted" : ""}`;
     case "role": return `changed ${who} to ${roleLabel(e.detail ?? "")}`;
     case "cohost-perms": return `changed ${who}'s co-host permissions (${listText(e.detail, { invite: "invite", remove: "remove", roles: "manage read-only" })})`;
     case "viewer-perms": return `changed what read-only members see (${listText(e.detail, { activity: "activity record", members: "member list" })})`;

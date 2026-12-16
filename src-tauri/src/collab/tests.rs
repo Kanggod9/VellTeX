@@ -1,7 +1,9 @@
 //! Several members of one project in one process, connected directly over this computer's
 //! network interfaces (relay off), exercising the whole path: invites, admission, text and binary
 //! sync, read-only members, the mesh while the host is offline, co-hosts, removal with a new
-//! project key, the sync modes, files deleted while a project was closed, and refusals.
+//! project key, the sync modes, files deleted while a project was closed, refusals, restarts with
+//! the relay off, and what a removal leaves behind (records, proof for out-of-date members,
+//! copies the host had deleted).
 
 use super::proto::{RelayChoice, Ticket};
 use super::roster::{CoHostPerms, MemberRole, SyncMode, ViewerPerms};
@@ -35,8 +37,20 @@ async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// One member's computer (its own record of removals).
 fn manager() -> Manager {
-    Manager { use_trash: false, ..Default::default() }
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let removals = store::collab_dir().join(format!("removed-{n}.json"));
+    Manager { use_trash: false, removals: Some(removals), ..Default::default() }
+}
+
+fn port(m: &Manager, root: &Path) -> u16 {
+    m.running(root).expect("running").endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).expect("an IPv4 socket").port()
+}
+
+fn connected(m: &Manager, root: &Path, id: &str) -> bool {
+    m.running(root).is_some_and(|s| s.peers.lock().contains_key(id))
 }
 
 fn st(m: &Manager, root: &Path) -> Status {
@@ -180,6 +194,8 @@ async fn mesh_viewers_cohosts_and_removal() {
     let cy_id = st(&vw, &vroot).my_id;
     host.set_role(&hroot, &cy_id, MemberRole::Editor).unwrap();
     wait_until("Cy can edit", || st(&vw, &vroot).my_role == "editor").await;
+    // (Cy edits the text it has: Bo's edit reaches Cy through Ann, who was offline.)
+    wait_until("Cy has Bo's edit", || text(&vroot.join("notes.tex")).contains("while Ann is away")).await;
     std::fs::write(vroot.join("notes.tex"), "Notes.\nWritten while Ann is away.\nCy was here.\n").unwrap();
     wait_until("Cy's edit arrives", || text(&hroot.join("notes.tex")).contains("Cy was here.")).await;
     host.set_role(&hroot, &cy_id, MemberRole::Viewer).unwrap();
@@ -197,7 +213,9 @@ async fn mesh_viewers_cohosts_and_removal() {
     .await;
     assert!(ed.invite(&eroot, MemberRole::Editor).await.is_err(), "no invite permission");
     assert!(ed.set_mode(&eroot, SyncMode::HostOnly).is_err(), "only the host changes the mode");
-    let s = ed.remove_member(&eroot, &di_id).unwrap();
+    let err = ed.remove_member(&eroot, &di_id, true).expect_err("only the host deletes copies").to_string();
+    assert!(err.contains("Only the host"), "{err}");
+    let s = ed.remove_member(&eroot, &di_id, false).unwrap();
     assert_eq!(s.key_epoch, 2);
     wait_until("Di is removed", || matches!(st(&fe, &froot).link, Link::Removed { .. })).await;
     let Link::Removed { detail } = st(&fe, &froot).link else { unreachable!() };
@@ -304,6 +322,95 @@ async fn modes_offline_deletions_and_leaving() {
     for (m, r) in [(&co, &croot), (&host, &hroot)] {
         m.stop(r, true).await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarts_and_what_a_removal_leaves() {
+    let dir = base("removal");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let vlink = host.invite(&hroot, MemberRole::Viewer).await.unwrap();
+    let bo = manager();
+    let broot = bo.join(&link, "Bo", &dir.join("bo")).await.unwrap();
+    let di = manager();
+    let droot = di.join(&link, "Di", &dir.join("di")).await.unwrap();
+    let cy = manager();
+    let croot = cy.join(&vlink, "Cy", &dir.join("cy")).await.unwrap();
+    let (ann_id, bo_id, di_id, cy_id) = (st(&host, &hroot).my_id, st(&bo, &broot).my_id, st(&di, &droot).my_id, st(&cy, &croot).my_id);
+    wait_until("Bo and Di are connected directly", || connected(&bo, &broot, &di_id) && connected(&di, &droot, &bo_id)).await;
+
+    // With the relay off, everyone restarting at once still finds each other: each project keeps
+    // its port, so the addresses the others saved stay right.
+    let all = [(&host, &hroot), (&bo, &broot), (&di, &droot)];
+    let before: Vec<u16> = all.iter().map(|(m, r)| port(m, r)).collect();
+    for (m, r) in all {
+        m.stop(r, false).await.unwrap();
+    }
+    for (m, r) in all {
+        m.resume(r).await.unwrap();
+    }
+    let after: Vec<u16> = all.iter().map(|(m, r)| port(m, r)).collect();
+    assert_eq!(before, after, "each project reopens on its own port");
+    wait_until("everyone reconnects after the restart", || {
+        connected(&bo, &broot, &ann_id) && connected(&di, &droot, &ann_id) && connected(&bo, &broot, &di_id)
+    })
+    .await;
+
+    // Di is offline when Ann removes Bo; Ann then goes offline. Di comes back with an out-of-date
+    // list and reaches only Bo: Bo's app refuses it and hands it the signed version that removed
+    // Bo, so Di drops Bo from its list and takes nothing Bo wrote after the removal.
+    di.stop(&droot, false).await.unwrap();
+    host.remove_member(&hroot, &bo_id, false).unwrap();
+    wait_until("Bo learns it was removed", || matches!(st(&bo, &broot).link, Link::Removed { .. })).await;
+    let removed_version = st(&host, &hroot).roster_version;
+    let fresh = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    host.stop(&hroot, false).await.unwrap();
+    std::fs::write(broot.join("notes.tex"), "Written after the removal.\n").unwrap();
+    di.resume(&droot).await.unwrap();
+    wait_until("Di drops Bo from its list", || {
+        let s = st(&di, &droot);
+        s.roster_version == removed_version && s.members.unwrap_or_default().iter().all(|m| m.id != bo_id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!text(&droot.join("notes.tex")).contains("after the removal"), "nothing from Bo after its removal");
+    assert!(!connected(&di, &droot, &bo_id));
+    // Bo's app keeps a record of the removal: no link lets it join again.
+    let rec = store::removal(bo.removals.as_ref().unwrap(), &st(&bo, &broot).share_id).expect("recorded");
+    assert!(rec.wipe.is_none() && broot.join("main.tex").exists(), "Bo keeps its copy");
+    let err = bo.join(&fresh, "Bo", &dir.join("bo-again")).await.expect_err("removed for good").to_string();
+    assert!(err.contains("cannot join it again"), "{err}");
+
+    // Ann comes back and removes Di, who is online, and Cy, who is offline, and has both copies
+    // deleted. Cy learns it (with the host's order) the next time it connects.
+    host.resume(&hroot).await.unwrap();
+    wait_until("Di is connected to Ann", || connected(&di, &droot, &ann_id)).await;
+    cy.stop(&croot, false).await.unwrap();
+    host.remove_member(&hroot, &di_id, true).unwrap();
+    host.remove_member(&hroot, &cy_id, true).unwrap();
+    cy.resume(&croot).await.unwrap();
+    wait_until("both copies are deleted", || !droot.exists() && !croot.exists()).await;
+    assert!(dir.join("di").exists() && dir.join("cy").exists(), "only the project folders");
+    assert!(di.running(&droot).is_none() && cy.running(&croot).is_none());
+    for (m, root) in [(&di, &droot), (&cy, &croot)] {
+        let file = m.removals.as_ref().unwrap();
+        wait_until("the deletion is recorded", || store::load_removals(file).iter().any(|r| r.root == root.to_string_lossy() && r.wiped)).await;
+        assert!(SessionConfig::find(root).is_none(), "the session and its keys are gone too");
+    }
+    let err = di.join(&fresh, "Di", &dir.join("di")).await.expect_err("removed for good").to_string();
+    assert!(err.contains("cannot join it again"), "{err}");
+    wait_until("the deletions are recorded by the host", || {
+        let a = host.activity(&hroot);
+        ["Di", "Cy"].iter().all(|n| a.iter().any(|e| e.action == "removed" && e.subject_name.as_deref() == Some(n) && e.detail.as_deref() == Some("copy-deleted")))
+    })
+    .await;
+    assert!(hroot.join("main.tex").exists(), "the host's project is untouched");
+
+    bo.stop(&broot, true).await.unwrap();
+    host.stop(&hroot, true).await.unwrap();
 }
 
 /// Through n0's public relays: the invite carries only the host's relay address (no direct

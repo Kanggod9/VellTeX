@@ -32,6 +32,14 @@ pub struct SessionConfig {
     /// Removed from the project, or the host stopped sharing it: why (no more connections).
     #[serde(default)]
     pub gone: Option<String>,
+    /// The UDP port this project's endpoint was given the first time; used again on every start
+    /// so the address other members saved stays right (it matters when the relay is off).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// A member's copy: the folder it was joined into (the projects folder at the time). Only a
+    /// copy VellTeX made there can be deleted when the host removes this member and asks for it.
+    #[serde(default)]
+    pub joined_into: Option<String>,
 }
 
 #[derive(Clone)]
@@ -224,6 +232,79 @@ pub fn load_addrbook(dir: &Path) -> HashMap<String, EndpointAddr> {
 
 pub fn save_addrbook(dir: &Path, b: &HashMap<String, EndpointAddr>) -> anyhow::Result<()> {
     save_json(dir.join("addrbook.json"), b)
+}
+
+// ---------------------------------------------------------------------------------- removals
+
+/// This computer was removed from a shared project. Kept apart from the session (which may be
+/// deleted along with the copy), so the app never syncs or joins that project again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalRecord {
+    pub share_id: String,
+    pub project_name: String,
+    pub root: String,
+    pub at: i64,
+    /// The host asked for this computer's copy to be deleted, and this folder may be (the one
+    /// VellTeX made when joining). Deleted for good once `wiped`.
+    pub wipe: Option<String>,
+    pub wiped: bool,
+}
+
+/// Where the removal records are kept (outside every session folder).
+pub fn removals_file() -> PathBuf {
+    collab_dir().join("removed.json")
+}
+
+static REMOVALS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+pub fn load_removals(file: &Path) -> Vec<RemovalRecord> {
+    load_json(file.to_path_buf()).unwrap_or_default()
+}
+
+/// Add a record, or update the one for the same copy (a deletion order is never taken back).
+pub fn note_removal(file: &Path, rec: RemovalRecord) -> anyhow::Result<()> {
+    let _g = REMOVALS.lock();
+    let mut all = load_removals(file);
+    let same = |r: &RemovalRecord| r.share_id == rec.share_id && r.root == rec.root;
+    match all.iter_mut().find(|r| same(r)) {
+        Some(r) => {
+            if r.wipe.is_none() {
+                r.wipe = rec.wipe;
+            }
+        }
+        None => all.push(rec),
+    }
+    if let Some(p) = file.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    save_json(file.to_path_buf(), &all)
+}
+
+pub fn mark_wiped(file: &Path, share_id: &str, root: &str) {
+    let _g = REMOVALS.lock();
+    let mut all = load_removals(file);
+    for r in all.iter_mut().filter(|r| r.share_id == share_id && r.root == root) {
+        r.wiped = true;
+    }
+    let _ = save_json(file.to_path_buf(), &all);
+}
+
+/// Was this computer removed from that project?
+pub fn removal(file: &Path, share_id: &str) -> Option<RemovalRecord> {
+    load_removals(file).into_iter().find(|r| r.share_id == share_id)
+}
+
+/// Delete a removed member's copy for good. A link (symlink or junction) in its place is removed
+/// itself, never what it points to; links inside are not followed either.
+pub fn delete_copy(target: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(target) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_dir(target).or_else(|_| std::fs::remove_file(target)),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(target),
+        Ok(_) => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------------------------- activity

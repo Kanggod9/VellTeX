@@ -267,13 +267,25 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   and X25519 second, because iroh uses one provider for peers *and* relay servers and n0's relays have
   no post-quantum group; every member connection is checked after the handshake
   (`crypto::require_pq`, reads noq's `negotiated_key_exchange_group`) and closed (code 6) otherwise.
-  Relay per project: n0 public, own `iroh-relay` URL, or off (direct only).
+  Relay per project: n0 public, own `iroh-relay` URL, or off (direct only). Each project's endpoint
+  binds the UDP port it got the first time again on every start (`SessionConfig.port`, a new one only
+  if it is taken), so the addresses members saved stay right after restarts and a port can be forwarded.
 * **Keys (`crypto.rs`):** frames are sealed with XChaCha20-Poly1305 under an epoch-numbered key: epoch 0
   is the handshake key from the invite (Hello, member lists, key handover only); epochs ≥ 1 are content
   keys. Removing a member makes a new content key, its hash goes into the member list, and it is handed
   to members in good standing sealed with a TLS-exporter key of each connection (`session_key`). A
   removed member cannot read anything sent afterwards and is refused by everyone who has the new list
   (an editor is shown the signed version that removed it).
+* **Removal:** the removed member's app records it in `<local data>/collab/removed.json`
+  (`RemovalRecord`, kept even when the session is deleted): it never dials the project again, never
+  joins it again from any link, and answers anyone who still dials it with a refusal plus the signed
+  member-list versions the dialer lacks, so a member whose list is out of date drops it too. Only signed
+  versions change a list; a peer's say-so never does. The host (only) can add a `WipeOrder` (signed by
+  the host, kept in the member list for good) when removing someone: that member's app closes the
+  project without saving and deletes the copy for good, together with its session and keys, but only
+  the folder VellTeX made when joining (`SessionConfig.joined_into`), never a folder elsewhere. A
+  read-only member, who never gets the member list, is handed the order with the refusal. Copies still
+  in use are deleted at the next start (`finish_pending_wipes`).
 * **Content:** a Yjs-compatible document (`yrs`): map `files` (path → `Y.Text`, or
   `blake3:<hex>:<size>` for binary files fetched on request and hash-checked) and map `meta`.
   Rust owns the document and the disk; the window keeps a mirror `Y.Doc` bound to CodeMirror with
@@ -294,10 +306,15 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   projects always run without shell-escape.
 * **State:** `<local data>/collab/<share>-<folder key>/` holds `session.json`, `doc.bin`,
   `rosters.json` or `view.json`, `activity.json`, `manifest.json` and `addrbook.json`.
-* **Known limits:** a member who is behind and reaches only a removed member can still exchange edits
-  with it until it reaches anyone with the newer member list; a removed member keeps its own copy of
-  the files; a stale peer address (new port after a restart) is found again only through another member
-  or a relay.
+* **Known limits:** a removed member that has not yet learned of its removal (it was offline then, and
+  since has met only members whose list is just as old) can still sync with them until one of them
+  reaches anyone with the newer list; once it knows, its app refuses and spreads the proof. The removal
+  record and the deletion are enforced by VellTeX itself: a copy made outside VellTeX, or a modified
+  app, keeps what it already had (nothing sent after the removal is readable to it). With the relay
+  off, a member whose IP address changed (another network) is found again only through another member.
+  A shared file saved by another program at the very moment a collaborator's edit to that file arrives
+  (before the folder watcher took the save in) gets the collaborator's version and loses the save;
+  edits made in VellTeX's editor never go through the disk and are not affected.
 
 ## Implementation notes (learned while testing)
 

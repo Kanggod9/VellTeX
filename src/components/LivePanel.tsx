@@ -78,6 +78,7 @@ function MemberRow({ st, m, file, busy, act }: {
 }) {
   const p = useStore((s) => s.project)!;
   const [confirming, setConfirming] = useState(false);
+  const [deleteCopy, setDeleteCopy] = useState(false);
   const me = st.myPerms;
   const isHost = st.myRole === "host";
   const self = m.id === st.myId;
@@ -114,10 +115,18 @@ function MemberRow({ st, m, file, busy, act }: {
       )}
       {confirming && (
         <div className="col small" style={{ gap: 6, padding: 8, borderRadius: 6, background: "var(--warn-soft)" }}>
-          <span><b>Remove {m.name}?</b> They are disconnected, the project key is changed and they can never connect to this project again. Their own copy of the files stays on their computer.</span>
+          <span><b>Remove {m.name}?</b> They are disconnected, the project key is changed and they can never connect to or join this project again. {deleteCopy
+            ? "Their copy in their Projects folder is deleted for good as soon as their VellTeX learns of the removal (a copy they saved elsewhere stays)."
+            : "Their own copy of the files stays on their computer."}</span>
+          {isHost && (
+            <label className="check"><input type="checkbox" checked={deleteCopy} disabled={busy} onChange={(e) => setDeleteCopy(e.target.checked)} /> Also delete their copy of the project from their computer</label>
+          )}
           <div className="row">
-            <button className="btn danger small" disabled={busy} onClick={() => { setConfirming(false); act(() => collabApi.removeMember(p.path, m.id), `${m.name} was removed.`); }}>Remove {m.name}</button>
-            <button className="btn ghost small" onClick={() => setConfirming(false)}>Cancel</button>
+            <button className="btn danger small" disabled={busy} onClick={() => {
+              setConfirming(false);
+              act(() => collabApi.removeMember(p.path, m.id, isHost && deleteCopy), isHost && deleteCopy ? `${m.name} was removed; their copy will be deleted.` : `${m.name} was removed.`);
+            }}>Remove {m.name}</button>
+            <button className="btn ghost small" onClick={() => { setConfirming(false); setDeleteCopy(false); }}>Cancel</button>
           </div>
         </div>
       )}
@@ -218,7 +227,7 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
             <select className="select" value={relayMode} onChange={(e) => setRelayMode(e.target.value as typeof relayMode)}>
               <option value="public">Direct, with n0's public relay as fallback (works on almost any network)</option>
               <option value="custom">Direct, with my own relay server as fallback</option>
-              <option value="off">Direct only: same network, VPN/Tailscale or port forwarding (no third party)</option>
+              <option value="off">Direct only: same network, VPN/Tailscale or port forwarding (no third party; the project keeps its port)</option>
             </select>
           </label>
           {relayMode === "custom" && (
@@ -254,7 +263,7 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
       </div>
       <div className="small" style={{ color: lt.ok ? undefined : "var(--warn)" }}>{lt.text}</div>
       <div className="small faint">
-        Sync: {modeLabel(status.mode)} · {relayLabel(status.relay)} · key exchange {status.keyExchange} · you are {status.myName} · {roleLabel(status.myRole)}
+        Sync: {modeLabel(status.mode)} · {relayLabel(status.relay)}{status.relay === "off" && status.port ? ` (UDP port ${status.port})` : ""} · key exchange {status.keyExchange} · you are {status.myName} · {roleLabel(status.myRole)}
       </div>
       {viewer && (
         <div className="small row" style={{ marginTop: 6 }}><Eye size={14} /><span>You have read-only access: you can read, copy and compile, but not edit the shared files.</span></div>
@@ -413,7 +422,7 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
       <button className="btn primary" disabled={busy || !ticket.trim().startsWith("velltex-collab:") || !name.trim()} onClick={join}>{busy ? "Joining… (waiting for the project)" : "Join"}</button>
     </>}>
       <div className="col" style={{ gap: 10 }}>
-        <p className="small muted">Paste the invite link you received. The project is copied into a new folder in your projects folder and stays in sync while you and your collaborators are online.</p>
+        <p className="small muted">Paste the invite link you received. The project is copied into a new folder in your projects folder and stays in sync while you and your collaborators are online. If the host ever removes you, they can have that copy deleted too.</p>
         <label className="small">Invite link
           <textarea className="input mono" rows={4} autoFocus value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="velltex-collab:…" style={{ fontSize: 11 }} />
         </label>

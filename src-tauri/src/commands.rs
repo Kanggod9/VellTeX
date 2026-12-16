@@ -1309,6 +1309,16 @@ impl crate::collab::session::Events for TauriCollabEvents {
         ensure_baseline_locked(&s, &r, &written.path, || written.old.clone(), &written.new);
         let _ = history::snapshot(&r, &written.path, &written.new, 120_000);
     }
+    fn wiped(&self, root: &str, detail: &str, done: bool) {
+        use tauri::Manager;
+        if done {
+            // Gone for good: not a "missing" recent project either.
+            if let Some(st) = self.0.try_state::<Arc<AppState>>() {
+                let _ = st.settings.remove_recent(Path::new(root));
+            }
+        }
+        let _ = self.0.emit("collab-wiped", serde_json::json!({ "root": root, "detail": detail, "done": done }));
+    }
 }
 
 type CollabStatus = crate::collab::session::Status;
@@ -1402,8 +1412,8 @@ pub async fn collab_renew_invites(state: St<'_>, path: String) -> CmdResult<Coll
 }
 
 #[tauri::command]
-pub async fn collab_remove_member(state: St<'_>, path: String, id: String) -> CmdResult<CollabStatus> {
-    Ok(state.collab.remove_member(&root(&path)?, &id)?)
+pub async fn collab_remove_member(state: St<'_>, path: String, id: String, delete_copy: Option<bool>) -> CmdResult<CollabStatus> {
+    Ok(state.collab.remove_member(&root(&path)?, &id, delete_copy.unwrap_or(false))?)
 }
 
 #[tauri::command]

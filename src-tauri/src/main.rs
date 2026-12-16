@@ -130,6 +130,11 @@ fn main() {
         .setup(move |app| {
             *state.resource_dir.write() = app.path().resource_dir().ok();
             state.collab.set_events(Arc::new(TauriCollabEvents(app.handle().clone())));
+            // Copies of projects this computer was removed from that the host had deleted, and
+            // that were in use then.
+            for root in state.collab.finish_pending_wipes() {
+                let _ = state.settings.remove_recent(&root);
+            }
             // Local control API for AI agents (agent/README.md); on unless turned off in Settings.
             let agent_on = state.settings.get().pointer("/agent/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
             // An installed release tells agents where the newest release is (and on Windows refreshes

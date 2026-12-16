@@ -1,7 +1,7 @@
 //! Wire protocol: invite tickets, messages, and sealed length-prefixed frames on QUIC streams.
 
 use super::crypto::{Keys, KEY_LEN};
-use super::roster::{Member, SignedRoster, SyncMode, ViewerPerms};
+use super::roster::{Member, SignedRoster, SyncMode, ViewerPerms, WipeOrder};
 use super::store::SignedEntry;
 use base64::Engine;
 use iroh::endpoint::{RecvStream, SendStream};
@@ -91,8 +91,12 @@ pub enum Msg {
     /// Acceptor → dialer: accepted.
     Welcome { roster_version: u64, key_epoch: u64, addr: EndpointAddr },
     /// Refused. `permanent`: removed, ended or invalid invite (do not retry); otherwise the
-    /// acceptor just does not serve this member in the current mode.
-    Reject { reason: String, permanent: bool },
+    /// acceptor just does not serve this member in the current mode. `removed`: the dialer was
+    /// removed from the project.
+    Reject { reason: String, permanent: bool, removed: bool },
+    /// The host's order to delete the receiver's copy (sent to a removed read-only member, who
+    /// never sees the member list that carries it).
+    Wipe(WipeOrder),
     /// Member-list versions the receiver lacks, oldest first.
     Rosters(Vec<SignedRoster>),
     /// Ask for member-list versions after this one.
@@ -133,6 +137,7 @@ impl Msg {
             Msg::Hello { .. }
                 | Msg::Welcome { .. }
                 | Msg::Reject { .. }
+                | Msg::Wipe(_)
                 | Msg::Rosters(_)
                 | Msg::RosterRequest { .. }
                 | Msg::ViewerView(_)

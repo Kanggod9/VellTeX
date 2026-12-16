@@ -25,8 +25,8 @@ const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Why a dial attempt ended.
 pub(super) enum Refusal {
-    /// Removed, ended, or an invalid invite: do not try again.
-    Permanent(String),
+    /// Removed (`removed`), ended, or an invalid invite: do not try again.
+    Permanent { reason: String, removed: bool },
     /// This peer does not sync with us now (mode, cannot admit): try later or others.
     NotServed(String),
     Failed(anyhow::Error),
@@ -38,11 +38,15 @@ fn fail<E: Into<anyhow::Error>>(e: E) -> Refusal {
 
 enum Admit {
     Yes,
-    No { reason: String, permanent: bool, proof: Vec<Msg> },
+    No { reason: String, permanent: bool, removed: bool, proof: Vec<Msg> },
 }
 
 fn no(reason: &str, permanent: bool) -> Admit {
-    Admit::No { reason: reason.to_string(), permanent, proof: Vec::new() }
+    Admit::No { reason: reason.to_string(), permanent, removed: false, proof: Vec::new() }
+}
+
+fn permanent(reason: &str) -> Refusal {
+    Refusal::Permanent { reason: reason.to_string(), removed: false }
 }
 
 const ENDED: &str = "The host stopped sharing this project.";
@@ -102,11 +106,11 @@ impl Session {
         let Msg::Hello { version, share_id, invite, name, roster_version, key_epoch, addr } = hello else { anyhow::bail!("expected Hello") };
         let name = clean_name(&name);
         let decision = self.admit_decision(&mut send, &mut recv, &id, version, share_id, invite, &name, roster_version).await?;
-        if let Admit::No { reason, permanent, proof } = decision {
+        if let Admit::No { reason, permanent, removed, proof } = decision {
             for m in proof {
                 self.send_direct(&mut send, &m).await?;
             }
-            self.send_direct(&mut send, &Msg::Reject { reason, permanent }).await?;
+            self.send_direct(&mut send, &Msg::Reject { reason, permanent, removed }).await?;
             let _ = send.finish();
             tokio::time::sleep(Duration::from_millis(500)).await;
             conn.close(VarInt::from_u32(if permanent { CLOSE_REMOVED } else { CLOSE_NOT_SERVED }), b"rejected");
@@ -137,7 +141,15 @@ impl Session {
             return Ok(no("This invite is for a different project.", true));
         }
         if self.gone().is_some() {
-            return Ok(no("This member is no longer part of the project.", false));
+            // No longer a member, but still asked by one whose list is out of date: hand it the
+            // signed versions it lacks (they say why), so it drops this member from its list.
+            let proof = match self.latest_signed() {
+                Some(l) if l.roster.version > their_version && self.peer_role(id).is_some_and(|r| r.can_edit()) => {
+                    vec![Msg::Rosters(self.rosters_after(their_version.saturating_sub(1)))]
+                }
+                _ => Vec::new(),
+            };
+            return Ok(Admit::No { reason: "This member is no longer part of the project.".into(), permanent: false, removed: false, proof });
         }
         // Read-only and new members do not accept connections.
         let Some(mut latest) = self.latest_signed() else { return Ok(no("This member does not accept connections.", false)) };
@@ -156,10 +168,10 @@ impl Session {
         }
         let r = &latest.roster;
         if r.ended {
-            return Ok(Admit::No { reason: ENDED.into(), permanent: true, proof: vec![Msg::Rosters(vec![latest.clone()])] });
+            return Ok(Admit::No { reason: ENDED.into(), permanent: true, removed: false, proof: vec![Msg::Rosters(vec![latest.clone()])] });
         }
         if r.is_banned(id) {
-            return Ok(Admit::No { reason: REMOVED.into(), permanent: true, proof: self.ban_proof(id, their_version) });
+            return Ok(Admit::No { reason: REMOVED.into(), permanent: true, removed: true, proof: self.ban_proof(id, their_version) });
         }
         let role = match r.role(id) {
             Some(x) => x,
@@ -184,19 +196,21 @@ impl Session {
             } else {
                 vec![Msg::Rosters(self.rosters_after(their_version.saturating_sub(1)))]
             };
-            return Ok(Admit::No { reason: "In this sync mode, these members do not sync directly.".into(), permanent: false, proof });
+            return Ok(Admit::No { reason: "In this sync mode, these members do not sync directly.".into(), permanent: false, removed: false, proof });
         }
         Ok(Admit::Yes)
     }
 
     /// For a removed editor: the versions from its own up to the one that removed it, so it can
-    /// check them. (Read-only members never see the member list.)
+    /// check them. A read-only member never sees the member list: it gets only the host's order
+    /// to delete its copy, if there is one.
     fn ban_proof(&self, id: &str, their_version: u64) -> Vec<Msg> {
         let chain = self.rosters_after(0);
         for (i, w) in chain.windows(2).enumerate() {
             if w[1].roster.is_banned(id) && !w[0].roster.is_banned(id) {
                 if !w[0].roster.role(id).is_some_and(|r| r.can_edit()) {
-                    return Vec::new();
+                    let order = chain.last().and_then(|l| l.roster.wipe_order(id).cloned());
+                    return order.map(Msg::Wipe).into_iter().collect();
                 }
                 let from = (their_version as usize).clamp(1, i + 1);
                 return vec![Msg::Rosters(chain[from..=i + 1].to_vec())];
@@ -272,9 +286,9 @@ impl Session {
                         d.next = now + Duration::from_secs(60);
                         *self.last_error.lock() = Some(reason.clone());
                     }
-                    Err(Refusal::Permanent(reason)) => {
+                    Err(Refusal::Permanent { reason, removed }) => {
                         d.next = now + Duration::from_secs(3600);
-                        gone = Some(reason.clone());
+                        gone = Some((reason.clone(), *removed));
                     }
                     Err(Refusal::Failed(e)) => {
                         d.failures += 1;
@@ -284,8 +298,10 @@ impl Session {
                 }
             }
         }
-        if let Some(reason) = gone {
-            self.set_gone(reason);
+        match gone {
+            Some((headline, true)) => self.removed(&headline, self.wipe_ordered.load(Ordering::SeqCst)),
+            Some((reason, false)) => self.set_gone(reason),
+            None => {}
         }
         self.update_link();
         self.kick.notify_one();
@@ -333,7 +349,7 @@ impl Session {
                 Ok(Err(e)) => {
                     if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) = conn.close_reason() {
                         if c.error_code == VarInt::from_u32(CLOSE_BAD_KEY) {
-                            return Err(Refusal::Permanent("The invite link is not valid for this project (wrong key).".into()));
+                            return Err(permanent("The invite link is not valid for this project (wrong key)."));
                         }
                     }
                     return Err(fail(e));
@@ -347,10 +363,11 @@ impl Session {
                     welcome = Some((roster_version, key_epoch));
                     break;
                 }
-                Msg::Reject { reason, permanent } => {
+                Msg::Reject { reason, permanent, removed } => {
                     conn.close(VarInt::from_u32(CLOSE_NORMAL), b"bye");
-                    return Err(if permanent { self.permanent_refusal(&target, reason, &proof) } else { Refusal::NotServed(reason) });
+                    return Err(if permanent { self.permanent_refusal(&target, reason, removed, &proof) } else { Refusal::NotServed(reason) });
                 }
+                Msg::Wipe(order) => self.receive_wipe_order(&target, &order),
                 Msg::Rosters(list) => {
                     proof.extend(list.iter().cloned());
                     let _ = self.accept_rosters(&target, list);
@@ -371,9 +388,9 @@ impl Session {
     /// A refusal said to be final. Believed from the host or a co-host by new and read-only
     /// members; an editor believes it only with the signed version that removed it (or ended
     /// the sharing), so one member cannot cut it off by saying so.
-    fn permanent_refusal(&self, from: &str, reason: String, proof: &[SignedRoster]) -> Refusal {
+    fn permanent_refusal(&self, from: &str, reason: String, removed: bool, proof: &[SignedRoster]) -> Refusal {
         let Some(latest) = self.latest() else {
-            return if self.peer_role(from).is_some_and(|r| r.is_server()) { Refusal::Permanent(reason) } else { Refusal::NotServed(reason) };
+            return if self.peer_role(from).is_some_and(|r| r.is_server()) { Refusal::Permanent { reason, removed } } else { Refusal::NotServed(reason) };
         };
         let proven = proof.iter().any(|p| {
             let r = &p.roster;
@@ -384,14 +401,22 @@ impl Session {
                 && ((r.is_banned(&self.me) && authority) || (r.ended && r.signer == r.host))
         });
         if proven {
-            let ended = proof.iter().any(|p| p.roster.ended);
-            Refusal::Permanent(if ended {
-                format!("{ENDED} Your copy of the files stays on this computer.")
+            if proof.iter().any(|p| p.roster.ended) {
+                permanent(&format!("{ENDED} Your copy of the files stays on this computer."))
             } else {
-                format!("{REMOVED} Your copy of the files stays on this computer.")
-            })
+                Refusal::Permanent { reason: REMOVED.into(), removed: true }
+            }
         } else {
             Refusal::NotServed(reason)
+        }
+    }
+
+    /// The host's order to delete this (read-only) member's copy, passed on by the host or a
+    /// co-host. Only kept here; it takes effect with the removal it belongs to.
+    fn receive_wipe_order(&self, from: &str, order: &super::roster::WipeOrder) {
+        let host = self.cfg.lock().host_id.clone();
+        if order.id == self.me && order.verify(&host, &self.share_id) && self.peer_role(from).is_some_and(|r| r.is_server()) {
+            self.wipe_ordered.store(true, Ordering::SeqCst);
         }
     }
 
@@ -572,14 +597,19 @@ impl Session {
             Msg::Awareness { origin: o, counter, data } => self.receive_awareness(id, o, counter, data),
             Msg::AddrBook(list) => self.receive_addrs(list),
             Msg::Leave => self.receive_leave(id),
-            Msg::Reject { reason, permanent } => {
+            Msg::Reject { reason, permanent, removed } => {
                 // A read-only member is told by the host or a co-host that it was removed (it
                 // cannot check a member list); editors learn it from the signed version instead.
                 if permanent && self.latest().is_none() && self.peer_role(id).is_some_and(|r| r.is_server()) {
-                    self.set_gone(format!("{reason} Your copy of the files stays on this computer."));
+                    if removed {
+                        self.removed(&reason, self.wipe_ordered.load(Ordering::SeqCst));
+                    } else {
+                        self.set_gone(format!("{reason} Your copy of the files stays on this computer."));
+                    }
                 }
                 return false;
             }
+            Msg::Wipe(order) => self.receive_wipe_order(id, &order),
             _ => {}
         }
         true

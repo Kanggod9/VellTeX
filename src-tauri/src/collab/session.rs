@@ -15,11 +15,12 @@ use super::files;
 use super::proto::{Msg, RelayChoice, Ticket, ViewerView, ALPN, PROTOCOL_VERSION};
 use super::roster::{self, role_label, CoHostPerms, MemberRole, Role, Roster, SignedRoster, SyncMode, ViewerPerms};
 use super::store::{self, ActivityLog, Entry, Op, Secrets, SessionConfig, SignedEntry};
-use iroh::endpoint::{presets, Connection, VarInt};
+use iroh::endpoint::{presets, BindOpts, Connection, VarInt};
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -58,6 +59,9 @@ pub trait Events: Send + Sync {
     fn awareness(&self, root: &str, update: &[u8]);
     /// A shared text file was written (for local history).
     fn text_written(&self, root: &str, written: &Written);
+    /// The host removed this member and had its copy deleted: close the project (unsaved changes
+    /// are dropped, nothing may be written there any more). Sent again with `done` once deleted.
+    fn wiped(&self, root: &str, detail: &str, done: bool);
 }
 
 pub struct NoEvents;
@@ -68,6 +72,16 @@ impl Events for NoEvents {
     fn files_written(&self, _: &str, _: &[String]) {}
     fn awareness(&self, _: &str, _: &[u8]) {}
     fn text_written(&self, _: &str, _: &Written) {}
+    fn wiped(&self, _: &str, _: &str, _: bool) {}
+}
+
+/// How the app runs sessions.
+#[derive(Clone)]
+pub struct SessionOpts {
+    /// Move files deleted by collaborators to the trash (off in tests).
+    pub use_trash: bool,
+    /// Where removals from projects are recorded (`store::removals_file`).
+    pub removals: PathBuf,
 }
 
 /// What this computer knows about the project's members.
@@ -130,6 +144,8 @@ pub struct Status {
     pub key_exchange: &'static str,
     pub key_epoch: u64,
     pub roster_version: u64,
+    /// UDP port of this project's endpoint (kept across restarts; to forward with the relay off).
+    pub port: Option<u16>,
 }
 
 pub(super) struct Peer {
@@ -193,6 +209,11 @@ pub struct Session {
     pub(super) ever_connected: AtomicBool,
     pub(super) last_error: Mutex<Option<String>>,
     pub(super) started: Instant,
+    removals: PathBuf,
+    /// A read-only member was handed the host's order to delete its copy.
+    pub(super) wipe_ordered: AtomicBool,
+    /// The copy is being deleted: nothing may be written to the folder or the session any more.
+    wiping: AtomicBool,
 }
 
 pub fn clean_name(s: &str) -> String {
@@ -252,7 +273,7 @@ pub(super) fn validate_chain(list: &[SignedRoster], host: &str, share_id: &[u8; 
     Ok(())
 }
 
-async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice) -> anyhow::Result<Endpoint> {
+fn endpoint_builder(secret: &[u8; 32], relay: &RelayChoice) -> anyhow::Result<iroh::endpoint::Builder> {
     let builder = match relay {
         RelayChoice::Public => Endpoint::builder(presets::N0),
         RelayChoice::Custom(url) => {
@@ -264,19 +285,33 @@ async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice) -> anyhow::Result
         }
         RelayChoice::Off => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
     };
-    Ok(builder
-        .crypto_provider(crypto::pq_crypto_provider())
-        .secret_key(SecretKey::from_bytes(secret))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?)
+    Ok(builder.crypto_provider(crypto::pq_crypto_provider()).secret_key(SecretKey::from_bytes(secret)).alpns(vec![ALPN.to_vec()]))
+}
+
+/// Bind the project's endpoint on the port it had before (so members that saved its address
+/// still reach it, which matters with the relay off), or on a new one if that port is taken.
+async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice, port: Option<u16>) -> anyhow::Result<Endpoint> {
+    if let Some(p) = port.filter(|p| *p != 0) {
+        let fixed = endpoint_builder(secret, relay)?
+            .bind_addr((Ipv4Addr::UNSPECIFIED, p))?
+            .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, p), BindOpts::default().set_is_required(false))?;
+        match fixed.bind().await {
+            Ok(ep) => return Ok(ep),
+            Err(e) => eprintln!("collab: port {p} is not free ({e}); using another one"),
+        }
+    }
+    Ok(endpoint_builder(secret, relay)?.bind().await?)
+}
+
+fn ipv4_port(ep: &Endpoint) -> Option<u16> {
+    ep.bound_sockets().into_iter().find(|a| a.is_ipv4()).map(|a| a.port())
 }
 
 impl Session {
     /// Start a session from its saved state. A host with no saved document takes in the folder;
     /// anyone with a saved document takes in what changed on disk while the project was closed;
     /// a new member starts empty and waits to be admitted.
-    pub async fn start(cfg: SessionConfig, secrets: Secrets, events: Arc<dyn Events>, use_trash: bool) -> anyhow::Result<Arc<Session>> {
+    pub async fn start(mut cfg: SessionConfig, secrets: Secrets, events: Arc<dyn Events>, opts: SessionOpts) -> anyhow::Result<Arc<Session>> {
         let dir = cfg.dir();
         let account = cfg.account();
         let root = PathBuf::from(&cfg.root);
@@ -292,13 +327,18 @@ impl Session {
         };
         let share_id: [u8; 16] = files::hex_decode(&cfg.share_id).and_then(|b| b.try_into().ok()).ok_or_else(|| anyhow::anyhow!("damaged share id"))?;
         let mut core = Core::new(&root, saved_doc.as_deref())?;
-        core.use_trash = use_trash;
+        core.use_trash = opts.use_trash;
         if matches!(membership, Membership::Viewer(_)) {
             core.set_read_only(true);
         }
         let sk = SecretKey::from_bytes(&secrets.endpoint);
         let me = sk.public().to_string();
-        let endpoint = bind_endpoint(&secrets.endpoint, &cfg.relay).await?;
+        let endpoint = bind_endpoint(&secrets.endpoint, &cfg.relay, cfg.port).await?;
+        let port = ipv4_port(&endpoint);
+        if port.is_some() && port != cfg.port {
+            cfg.port = port;
+            cfg.save()?;
+        }
         let is_host = cfg.host_id == me;
         let gone = cfg.gone.clone();
         let (stop_tx, _) = watch::channel(false);
@@ -340,6 +380,9 @@ impl Session {
             ever_connected: AtomicBool::new(false),
             last_error: Mutex::new(None),
             started: Instant::now(),
+            removals: opts.removals,
+            wipe_ordered: AtomicBool::new(false),
+            wiping: AtomicBool::new(false),
             sk,
             me,
             cfg: Mutex::new(cfg),
@@ -357,8 +400,10 @@ impl Session {
         }
         s.start_watcher()?;
         s.rt.spawn(s.clone().tick_loop());
+        // Even when no longer a member: a member whose list is out of date is told why it is
+        // refused (see `admit_decision`), and drops this one from its list.
+        s.rt.spawn(s.clone().accept_loop());
         if gone.is_none() {
-            s.rt.spawn(s.clone().accept_loop());
             s.rt.spawn(s.clone().dial_loop());
         }
         Ok(s)
@@ -559,13 +604,110 @@ impl Session {
             cfg.gone = Some(reason.clone());
             let _ = cfg.save();
         }
+        // (A moment later, so what was just queued for them still goes out.)
         let peers: Vec<Peer> = self.peers.lock().drain().map(|(_, p)| p).collect();
-        for p in peers {
-            p.conn.close(VarInt::from_u32(CLOSE_NORMAL), b"left");
-        }
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            for p in peers {
+                p.conn.close(VarInt::from_u32(CLOSE_NORMAL), b"left");
+            }
+        });
         self.set_link(Link::Removed { detail: reason });
         self.kick.notify_one();
         self.events.changed(&self.root);
+    }
+
+    /// No longer a member (removed, left, or sharing ended), learned from `added`: pass those
+    /// versions on to the editors still connected here, whose list may be out of date, so they
+    /// drop this member too instead of syncing with it.
+    fn tell_before_going(&self, old: &Roster, added: &[SignedRoster], from: Option<&str>) {
+        for (id, tx) in self.peer_senders() {
+            if Some(id.as_str()) != from && old.role(&id).is_some_and(|r| r.can_edit()) {
+                let _ = tx.send(Msg::Rosters(added.to_vec()));
+            }
+        }
+    }
+
+    /// The folder that may be deleted when the host asks: a member's copy, still where VellTeX
+    /// made it when joining (never the host's own project, never a folder moved elsewhere).
+    fn wipe_target(&self) -> Option<PathBuf> {
+        let cfg = self.cfg.lock();
+        let parent = cfg.joined_into.as_deref()?;
+        let root = Path::new(&cfg.root);
+        let in_place = root.file_name().is_some()
+            && root.parent().is_some_and(|p| crate::util::normalize_for_compare(p) == crate::util::normalize_for_compare(Path::new(parent)));
+        (in_place && cfg.host_id != self.me).then(|| root.to_path_buf())
+    }
+
+    /// Removed from the project (`headline` says by whom). Recorded for good, so this computer
+    /// never syncs or joins the project again; with the host's order, the copy is deleted.
+    pub(super) fn removed(self: &Arc<Self>, headline: &str, wipe: bool) {
+        if self.gone().is_some() && !wipe {
+            return;
+        }
+        let target = if wipe { self.wipe_target() } else { None };
+        let rec = {
+            let cfg = self.cfg.lock();
+            store::RemovalRecord {
+                share_id: cfg.share_id.clone(),
+                project_name: cfg.project_name.clone(),
+                root: cfg.root.clone(),
+                at: store::now_ms(),
+                wipe: target.as_ref().map(|t| t.to_string_lossy().to_string()),
+                wiped: false,
+            }
+        };
+        if let Err(e) = store::note_removal(&self.removals, rec) {
+            eprintln!("collab: could not record the removal: {e:#}");
+        }
+        let detail = if target.is_some() {
+            format!("{headline} The host had your copy of the project deleted from this computer.")
+        } else {
+            format!("{headline} Your copy of the files stays on this computer.")
+        };
+        self.set_gone(detail.clone());
+        if let Some(t) = target {
+            self.start_wipe(t, detail);
+        }
+    }
+
+    pub fn is_wiping(&self) -> bool {
+        self.wiping.load(Ordering::SeqCst)
+    }
+
+    /// Delete this member's copy for good: stop everything, let the window close the project,
+    /// then delete the folder and the session (document, keys, history). If the folder cannot be
+    /// deleted yet, the next start of the app finishes it (`finish_pending_wipes`).
+    fn start_wipe(self: &Arc<Self>, target: PathBuf, detail: String) {
+        if self.wiping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let s = self.clone();
+        self.rt.spawn(async move {
+            s.stop_tx.send_replace(true);
+            *s.watcher.lock() = None;
+            s.endpoint.close().await;
+            s.events.wiped(&s.root, &detail, false);
+            // Give the window a moment to close the project and let go of its files.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let cfg = s.cfg.lock().clone();
+            let mut done = false;
+            for _ in 0..20 {
+                if store::delete_copy(&target).is_ok() {
+                    done = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Secrets::delete(&s.dir, &s.account);
+            let _ = std::fs::remove_dir_all(&s.dir);
+            if done {
+                store::mark_wiped(&s.removals, &cfg.share_id, &cfg.root);
+            } else {
+                eprintln!("collab: could not delete {} yet; trying again at the next start", target.display());
+            }
+            s.events.wiped(&s.root, &detail, true);
+        });
     }
 
     /// Whom to connect to.
@@ -588,6 +730,9 @@ impl Session {
     }
 
     pub async fn stop(&self) {
+        if self.is_wiping() {
+            return;
+        }
         self.stop_tx.send_replace(true);
         *self.watcher.lock() = None;
         let peers: Vec<Peer> = self.peers.lock().drain().map(|(_, p)| p).collect();
@@ -655,6 +800,7 @@ impl Session {
             key_exchange: KEY_EXCHANGE,
             key_epoch: self.keys.read().current(),
             roster_version: version,
+            port: cfg.port,
         }
     }
 
@@ -710,6 +856,9 @@ impl Session {
 
     /// Write pending files now (before a compile reads them).
     pub fn flush(&self) {
+        if self.is_wiping() {
+            return;
+        }
         let written = self.core.lock().flush_writes();
         if written.is_empty() {
             return;
@@ -738,6 +887,9 @@ impl Session {
 
     /// Give local history the versions that waited (`all`: regardless of time, when stopping).
     fn history_round(&self, all: bool) {
+        if self.is_wiping() {
+            return;
+        }
         let due: Vec<String> = {
             let mut h = self.history.lock();
             h.iter_mut()
@@ -813,6 +965,9 @@ impl Session {
     }
 
     pub(super) fn persist(&self) {
+        if self.is_wiping() {
+            return;
+        }
         let (state, manifest) = {
             let mut core = self.core.lock();
             let st = if core.dirty {
@@ -981,16 +1136,24 @@ impl Session {
         let Some(new) = added.last() else { return };
         let r = &new.roster;
         if r.ended && r.host != self.me {
+            self.tell_before_going(old, added, from);
             self.set_gone("The host stopped sharing this project. Your copy of the files stays on this computer.".into());
             return;
         }
         if r.is_banned(&self.me) {
-            let by = old.name(&r.signer).unwrap_or_else(|| "The host".into());
-            self.set_gone(format!("{by} removed you from this project. Your copy of the files stays on this computer."));
+            self.tell_before_going(old, added, from);
+            // Named after whoever made the version that removed this member.
+            let by = added
+                .iter()
+                .find(|v| v.roster.is_banned(&self.me))
+                .and_then(|v| old.name(&v.roster.signer))
+                .unwrap_or_else(|| "The host".into());
+            self.removed(&format!("{by} removed you from this project."), r.wipe_order(&self.me).is_some());
             return;
         }
         match r.role(&self.me) {
             None => {
+                self.tell_before_going(old, added, from);
                 self.set_gone("You left this project. Your copy of the files stays on this computer.".into());
                 return;
             }
@@ -1009,11 +1172,13 @@ impl Session {
         for (id, tx) in self.peer_senders() {
             if r.is_banned(&id) {
                 // A removed editor gets the version that removed it as proof; a read-only member,
-                // who never sees the member list, just the refusal.
+                // who never sees the member list, the refusal and the host's order, if any.
                 if !i_am_viewer && old.role(&id).is_some_and(|x| x.can_edit()) {
                     let _ = tx.send(Msg::Rosters(added.to_vec()));
+                } else if let Some(o) = r.wipe_order(&id) {
+                    let _ = tx.send(Msg::Wipe(o.clone()));
                 }
-                let _ = tx.send(Msg::Reject { reason: "You were removed from this project.".into(), permanent: true });
+                let _ = tx.send(Msg::Reject { reason: "You were removed from this project.".into(), permanent: true, removed: true });
                 self.close_later(&id, CLOSE_REMOVED);
                 continue;
             }
@@ -1022,7 +1187,7 @@ impl Session {
                 continue;
             };
             if !(r.serves(&self.me, &id) || r.serves(&id, &self.me)) {
-                let _ = tx.send(Msg::Reject { reason: "In this sync mode, these members do not sync directly.".into(), permanent: false });
+                let _ = tx.send(Msg::Reject { reason: "In this sync mode, these members do not sync directly.".into(), permanent: false, removed: false });
                 self.close_later(&id, CLOSE_NOT_SERVED);
                 continue;
             }
@@ -1077,10 +1242,18 @@ impl Session {
         let host_id = self.cfg.lock().host_id.clone();
         // (Before taking the member-list lock: `peer_role` takes it too.)
         let from_server = self.peer_role(from).is_some_and(|r| r.is_server());
+        // A read-only member about to become an editor: let its folder take changes first, so a
+        // file saved the moment the new role shows is not put back.
+        let lifted = matches!(*self.membership.lock(), Membership::Viewer(_))
+            && validate_chain(&list, &host_id, &self.share_id).is_ok()
+            && list.last().and_then(|l| l.roster.role(&self.me)).is_some_and(|r| r.can_edit());
+        if lifted {
+            let _ = self.core.lock().set_read_only(false);
+        }
         enum Outcome {
             None,
             Adopted { was_viewer: bool },
-            Changed { old: Box<Roster>, added: Vec<SignedRoster>, reapply: Vec<String> },
+            Changed { old: Box<Roster>, added: Vec<SignedRoster>, reapply: Vec<(String, bool)> },
         }
         let mut reply = None;
         let outcome = {
@@ -1123,7 +1296,8 @@ impl Session {
                             if r.wins_over(&chain[v - 1]) && r.check_transition(&chain[v - 2]).is_ok() {
                                 for lost in &chain[v - 1..] {
                                     if lost.roster.signer == self.me {
-                                        reapply.extend(lost.roster.banned.iter().cloned());
+                                        let r = &lost.roster;
+                                        reapply.extend(r.banned.iter().map(|b| (b.clone(), r.wipe.iter().any(|o| &o.id == b))));
                                     }
                                 }
                                 chain.truncate(v - 1);
@@ -1157,6 +1331,10 @@ impl Session {
                 }
             }
         };
+        if lifted && matches!(*self.membership.lock(), Membership::Viewer(_)) {
+            // (Not adopted after all.)
+            let _ = self.core.lock().set_read_only(true);
+        }
         match outcome {
             Outcome::None => {}
             Outcome::Adopted { was_viewer } => {
@@ -1173,9 +1351,9 @@ impl Session {
             Outcome::Changed { old, added, reapply } => {
                 self.roster_changed(&old, &added, Some(from));
                 // A removal of ours lost to a concurrent version: do it again.
-                for id in reapply {
+                for (id, delete_copy) in reapply {
                     if self.latest().is_some_and(|r| r.members.iter().any(|m| m.id == id)) {
-                        let _ = self.remove_member(&id);
+                        let _ = self.remove_member(&id, delete_copy);
                     }
                 }
             }
@@ -1527,7 +1705,8 @@ impl Session {
 
     /// Remove a member for good: it is banned (no member accepts it again), the project key is
     /// replaced (it cannot read anything sent from now on) and the invite links are renewed.
-    pub fn remove_member(self: &Arc<Self>, id: &str) -> anyhow::Result<()> {
+    /// With `delete_copy` (host only), the member's app also deletes its copy of the project.
+    pub fn remove_member(self: &Arc<Self>, id: &str, delete_copy: bool) -> anyhow::Result<()> {
         let key: [u8; 32] = crypto::random();
         let invites = (crypto::random(), crypto::random());
         let (name, epoch) = self.change_roster(|r, my| {
@@ -1538,9 +1717,15 @@ impl Session {
             if !my.perms().remove || (m.role == MemberRole::CoHost && my != Role::Host) {
                 anyhow::bail!("You are not allowed to remove this member.");
             }
+            if delete_copy && my != Role::Host {
+                anyhow::bail!("Only the host can have a removed member's copy deleted.");
+            }
             let name = m.name.clone();
             r.members.retain(|m| m.id != id);
             r.banned.push(id.to_string());
+            if delete_copy {
+                r.wipe.push(roster::WipeOrder::new(&self.sk, &r.share_id, id));
+            }
             r.key_epoch += 1;
             r.key_hash = roster::hash(&key);
             r.invite_hash = roster::hash(&invites.0);
@@ -1550,7 +1735,8 @@ impl Session {
         self.keys.write().insert(epoch, key);
         self.new_invites(invites);
         self.send_keys();
-        self.record(Op { action: "removed", subject: Some(id), subject_name: Some(&name), ..Default::default() });
+        let detail = delete_copy.then_some("copy-deleted");
+        self.record(Op { action: "removed", subject: Some(id), subject_name: Some(&name), detail, ..Default::default() });
         Ok(())
     }
 

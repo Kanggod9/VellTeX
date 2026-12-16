@@ -74,6 +74,35 @@ pub struct Member {
     pub added: i64,
 }
 
+/// The host's signed order to delete a removed member's copy of the project. Only the host can
+/// make one (co-hosts' later versions carry it on); the removed member's app checks it before
+/// deleting anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WipeOrder {
+    pub id: String,
+    pub ts: i64,
+    pub sig: Vec<u8>,
+}
+
+impl WipeOrder {
+    fn payload(share_id: &[u8; 16], id: &str, ts: i64) -> Vec<u8> {
+        postcard::to_allocvec(&("velltex-collab delete copy", share_id, id, ts)).expect("order serializes")
+    }
+
+    pub fn new(host: &SecretKey, share_id: &[u8; 16], id: &str) -> WipeOrder {
+        let ts = super::store::now_ms();
+        let sig = host.sign(&Self::payload(share_id, id, ts)).to_bytes().to_vec();
+        WipeOrder { id: id.to_string(), ts, sig }
+    }
+
+    /// Made by this host, for this project?
+    pub fn verify(&self, host: &str, share_id: &[u8; 16]) -> bool {
+        let Ok(pk) = host.parse::<PublicKey>() else { return false };
+        let Ok(sig) = <[u8; 64]>::try_from(self.sig.as_slice()) else { return false };
+        pk.verify(&Self::payload(share_id, &self.id, self.ts), &Signature::from_bytes(&sig)).is_ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Roster {
     pub share_id: [u8; 16],
@@ -85,6 +114,8 @@ pub struct Roster {
     pub members: Vec<Member>,
     /// Removed members: never accepted again.
     pub banned: Vec<String>,
+    /// Removed members whose copy the host asked to be deleted.
+    pub wipe: Vec<WipeOrder>,
     pub viewer_perms: ViewerPerms,
     /// BLAKE3 of the current editor invite secret and read-only invite secret.
     pub invite_hash: [u8; 32],
@@ -163,6 +194,7 @@ impl Roster {
             mode,
             members: Vec::new(),
             banned: Vec::new(),
+            wipe: Vec::new(),
             viewer_perms: ViewerPerms::default(),
             invite_hash: hash(invite),
             viewer_invite_hash: hash(viewer_invite),
@@ -198,6 +230,11 @@ impl Roster {
 
     pub fn is_banned(&self, id: &str) -> bool {
         self.banned.iter().any(|b| b == id)
+    }
+
+    /// The host's valid order to delete this removed member's copy, if any.
+    pub fn wipe_order(&self, id: &str) -> Option<&WipeOrder> {
+        self.wipe.iter().find(|o| o.id == id && self.is_banned(id) && o.verify(&self.host, &self.share_id))
     }
 
     /// Which role a presented invite secret grants, if it is current.
@@ -288,6 +325,15 @@ impl SignedRoster {
             anyhow::bail!("the host stopped sharing this project");
         }
         self.verify_signature()?;
+        // Orders to delete a copy: kept for good, only for removed members, only from the host.
+        if n.wipe.len() < prev.wipe.len() || n.wipe[..prev.wipe.len()] != prev.wipe[..] {
+            anyhow::bail!("an order to delete a removed member's copy was dropped");
+        }
+        for o in &n.wipe[prev.wipe.len()..] {
+            if !n.is_banned(&o.id) || !o.verify(&n.host, &n.share_id) {
+                anyhow::bail!("only the host can have a removed member's copy deleted");
+            }
+        }
         if n.signer == prev.host {
             return Ok(());
         }
@@ -473,6 +519,42 @@ mod tests {
         assert!(x.check_transition(&r1).is_err());
         let x = next(&r1, |r| r.key_epoch += 2).sign(&c);
         assert!(x.check_transition(&r1).is_err());
+    }
+
+    #[test]
+    fn only_the_host_orders_a_copy_deleted() {
+        let (h, c, e, _) = keys();
+        let r1 = with_members(&h, &c, CoHostPerms::ALL, &e);
+        let eid = e.public().to_string();
+        let ban = |r: &mut Roster| {
+            r.members.retain(|m| m.id != eid);
+            r.banned.push(eid.clone());
+        };
+        // The host removes Bo and orders the copy deleted.
+        let by_host = next(&r1, |r| {
+            ban(r);
+            r.wipe.push(WipeOrder::new(&h, &r.share_id, &eid));
+        })
+        .sign(&h);
+        by_host.check_transition(&r1).unwrap();
+        assert!(by_host.roster.wipe_order(&eid).is_some());
+        // A co-host who may remove members still cannot order a deletion, not even with an order
+        // it signed itself.
+        let x = next(&r1, |r| {
+            ban(r);
+            r.wipe.push(WipeOrder::new(&c, &r.share_id, &eid));
+        })
+        .sign(&c);
+        assert!(x.check_transition(&r1).is_err());
+        // An order is only for removed members, and is never dropped later.
+        let x = next(&r1, |r| r.wipe.push(WipeOrder::new(&h, &r.share_id, &eid))).sign(&h);
+        assert!(x.check_transition(&r1).is_err());
+        let x = next(&by_host, |r| r.wipe.clear()).sign(&c);
+        assert!(x.check_transition(&by_host).is_err());
+        next(&by_host, |r| r.viewer_perms.members = true).sign(&c).check_transition(&by_host).unwrap();
+        // An order for another project does not count.
+        let other = WipeOrder::new(&h, &[9; 16], &eid);
+        assert!(!other.verify(&h.public().to_string(), &[1; 16]));
     }
 
     #[test]
