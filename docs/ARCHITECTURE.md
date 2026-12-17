@@ -263,6 +263,10 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   through host and co-hosts, or through the host only. `Roster::serves` decides who accepts whom; anyone
   dials whoever it would be connected with (`dial_targets`), duplicates keep the connection the lower
   id opened. Every update is passed on to the other connected peers (only if it changed something).
+* **Wire format:** `proto::PROTOCOL_VERSION` (3) is carried by the ALPN (`velltex/collab/3`), the
+  `Hello`, the invite ticket and the frames' associated data, so builds that disagree refuse each
+  other. The test `wire_format_is_frozen_per_version` fingerprints a sample of every message, the
+  ticket and a signed member list: changing the format without raising the version fails it.
 * **Transport:** QUIC + TLS 1.3 via iroh (`tls-aws-lc-rs`). The endpoint offers X25519MLKEM768 first
   and X25519 second, because iroh uses one provider for peers *and* relay servers and n0's relays have
   no post-quantum group; every member connection is checked after the handshake
@@ -270,6 +274,10 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   Relay per project: n0 public, own `iroh-relay` URL, or off (direct only). Each project's endpoint
   binds the UDP port it got the first time again on every start (`SessionConfig.port`, a new one only
   if it is taken), so the addresses members saved stay right after restarts and a port can be forwarded.
+  Stopping a session saves, tells the peers, and returns: the endpoint finishes closing in the
+  background (`CLOSING`), because closing waits for peers to acknowledge, which one that went away
+  never does (about 3 s). Starting the same project again waits for that close first, so it gets its
+  port back; quitting the app gives the closes 1.5 s.
 * **Keys (`crypto.rs`):** frames are sealed with XChaCha20-Poly1305 under an epoch-numbered key: epoch 0
   is the handshake key from the invite (Hello, member lists, key handover only); epochs ≥ 1 are content
   keys. Removing a member makes a new content key, its hash goes into the member list, and it is handed
@@ -297,6 +305,13 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   Rust owns the document and the disk; the window keeps a mirror `Y.Doc` bound to CodeMirror with
   `y-codemirror.next` and never saves shared files. Read-only members' updates are never applied; their
   folder mirrors the document (local changes are put back) and their editor is read-only.
+* **Names differing only in letter case or accents** (`Fig.tex`/`fig.tex`; `é` as one character or two)
+  are one file on Windows and macOS, two on Linux (`files::fold`). Only one of them is shared: a second
+  file under another spelling of a shared name is not taken in, and the window says so once
+  (`collab-not-shared`). Changing only the case or accents of a file is a rename, also for collaborators
+  (`ingest_in`; `on_disk` tells a rename here from a collaborator's not yet written here). If two members
+  add such names at the same time, every computer writes the first in byte order and never the others
+  (`Core::shown`), so neither overwrites the other; both stay in the document.
 * **Saves by other programs:** taken in as a 3-way merge against the text the session last wrote to or
   read from that file (`Core::base`): only the disk's own changes are applied to the document, so a save
   that races a collaborator's edit keeps both. Before writing a file, `flush_writes` takes in a save the
@@ -316,6 +331,11 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   projects always run without shell-escape.
 * **State:** `<local data>/collab/<share>-<folder key>/` holds `session.json`, `doc.bin`,
   `rosters.json` or `view.json`, `activity.json`, `manifest.json` and `addrbook.json`.
+* **Tests:** `collab::tests` runs whole sessions (several members, real connections and folders) on every
+  CI system; `load_many_files_and_members` (`--ignored`, sized by `VT_LOAD_*`) is the load test;
+  `through_the_public_relay` (`--ignored`) needs the internet. CI's "two windows" job runs
+  `agent/test/collab-two-apps.mjs` on Linux and macOS: `two_apps_setup` makes a host and a member, then
+  two VellTeX windows type through their editors.
 * **Known limits:** a removed member that has not yet learned of its removal (it was offline then, and
   since has met only members whose list is just as old) can still sync with them until one of them
   reaches anyone with the newer list; once it knows, its app refuses and spreads the proof. The removal
@@ -349,6 +369,11 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
 * **Saving and closing.** `flushDoc` captures the document when it is called, so closing a tab right after
   typing still saves. Rename, move and delete save the affected documents *before* touching the disk, so
   no later save can recreate a file at its old path.
+* **Project index.** `rebuildIndex` reads every text file of the project, so it runs only when the
+  file list changes (`treeKey`), not on every tree refresh; files changed on disk (by a collaborator,
+  Git or cloud sync) are re-read one by one (`reindexFromDisk`). In a 400-file shared project the
+  whole rebuild per write once made every window fall tens of seconds behind its collaborators.
+  Folder events compare the project path with `samePath`: the watcher keeps the spelling it started with.
 * **Programmatic edits to another file.** The editor view is shared by all tabs and loads a document
   asynchronously after `openFile`. Code that opens a file and then edits it (Apply AI fix) must wait with
   `viewForFile(file)`; checking the store's `activeFile` is not enough.

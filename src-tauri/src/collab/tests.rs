@@ -482,3 +482,315 @@ async fn through_the_public_relay() {
     host.stop(&hroot, true).await.unwrap();
 }
 
+
+/// What a member's folder holds: shared path → BLAKE3 of the content.
+fn snapshot(root: &Path) -> std::collections::BTreeMap<String, [u8; 32]> {
+    files::scan(root)
+        .into_iter()
+        .map(|rel| {
+            let h = *blake3::hash(&std::fs::read(root.join(&rel)).unwrap_or_default()).as_bytes();
+            (rel, h)
+        })
+        .collect()
+}
+
+/// Whom each member is connected to: the host to everyone; editors to the host and each other
+/// (read-only members connect to the host and co-hosts only, and show as online to the others
+/// through presence, which needs a window).
+fn all_linked(ms: &[(&Manager, &PathBuf)]) -> bool {
+    ms.iter().all(|(m, r)| {
+        let s = st(m, r);
+        if s.my_role == "viewer" {
+            return s.link == Link::Online;
+        }
+        s.members.is_none_or(|l| l.iter().filter(|x| s.my_role == "host" || x.role != "viewer").all(|x| x.online))
+    })
+}
+
+async fn wait_long(what: &str, secs: u64, mut f: impl FnMut() -> bool) -> Duration {
+    let t = Instant::now();
+    while !f() {
+        if t.elapsed() > Duration::from_secs(secs) {
+            panic!("timed out after {secs} s waiting until {what}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    t.elapsed()
+}
+
+/// Type a line at the end of a shared text file the way the window's editor does: an update
+/// from a mirror of the document, pushed as a local edit.
+fn type_line(m: &Manager, root: &Path, path: &str, line: &str) {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Doc, Map, Out, ReadTxn, Text, Transact, Update};
+    let s = m.running(root).expect("running");
+    let state = s.core.lock().full_state();
+    let d = Doc::new();
+    let files = d.get_or_insert_map("files");
+    d.transact_mut().apply_update(Update::decode_v1(&state).unwrap()).unwrap();
+    let before = d.transact().state_vector();
+    {
+        let mut txn = d.transact_mut();
+        let Some(Out::YText(t)) = files.get(&txn, path) else { panic!("{path} is not a shared text") };
+        let end = t.len(&txn);
+        t.insert(&mut txn, end, line);
+    }
+    let update = d.transact().encode_state_as_update_v1(&before);
+    s.push_local(&update).unwrap();
+}
+
+/// Deterministic filler bytes (incompressible enough to look like an image).
+fn blob(seed: u32, len: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+/// Write a file, making its folders.
+fn put(path: PathBuf, bytes: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn env_num(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+/// A large project and several members: joining, concurrent typing in one file, saves by other
+/// programs, added and deleted files and figures, and a restart, with timings. Run by hand:
+/// `cargo test --lib collab::tests::load_many_files_and_members -- --ignored --nocapture`
+/// (VT_LOAD_TEXT, VT_LOAD_FIGS, VT_LOAD_EDITORS, VT_LOAD_VIEWERS scale it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore]
+async fn load_many_files_and_members() {
+    let n_text = env_num("VT_LOAD_TEXT", 600);
+    let n_figs = env_num("VT_LOAD_FIGS", 60);
+    let n_editors = env_num("VT_LOAD_EDITORS", 4);
+    let n_viewers = env_num("VT_LOAD_VIEWERS", 2);
+    let dir = base("load");
+    let hroot = dir.join("host/Thesis");
+    project(&hroot);
+    let mut text_bytes = 0usize;
+    for i in 0..n_text {
+        let body: String = (0..60).map(|l| format!("Section {i}, line {l}: the quick brown fox jumps over the lazy dog.\n")).collect();
+        text_bytes += body.len();
+        put(hroot.join(format!("chapters/ch{:02}/sec{i:03}.tex", i / 40)), body);
+    }
+    let mut bin_bytes = 0usize;
+    for i in 0..n_figs {
+        let b = blob(i as u32, 200 * 1024);
+        bin_bytes += b.len();
+        std::fs::write(hroot.join(format!("fig/plot{i:02}.png")), b).unwrap();
+    }
+    for i in 0..4 {
+        let b = blob(1000 + i, 8 * 1024 * 1024);
+        bin_bytes += b.len();
+        std::fs::write(hroot.join(format!("fig/scan{i}.pdf")), b).unwrap();
+    }
+    let big = blob(7, 40 * 1024 * 1024);
+    bin_bytes += big.len();
+    put(hroot.join("data/raw.bin"), &big);
+    println!(
+        "LOAD project: {} text files ({:.1} MB), {} binary files ({:.1} MB); {} editors + {} read-only members besides the host",
+        n_text + 2,
+        text_bytes as f64 / 1e6,
+        n_figs + 5,
+        bin_bytes as f64 / 1e6,
+        n_editors,
+        n_viewers
+    );
+
+    let host = manager();
+    let t = Instant::now();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    println!("LOAD share: {:.2} s", t.elapsed().as_secs_f64());
+    let elink = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let vlink = host.invite(&hroot, MemberRole::Viewer).await.unwrap();
+    let want = snapshot(&hroot);
+
+    // Members join one after another; each waits for the first sync, then for every file.
+    let mut members: Vec<(Manager, PathBuf, String, bool)> = Vec::new();
+    for i in 0..n_editors + n_viewers {
+        let viewer = i >= n_editors;
+        let m = manager();
+        let name = if viewer { format!("Viewer{i}") } else { format!("Editor{i}") };
+        let t = Instant::now();
+        let root = m.join(if viewer { &vlink } else { &elink }, &name, &dir.join(format!("m{i}"))).await.unwrap();
+        let joined = t.elapsed();
+        let all = wait_long(&format!("{name} has every file"), 300, || snapshot(&root) == want).await;
+        println!("LOAD join {name}: first sync {:.2} s, every file {:.2} s more", joined.as_secs_f64(), all.as_secs_f64());
+        members.push((m, root, name, viewer));
+    }
+    let editors: Vec<&(Manager, PathBuf, String, bool)> = members.iter().filter(|m| !m.3).collect();
+    let linked: Vec<(&Manager, &PathBuf)> = std::iter::once((&host, &hroot)).chain(members.iter().map(|(m, r, _, _)| (m, r))).collect();
+    wait_long("everyone is connected", 120, || all_linked(&linked)).await;
+
+    // Everyone with edit rights at once: typing in main.tex (as the editor does), saves of their
+    // own sections by another program, new and deleted files, a new figure.
+    let lines = 30;
+    let t = Instant::now();
+    let mut writers: Vec<(&Manager, PathBuf, String)> = vec![(&host, hroot.clone(), "Ann".to_string())];
+    writers.extend(editors.iter().map(|(m, r, n, _)| (m, r.clone(), n.clone())));
+    std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for (w, (m, root, name)) in writers.iter().enumerate() {
+            let (m, root, name) = (*m, root.clone(), name.clone());
+            tasks.push(scope.spawn(move || {
+                for l in 0..lines {
+                    type_line(m, &root, "main.tex", &format!("% {name} typed line {l}\n"));
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                // Saves by another program: each writer rewrites ten sections of its own.
+                for k in 0..10 {
+                    let i = (w * 10 + k) % n_text;
+                    let p = root.join(format!("chapters/ch{:02}/sec{i:03}.tex", i / 40));
+                    let mut s = std::fs::read_to_string(&p).unwrap_or_default();
+                    s.push_str(&format!("Added by {name} in an external editor.\n"));
+                    std::fs::write(&p, s).unwrap();
+                }
+                for k in 0..5 {
+                    put(root.join(format!("new/{name}-{k}.tex")), format!("New file {k} by {name}.\n"));
+                }
+                std::fs::write(root.join(format!("fig/{name}-new.png")), blob(5000 + w as u32, 1024 * 1024)).unwrap();
+                for k in 0..3 {
+                    let _ = std::fs::remove_file(root.join(format!("fig/plot{:02}.png", (w * 3 + k) % n_figs)));
+                }
+            }));
+        }
+        for t in tasks.drain(..) {
+            t.join().unwrap();
+        }
+    });
+    let typed = t.elapsed();
+    let everyone: Vec<(&Manager, &PathBuf, &str)> =
+        std::iter::once((&host, &hroot, "Ann")).chain(members.iter().map(|(m, r, n, _)| (m, r, n.as_str()))).collect();
+    let converge = wait_long("every copy is the same", 300, || {
+        let first = snapshot(&hroot);
+        everyone.iter().all(|(_, r, _)| snapshot(r) == first)
+    })
+    .await;
+    println!("LOAD concurrent work by {} members: {:.2} s; every copy identical {:.2} s later", writers.len(), typed.as_secs_f64(), converge.as_secs_f64());
+    let main = text(&hroot.join("main.tex"));
+    for (_, _, name) in &writers {
+        let n = (0..lines).filter(|l| main.contains(&format!("% {name} typed line {l}\n"))).count();
+        assert_eq!(n, lines, "every line {name} typed is in main.tex");
+    }
+    for (w, (_, _, name)) in writers.iter().enumerate() {
+        let i = (w * 10) % n_text;
+        let sec = text(&hroot.join(format!("chapters/ch{:02}/sec{i:03}.tex", i / 40)));
+        assert!(sec.contains(&format!("Added by {name} in an external editor.")), "{name}'s external save arrived");
+        assert!(hroot.join(format!("new/{name}-4.tex")).exists() && hroot.join(format!("fig/{name}-new.png")).exists());
+    }
+    let final_snap = snapshot(&hroot);
+    println!("LOAD final project: {} shared files", final_snap.len());
+
+    // Everyone restarts at once; each finds the others again on the same ports.
+    let t = Instant::now();
+    let mut slowest = (Duration::ZERO, "");
+    for (m, r, name) in &everyone {
+        let t = Instant::now();
+        m.stop(r, false).await.unwrap();
+        slowest = slowest.max((t.elapsed(), *name));
+    }
+    let stopped = t.elapsed();
+    println!("LOAD slowest stop: {} {:.2} s", slowest.1, slowest.0.as_secs_f64());
+    let t = Instant::now();
+    for (m, r, _) in &everyone {
+        m.resume(r).await.unwrap();
+    }
+    let resumed = t.elapsed();
+    let back = wait_long("everyone is connected again", 180, || all_linked(&linked)).await;
+    std::fs::write(hroot.join("notes.tex"), "After the restart.\n").unwrap();
+    let after = wait_long("an edit after the restart reaches everyone", 120, || {
+        everyone.iter().all(|(_, r, _)| text(&r.join("notes.tex")) == "After the restart.\n")
+    })
+    .await;
+    println!(
+        "LOAD restart of all {}: stop {:.2} s, resume {:.2} s, all connected {:.2} s, next edit everywhere {:.2} s",
+        everyone.len(),
+        stopped.as_secs_f64(),
+        resumed.as_secs_f64(),
+        back.as_secs_f64(),
+        after.as_secs_f64()
+    );
+    for (m, r, _) in everyone.iter().rev() {
+        m.stop(r, true).await.unwrap();
+    }
+}
+
+/// Closing a project while a collaborator is unreachable (this computer keeps trying to reach
+/// them) returns at once, and the project opened again gets its port back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_does_not_wait_for_a_member_who_is_gone() {
+    let dir = base("stopfast");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let ed = manager();
+    let eroot = ed.join(&link, "Bo", &dir.join("bo")).await.unwrap();
+    let ann_port = port(&host, &hroot);
+    ed.stop(&eroot, false).await.unwrap();
+    // Ann's app notices and keeps trying to reach Bo.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    std::fs::write(hroot.join("notes.tex"), "Saved just before closing.\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let t = Instant::now();
+    host.stop(&hroot, false).await.unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "stopping took {:?}", t.elapsed());
+    host.resume(&hroot).await.unwrap();
+    assert_eq!(port(&host, &hroot), ann_port, "the same port after reopening at once");
+    ed.resume(&eroot).await.unwrap();
+    wait_until("Bo gets Ann's last save", || text(&eroot.join("notes.tex")) == "Saved just before closing.\n").await;
+    ed.stop(&eroot, true).await.unwrap();
+    host.stop(&hroot, true).await.unwrap();
+}
+
+/// Sets up a host and a member for two VellTeX windows (`agent/test/collab-two-apps.mjs`, run by CI
+/// on Linux and macOS): run once with `VT_CI_ROLE=host` and once with `VT_CI_ROLE=member`, at the
+/// same time, each with the `VELLTEX_TEST_PROFILE` of its window and the same `VT_CI_DIR`. The host
+/// shares `<dir>/A-projects/Paper` and writes an invite link to `<dir>/link.txt`; the member joins
+/// into `<dir>/B-projects` and writes its folder to `<dir>/member-root.txt`. Both then stop, leaving
+/// sessions the windows resume when they open the projects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn two_apps_setup() {
+    let (Some(role), Some(dir)) = (std::env::var("VT_CI_ROLE").ok(), std::env::var_os("VT_CI_DIR").map(PathBuf::from)) else {
+        return;
+    };
+    let wait_for = |what: &str, f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(180), "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let m = Manager { use_trash: false, ..Default::default() };
+    if role == "host" {
+        let root = dir.join("A-projects").join("Paper");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nShared by two windows.\n\\end{document}\n").unwrap();
+        std::fs::write(root.join("notes.tex"), "Notes.\n").unwrap();
+        m.share(&root, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+        let link = m.invite(&root, MemberRole::Editor).await.unwrap();
+        std::fs::write(dir.join("link.txt.part"), link).unwrap();
+        std::fs::rename(dir.join("link.txt.part"), dir.join("link.txt")).unwrap();
+        tokio::task::block_in_place(|| wait_for("the member has the project", &|| dir.join("member-root.txt").exists()));
+        m.stop(&root, false).await.unwrap();
+        std::fs::write(dir.join("host-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
+    } else {
+        tokio::task::block_in_place(|| wait_for("the invite link", &|| dir.join("link.txt").exists()));
+        let link = std::fs::read_to_string(dir.join("link.txt")).unwrap();
+        let root = m.join(&link, "Bo", &dir.join("B-projects")).await.unwrap();
+        wait_until("the project arrives", || text(&root.join("notes.tex")) == "Notes.\n").await;
+        m.stop(&root, false).await.unwrap();
+        std::fs::write(dir.join("member-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
+    }
+}

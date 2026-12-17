@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { diagnosticCount, nextDiagnostic } from "@codemirror/lint";
@@ -15,7 +15,7 @@ import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../edi
 import { clearFlash } from "../editor/flash";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
 import { setLintFile, requestRelint } from "../editor/lint";
-import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
+import { scheduleFileIndex, rebuildIndex, treeKey } from "../editor/projectIndex";
 import { MenuButton } from "./ui";
 import SymbolPalette from "./SymbolPalette";
 import HistoryView from "./HistoryView";
@@ -228,10 +228,12 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     }
   }); return () => { un(); }; }, []);
 
-  // Project index for completions.
+  // Project index for completions: rebuilt when files are added, removed or renamed (a file whose
+  // content changed on disk is re-indexed on its own, see reindexFromDisk).
+  const files = useMemo(() => treeKey(s.tree), [s.tree]);
   useEffect(() => {
     if (project && s.tree) rebuildIndex(project.path, s.tree);
-  }, [project?.path, s.tree]);
+  }, [project?.path, files]);
 
   // Forward SyncTeX requests from elsewhere (menu, after-compile option).
   useEffect(() => {

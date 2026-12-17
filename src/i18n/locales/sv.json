@@ -990,5 +990,6 @@
   "You are now a read-only member of this shared project.": "Du är nu skrivskyddad medlem i det här delade projektet.",
   "Live collaboration: {error}": "Livesamarbete: {error}",
   "You can edit this shared project again.": "Du kan redigera det här delade projektet igen.",
-  "Removed from the project": "Borttagen från projektet"
+  "Removed from the project": "Borttagen från projektet",
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} delas inte: projektet har redan {shared}, som bara skiljer sig i versaler/gemener eller accenter."
 }

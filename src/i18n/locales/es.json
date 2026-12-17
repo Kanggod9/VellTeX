@@ -990,5 +990,6 @@
   "You are now a read-only member of this shared project.": "Ahora eres miembro de solo lectura de este proyecto compartido.",
   "Live collaboration: {error}": "Colaboración en directo: {error}",
   "You can edit this shared project again.": "Puedes volver a editar este proyecto compartido.",
-  "Removed from the project": "Expulsado del proyecto"
+  "Removed from the project": "Expulsado del proyecto",
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} no se comparte: el proyecto ya tiene {shared}, que solo se diferencia en mayúsculas/minúsculas o acentos."
 }

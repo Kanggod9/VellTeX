@@ -9552,6 +9552,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "trash",
+ "unicode-normalization",
  "vt-agent",
  "vt-docx",
  "vt-lint",

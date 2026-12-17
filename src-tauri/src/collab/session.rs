@@ -62,6 +62,9 @@ pub trait Events: Send + Sync {
     /// The host removed this member and had its copy deleted: close the project (unsaved changes
     /// are dropped, nothing may be written there any more). Sent again with `done` once deleted.
     fn wiped(&self, root: &str, detail: &str, done: bool);
+    /// Files on this computer that are not shared because the project has the same name in another
+    /// spelling (letter case or accents; one file on Windows and macOS): (file, the shared name).
+    fn not_shared(&self, _root: &str, _files: &[(String, String)]) {}
 }
 
 pub struct NoEvents;
@@ -290,7 +293,34 @@ fn endpoint_builder(secret: &[u8; 32], relay: &RelayChoice) -> anyhow::Result<ir
 
 /// Bind the project's endpoint on the port it had before (so members that saved its address
 /// still reach it, which matters with the relay off), or on a new one if that port is taken.
+/// Endpoints of stopped sessions still closing, by endpoint id. Closing waits until peers
+/// acknowledge, which a peer that is gone (or a connection attempt to it) never does, for up to
+/// about 3 s; so it happens in the background, and the same project opened again waits for it
+/// (its port is free again, and relays never see the same key twice).
+static CLOSING: Mutex<Vec<(iroh::PublicKey, tokio::task::JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+fn close_in_background(rt: &tokio::runtime::Handle, ep: Endpoint) {
+    let id = ep.id();
+    let h = rt.spawn(async move { ep.close().await });
+    CLOSING.lock().push((id, h));
+}
+
+/// Wait (at most `limit`) until the endpoint with this id, if one is closing, has closed.
+pub(super) async fn wait_closed(id: iroh::PublicKey, limit: Duration) {
+    let pending: Vec<_> = {
+        let mut all = CLOSING.lock();
+        all.retain(|(_, h)| !h.is_finished());
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(i, _)| *i == id);
+        *all = rest;
+        mine
+    };
+    for (_, h) in pending {
+        let _ = tokio::time::timeout(limit, h).await;
+    }
+}
+
 async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice, port: Option<u16>) -> anyhow::Result<Endpoint> {
+    wait_closed(SecretKey::from_bytes(secret).public(), Duration::from_secs(5)).await;
     if let Some(p) = port.filter(|p| *p != 0) {
         let fixed = endpoint_builder(secret, relay)?
             .bind_addr((Ipv4Addr::UNSPECIFIED, p))?
@@ -757,10 +787,11 @@ impl Session {
         for p in peers {
             p.conn.close(VarInt::from_u32(CLOSE_NORMAL), b"session stopped");
         }
-        self.endpoint.close().await;
         self.flush();
         self.history_round(true);
         self.persist();
+        // The peers were told above; the endpoint finishes closing in the background.
+        close_in_background(&self.rt, self.endpoint.clone());
     }
 
     // ------------------------------------------------------------------ status
@@ -864,7 +895,9 @@ impl Session {
 
     /// An update from this computer's editor.
     pub fn push_local(self: &Arc<Self>, update: &[u8]) -> anyhow::Result<()> {
-        if self.core.lock().is_read_only() {
+        // The role is checked too: it changes a moment before the document is made read-only.
+        let viewer = matches!(*self.membership.lock(), Membership::Viewer(_));
+        if viewer || self.core.lock().is_read_only() {
             anyhow::bail!("You have read-only access to this project.");
         }
         let fx = self.core.lock().apply_update(update, ORIGIN_LOCAL)?;
@@ -961,6 +994,9 @@ impl Session {
     /// Spread the effects of a change: pass the update on, tell the editor, record this member's
     /// own operations, and fetch binary files this computer lacks.
     pub(super) fn after(self: &Arc<Self>, fx: Effects, received: Option<&[u8]>, origin: &str, from_peer: Option<&str>) {
+        if !fx.not_shared.is_empty() {
+            self.events.not_shared(&self.root, &fx.not_shared);
+        }
         if fx.changed {
             let update = received.map(<[u8]>::to_vec).or_else(|| fx.update.clone());
             if let Some(u) = update {

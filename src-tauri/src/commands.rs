@@ -1297,6 +1297,10 @@ impl crate::collab::session::Events for TauriCollabEvents {
     fn awareness(&self, root: &str, update: &[u8]) {
         let _ = self.0.emit("collab-awareness", serde_json::json!({ "root": root, "update": b64(update) }));
     }
+    fn not_shared(&self, root: &str, files: &[(String, String)]) {
+        let files: Vec<_> = files.iter().map(|(file, shared)| serde_json::json!({ "file": file, "shared": shared })).collect();
+        let _ = self.0.emit("collab-not-shared", serde_json::json!({ "root": root, "files": files }));
+    }
     /// Shared files are written by the session, not by `write_text`: keep their local history
     /// the same way (the original as a protected version, then versions two minutes apart).
     fn text_written(&self, root: &str, written: &crate::collab::core::Written) {

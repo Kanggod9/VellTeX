@@ -59,6 +59,9 @@ pub struct Effects {
     pub need_blobs: Vec<([u8; 32], String)>,
     /// The document changed (an update that was already known changes nothing).
     pub changed: bool,
+    /// Files on this computer not shared because the document has the same name in another
+    /// spelling (letter case or Unicode form): (file, the shared name). Reported once per file.
+    pub not_shared: Vec<(String, String)>,
 }
 
 /// A text file written because of collaborators (for local history).
@@ -102,6 +105,19 @@ pub struct Core {
     pub use_trash: bool,
     /// The document changed since it was last persisted.
     pub dirty: bool,
+    /// The document's file names by `files::fold`: names that are one file on Windows and macOS.
+    names: HashMap<String, BTreeSet<String>>,
+    /// Files already reported as not shared (`Effects::not_shared`).
+    refused: BTreeSet<String>,
+}
+
+/// What `Core::ingest_in` read.
+#[derive(Default)]
+struct Ingested {
+    /// The document's name for the file and the text read (for `note_read`).
+    read: Option<(String, String)>,
+    /// Not shared: (file, the shared name it is another spelling of).
+    refused: Option<(String, String)>,
 }
 
 impl Core {
@@ -113,6 +129,10 @@ impl Core {
         if let Some(bytes) = saved {
             let u = Update::decode_v1(bytes)?;
             doc.transact_mut_with(ORIGIN_INIT).apply_update(u)?;
+        }
+        let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (k, _) in files.iter(&doc.transact()) {
+            names.entry(super::files::fold(k)).or_default().insert(k.to_string());
         }
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = observed.clone();
@@ -155,6 +175,8 @@ impl Core {
             read_only: false,
             use_trash: true,
             dirty: false,
+            names,
+            refused: BTreeSet::new(),
         })
     }
 
@@ -233,21 +255,54 @@ impl Core {
     /// while the project was closed and are held for the user to decide.
     pub fn import_folder(&mut self, origin: &str, manifest: Option<&BTreeSet<String>>) -> Effects {
         let on_disk = files::scan(&self.root);
+        // What was on disk before (a collaborator may have renamed one of them meanwhile).
+        if let Some(m) = manifest {
+            self.on_disk = m.clone();
+        }
+        // Names that are one file on Windows and macOS but two here: one of them is taken in
+        // (the shared one, if either is).
+        let mut groups: HashMap<String, Vec<&String>> = HashMap::new();
+        for rel in &on_disk {
+            groups.entry(files::fold(rel)).or_default().push(rel);
+        }
+        let mut refused: Vec<(String, String)> = Vec::new();
+        let mut take: Vec<&String> = Vec::new();
+        for group in groups.values() {
+            let keep = group.iter().find(|r| self.names.get(&files::fold(r)).and_then(|s| s.first()) == Some(**r)).unwrap_or(&group[0]);
+            take.push(keep);
+            refused.extend(group.iter().filter(|r| *r != keep).map(|r| (r.to_string(), keep.to_string())));
+        }
+        take.sort();
         let mut fx = if self.read_only {
             Effects::default()
         } else {
             let mut txn = self.doc.transact_mut_with(origin);
-            let read: Vec<(&String, Option<String>)> = on_disk.iter().map(|rel| (rel, self.ingest_in(&mut txn, rel))).collect();
+            let read: Vec<(&String, Ingested)> = take.iter().map(|rel| (*rel, self.ingest_in(&mut txn, rel))).collect();
             let update = txn.encode_update_v1();
             drop(txn);
-            for (rel, disk) in read {
-                self.note_read(rel, disk);
+            for (rel, got) in read {
+                refused.extend(got.refused);
+                match got.read {
+                    Some((key, text)) => self.note_read(&key, Some(text)),
+                    None => self.note_read(rel, None),
+                }
             }
             self.finish(Some(update))
         };
+        for (file, other) in refused.iter().cloned() {
+            if self.refused.insert(file.clone()) {
+                fx.not_shared.push((file, other));
+            }
+        }
         let have: BTreeSet<&String> = on_disk.iter().collect();
         for path in self.file_paths() {
-            if !files::is_shared_path(&path) {
+            if !files::is_shared_path(&path) || !self.shown(&path) {
+                continue;
+            }
+            if !have.contains(&path) && files::disk_spelling(&self.root, &path).is_some() {
+                // Here under another spelling (a collaborator changed the letter case): it gets
+                // the document's spelling when written.
+                fx.need_blobs.extend(self.materialize(&path));
                 continue;
             }
             if have.contains(&path) {
@@ -263,7 +318,8 @@ impl Core {
             }
             fx.need_blobs.extend(self.materialize(&path));
         }
-        self.on_disk = on_disk.into_iter().filter(|p| !self.held.contains(p)).collect();
+        let not_shared: BTreeSet<&String> = refused.iter().map(|(f, _)| f).collect();
+        self.on_disk = on_disk.iter().filter(|p| !self.held.contains(*p) && !not_shared.contains(p)).cloned().collect();
         self.manifest_dirty = true;
         self.dirty = true;
         fx
@@ -272,12 +328,16 @@ impl Core {
     /// Make the disk match the document at `path` (schedule a text write, or report the binary
     /// content to fetch).
     fn materialize(&mut self, path: &str) -> Option<([u8; 32], String)> {
+        if !self.shown(path) {
+            return None;
+        }
         match self.entry(path) {
             Some(Entry::Text) => {
                 self.pending_writes.insert(path.to_string());
                 None
             }
             Some(Entry::Binary(hash, _)) => {
+                self.fix_spelling(path);
                 let have = files::resolve(&self.root, path)
                     .and_then(|p| std::fs::read(p).ok())
                     .is_some_and(|b| *blake3::hash(&b).as_bytes() == hash);
@@ -354,34 +414,82 @@ impl Core {
             return fx;
         }
         let mut txn = self.doc.transact_mut_with(ORIGIN_DISK);
-        let disk = self.ingest_in(&mut txn, rel);
+        let got = self.ingest_in(&mut txn, rel);
         let update = txn.encode_update_v1();
         drop(txn);
-        self.note_read(rel, disk);
-        let fx = self.finish(Some(update));
+        match got.read {
+            Some((key, text)) => self.note_read(&key, Some(text)),
+            None => self.note_read(rel, None),
+        }
+        let mut fx = self.finish(Some(update));
         if !fx.changes.is_empty() {
             self.dirty = true;
+        }
+        if let Some((file, other)) = got.refused {
+            if self.refused.insert(file.clone()) {
+                fx.not_shared.push((file, other));
+            }
         }
         fx
     }
 
-    /// Take the disk's version of `rel` into the document. Returns the text read, if it is a text
-    /// file (pass it to `note_read` once the transaction is done).
-    fn ingest_in(&self, txn: &mut TransactionMut, rel: &str) -> Option<String> {
-        let path = files::resolve(&self.root, rel)?;
-        match files::read(&path) {
-            None => {
-                // A held file stays in the document until the user decides.
-                if !path.exists() && !self.held.contains(rel) && self.files.get(txn, rel).is_some() {
-                    self.files.remove(txn, rel);
-                }
-                None
+    /// Take the disk's version of `rel` into the document (pass what it read to `note_read` once
+    /// the transaction is done).
+    ///
+    /// Names that differ only in letter case or Unicode form are one file on Windows and macOS.
+    /// A file under another spelling of a shared name is that file renamed here, the old spelling
+    /// of a file a collaborator renamed (`on_disk` still has it), or, where both can exist, a
+    /// second file, which is not shared.
+    fn ingest_in(&self, txn: &mut TransactionMut, rel: &str) -> Ingested {
+        let mut out = Ingested::default();
+        let Some(path) = files::resolve(&self.root, rel) else { return out };
+        let spelling = files::disk_spelling(&self.root, rel);
+        if let Some((actual, false)) = &spelling {
+            // On disk under another spelling: look at the file as it is spelled there.
+            let disk_rel = crate::util::rel_path(&self.root, actual);
+            if disk_rel != rel && files::is_shared_path(&disk_rel) {
+                return self.ingest_in(txn, &disk_rel);
             }
-            Some(Content::Text(new)) => {
-                match self.files.get(txn, rel) {
+        }
+        let content = if spelling.is_some() { files::read(&path) } else { None };
+        let in_doc = self.files.get(txn, rel).is_some();
+        let Some(content) = content else {
+            // A held file stays in the document until the user decides; a name never on disk
+            // (another spelling is) is not deleted by its absence.
+            if spelling.is_none() && in_doc && !self.held.contains(rel) && self.shown(rel) {
+                self.files.remove(txn, rel);
+            }
+            return out;
+        };
+        if in_doc && !self.shown(rel) {
+            out.refused = self.shown_other(rel).map(|o| (rel.to_string(), o));
+            return out;
+        }
+        let mut key = rel.to_string();
+        if !in_doc {
+            if let Some(other) = self.shown_other(rel) {
+                match files::disk_spelling(&self.root, &other) {
+                    // Two files here (Linux, or two Unicode forms anywhere): this one is not shared.
+                    Some((_, true)) => {
+                        out.refused = Some((rel.to_string(), other));
+                        return out;
+                    }
+                    // A collaborator renamed it: the document's spelling stands (the file gets it
+                    // when written), the save goes into it.
+                    _ if self.on_disk.contains(rel) => key = other,
+                    // Renamed here: the shared file is renamed too.
+                    _ => {
+                        self.files.remove(txn, other.as_str());
+                    }
+                }
+            }
+        }
+        match content {
+            Content::Text(new) => {
+                match self.files.get(txn, &key) {
                     Some(Out::YText(t)) => {
                         let cur = t.get_string(txn);
-                        match self.base.get(rel) {
+                        match self.base.get(&key).or_else(|| self.base.get(rel)) {
                             // The document changed too since the disk was last read or written
                             // (a collaborator's edit not written yet): only the disk's own
                             // changes are taken in, so neither edit is lost.
@@ -390,20 +498,20 @@ impl Core {
                         }
                     }
                     _ => {
-                        self.files.insert(txn, rel, TextPrelim::new(new.clone()));
+                        self.files.insert(txn, key.as_str(), TextPrelim::new(new.clone()));
                     }
                 }
-                Some(new)
+                out.read = Some((key, new));
             }
-            Some(Content::Binary { hash, size }) => {
+            Content::Binary { hash, size } => {
                 let r = files::blob_ref(&hash, size);
-                let same = matches!(self.files.get(txn, rel), Some(Out::Any(yrs::Any::String(s))) if *s == *r);
+                let same = matches!(self.files.get(txn, &key), Some(Out::Any(yrs::Any::String(s))) if *s == *r);
                 if !same {
-                    self.files.insert(txn, rel, r);
+                    self.files.insert(txn, key.as_str(), r);
                 }
-                None
             }
         }
+        out
     }
 
     /// After `ingest_in`: remember what the disk held, and write the document back if the merge
@@ -423,7 +531,10 @@ impl Core {
     fn finish(&mut self, update: Option<Vec<u8>>) -> Effects {
         let changes: Vec<Change> = std::mem::take(&mut *self.observed.lock());
         let update = update.filter(|u| !is_empty_update(u));
-        let mut fx = Effects { changed: update.is_some(), update, changes: Vec::new(), need_blobs: Vec::new() };
+        let mut fx = Effects { changed: update.is_some(), update, ..Default::default() };
+        for c in &changes {
+            self.index_name(&c.path);
+        }
         for c in changes {
             if !files::is_shared_path(&c.path) {
                 // A path no VellTeX would share (e.g. from a modified client): never touch the disk.
@@ -431,7 +542,7 @@ impl Core {
             }
             let from_disk = c.origin == ORIGIN_DISK || c.origin == ORIGIN_INIT || c.origin == ORIGIN_RESOLVE;
             if from_disk {
-                let exists = files::resolve(&self.root, &c.path).is_some_and(|p| p.exists());
+                let exists = matches!(files::disk_spelling(&self.root, &c.path), Some((_, true)));
                 if exists != self.on_disk.contains(&c.path) {
                     self.manifest_dirty = true;
                     if exists {
@@ -447,11 +558,14 @@ impl Core {
                 }
             } else {
                 match self.entry(&c.path) {
+                    // Another spelling of this name is the one on disk.
+                    Some(_) if !self.shown(&c.path) => {}
                     Some(Entry::Text) => {
                         self.pending_writes.insert(c.path.clone());
                     }
                     Some(Entry::Binary(hash, _)) => {
                         self.base.remove(&c.path);
+                        self.fix_spelling(&c.path);
                         let have = files::resolve(&self.root, &c.path)
                             .and_then(|p| std::fs::read(p).ok())
                             .is_some_and(|b| *blake3::hash(&b).as_bytes() == hash);
@@ -462,11 +576,21 @@ impl Core {
                     None => {
                         self.pending_writes.remove(&c.path);
                         self.base.remove(&c.path);
-                        if let Some(p) = files::resolve(&self.root, &c.path) {
-                            files::remove(&p, self.use_trash);
+                        // Another spelling of the name is in the document (a collaborator changed
+                        // the letter case): on Windows and macOS this is its file now, and it gets
+                        // that spelling when written.
+                        let heir = self.shown_other(&c.path);
+                        let same_file = heir.as_ref().is_some_and(|h| matches!(files::disk_spelling(&self.root, h), Some((_, false))));
+                        if !same_file {
+                            if let Some((p, true)) = files::disk_spelling(&self.root, &c.path) {
+                                files::remove(&p, self.use_trash);
+                            }
+                            if self.on_disk.remove(&c.path) {
+                                self.manifest_dirty = true;
+                            }
                         }
-                        if self.on_disk.remove(&c.path) {
-                            self.manifest_dirty = true;
+                        if let Some(h) = heir {
+                            fx.need_blobs.extend(self.materialize(&h));
                         }
                     }
                 }
@@ -488,6 +612,46 @@ impl Core {
         }
     }
 
+    // ------------------------------------------------------------------ names
+
+    /// Bring `names` up to date for `path` after the document changed.
+    fn index_name(&mut self, path: &str) {
+        let f = files::fold(path);
+        let present = self.files.get(&self.doc.transact(), path).is_some();
+        if present {
+            self.names.entry(f).or_default().insert(path.to_string());
+        } else if let Some(set) = self.names.get_mut(&f) {
+            set.remove(path);
+            if set.is_empty() {
+                self.names.remove(&f);
+            }
+        }
+    }
+
+    /// Of names that are one file on Windows and macOS (`files::fold`), the document's first in
+    /// byte order is the one on disk, on every computer; the others are written nowhere (they can
+    /// only meet when two members add them at the same time, or on Linux before this rule).
+    fn shown(&self, path: &str) -> bool {
+        self.names.get(&files::fold(path)).and_then(|s| s.first()).is_none_or(|first| first == path)
+    }
+
+    /// The name on disk for this name, if it is another spelling of it.
+    fn shown_other(&self, path: &str) -> Option<String> {
+        self.names.get(&files::fold(path)).and_then(|s| s.first()).filter(|first| *first != path).cloned()
+    }
+
+    /// The disk has `rel` under another spelling (a collaborator changed the letter case): give
+    /// the file the document's spelling.
+    fn fix_spelling(&mut self, rel: &str) {
+        let Some((actual, false)) = files::disk_spelling(&self.root, rel) else { return };
+        let Some(want) = files::resolve(&self.root, rel) else { return };
+        let old = crate::util::rel_path(&self.root, &actual);
+        if std::fs::rename(&actual, &want).is_ok() && matches!(files::disk_spelling(&self.root, rel), Some((_, true))) && self.on_disk.remove(&old) {
+            self.on_disk.insert(rel.to_string());
+            self.manifest_dirty = true;
+        }
+    }
+
     // ------------------------------------------------------------------ disk
 
     pub fn has_pending_writes(&self) -> bool {
@@ -502,9 +666,10 @@ impl Core {
         let pending = std::mem::take(&mut self.pending_writes);
         let mut out = Flushed::default();
         for rel in pending {
-            if self.held.contains(&rel) {
+            if self.held.contains(&rel) || !self.shown(&rel) {
                 continue;
             }
+            self.fix_spelling(&rel);
             let Some(path) = files::resolve(&self.root, &rel) else { continue };
             let old = std::fs::read(&path).ok();
             if !self.read_only
@@ -558,9 +723,10 @@ impl Core {
         }
         let mut written = Vec::new();
         for rel in self.paths_with_blob(hash) {
-            if self.held.contains(&rel) {
+            if self.held.contains(&rel) || !self.shown(&rel) {
                 continue;
             }
+            self.fix_spelling(&rel);
             let Some(path) = files::resolve(&self.root, &rel) else { continue };
             if std::fs::read(&path).is_ok_and(|b| b == data) {
                 continue;
@@ -586,14 +752,14 @@ impl Core {
 
     /// Is binary content `hash` still wanted at `path`?
     pub fn wants_blob(&self, hash: &[u8; 32], path: &str) -> bool {
-        !self.held.contains(path) && matches!(self.entry(path), Some(Entry::Binary(h, _)) if &h == hash)
+        !self.held.contains(path) && self.shown(path) && matches!(self.entry(path), Some(Entry::Binary(h, _)) if &h == hash)
     }
 
     /// Binary files the document refers to that this computer lacks (e.g. after a restart).
     pub fn missing_blobs(&self) -> Vec<([u8; 32], String)> {
         let mut out = Vec::new();
         for p in self.file_paths() {
-            if self.held.contains(&p) || !files::is_shared_path(&p) {
+            if self.held.contains(&p) || !files::is_shared_path(&p) || !self.shown(&p) {
                 continue;
             }
             if let Some(Entry::Binary(h, _)) = self.entry(&p) {
@@ -972,6 +1138,146 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ra);
         let _ = std::fs::remove_dir_all(&rb);
+    }
+
+    /// Is this file system blind to letter case (Windows, macOS by default)?
+    fn ignores_case(dir: &Path) -> bool {
+        std::fs::write(dir.join("case-probe"), b"").unwrap();
+        let blind = dir.join("CASE-PROBE").exists();
+        std::fs::remove_file(dir.join("case-probe")).unwrap();
+        blind
+    }
+
+    /// The names in a folder as the disk spells them.
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    fn texts(c: &Core) -> Vec<(String, String)> {
+        c.file_paths().into_iter().map(|p| (p.clone(), c.text(&p).unwrap_or_default())).collect()
+    }
+
+    #[test]
+    fn names_differing_only_in_case_or_accents() {
+        let pair = |a: &str, b: &str| vec![(a.to_string(), b.to_string())];
+        // 1. Two members add `Fig.tex` and `fig.tex` at the same time (one file on Windows and
+        //    macOS): every computer writes the first only, and nothing overwrites anything.
+        let ra = tmp("names-a");
+        let two = Doc::new();
+        let m = two.get_or_insert_map("files");
+        {
+            let mut txn = two.transact_mut();
+            m.insert(&mut txn, "Fig.tex", TextPrelim::new("upper\n"));
+            m.insert(&mut txn, "fig.tex", TextPrelim::new("lower\n"));
+        }
+        let mut a = Core::new(&ra, None).unwrap();
+        a.use_trash = false;
+        a.apply_update(&two.transact().encode_state_as_update_v1(&StateVector::default()), "peer:x").unwrap();
+        a.flush_writes();
+        assert_eq!(listing(&ra), vec!["Fig.tex".to_string()]);
+        assert_eq!(std::fs::read_to_string(ra.join("Fig.tex")).unwrap(), "upper\n");
+        let both = pair("Fig.tex", "upper\n").into_iter().chain(pair("fig.tex", "lower\n")).collect::<Vec<_>>();
+        for n in listing(&ra) {
+            a.ingest_path(&n);
+        }
+        a.flush_writes();
+        assert_eq!(texts(&a), both);
+        // A restart changes nothing for anyone.
+        let (saved, manifest) = (a.full_state(), a.manifest());
+        drop(a);
+        let mut a = Core::new(&ra, Some(&saved)).unwrap();
+        a.use_trash = false;
+        let fx = a.import_folder(ORIGIN_DISK, Some(&manifest));
+        assert!(fx.update.is_none() && a.held().is_empty());
+        a.flush_writes();
+        assert_eq!(texts(&a), both);
+        assert_eq!(listing(&ra), vec!["Fig.tex".to_string()]);
+        // The second name going away gives nothing to delete; the first going away leaves the
+        // file to the second, which gets its text and spelling.
+        let mut txn = two.transact_mut();
+        m.remove(&mut txn, "Fig.tex");
+        let u = txn.encode_update_v1();
+        drop(txn);
+        a.apply_update(&u, "peer:x").unwrap();
+        a.flush_writes();
+        assert_eq!(listing(&ra), vec!["fig.tex".to_string()]);
+        assert_eq!(std::fs::read_to_string(ra.join("fig.tex")).unwrap(), "lower\n");
+
+        // 2. A second file with another spelling of a shared name (possible on Linux, and with
+        //    two Unicode forms of `é` on Windows and Linux) is not shared, and reported once.
+        let rb = tmp("names-b");
+        let nfc = "caf\u{e9}.tex";
+        let nfd = "cafe\u{301}.tex";
+        std::fs::write(rb.join(nfc), "nfc\n").unwrap();
+        std::fs::write(rb.join("notes.tex"), "notes\n").unwrap();
+        let mut b = Core::new(&rb, None).unwrap();
+        b.use_trash = false;
+        b.import_folder(ORIGIN_INIT, None);
+        std::fs::write(rb.join(nfd), "nfd\n").unwrap();
+        if listing(&rb).len() == 3 {
+            let fx = b.ingest_path(nfd);
+            assert_eq!(fx.not_shared, pair(nfd, nfc));
+            assert!(fx.update.is_none());
+            assert!(b.ingest_path(nfd).not_shared.is_empty(), "reported once");
+            std::fs::remove_file(rb.join(nfd)).unwrap();
+        }
+        if !ignores_case(&rb) {
+            std::fs::write(rb.join("Notes.tex"), "other\n").unwrap();
+            assert_eq!(b.ingest_path("Notes.tex").not_shared, pair("Notes.tex", "notes.tex"));
+            // After a restart too, whichever the scan sees first.
+            let (saved, manifest) = (b.full_state(), b.manifest());
+            let mut b2 = Core::new(&rb, Some(&saved)).unwrap();
+            let fx = b2.import_folder(ORIGIN_DISK, Some(&manifest));
+            assert_eq!(fx.not_shared, pair("Notes.tex", "notes.tex"));
+            assert_eq!(b2.text("notes.tex").as_deref(), Some("notes\n"));
+            std::fs::remove_file(rb.join("Notes.tex")).unwrap();
+        }
+        assert_eq!(b.file_paths(), vec![nfc.to_string(), "notes.tex".to_string()]);
+
+        // 3. Changing only the letter case is a rename, here and for collaborators.
+        let rc = tmp("names-c");
+        let mut c = Core::new(&rc, None).unwrap();
+        c.use_trash = false;
+        c.apply_update(&b.full_state(), "peer:b").unwrap();
+        c.flush_writes();
+        std::fs::rename(rb.join("notes.tex"), rb.join("Notes.tex")).unwrap();
+        // The folder watcher reports the old name and the new one, in either order.
+        let f1 = b.ingest_path("notes.tex");
+        let f2 = b.ingest_path("Notes.tex");
+        assert_eq!(b.file_paths(), vec!["Notes.tex".to_string(), nfc.to_string()]);
+        assert_eq!(b.text("Notes.tex").as_deref(), Some("notes\n"));
+        for fx in [&f1, &f2] {
+            if let Some(u) = &fx.update {
+                c.apply_update(u, "peer:b").unwrap();
+            }
+        }
+        c.flush_writes();
+        assert_eq!(listing(&rc), vec!["Notes.tex".to_string(), nfc.to_string()]);
+        assert_eq!(std::fs::read_to_string(rc.join("Notes.tex")).unwrap(), "notes\n");
+        // A save to the old spelling before the new one is written goes into the renamed file.
+        std::fs::rename(rb.join("Notes.tex"), rb.join("NOTES.tex")).unwrap();
+        let fx = b.ingest_path("NOTES.tex");
+        let fx = c.apply_update(fx.update.as_ref().unwrap(), "peer:b").unwrap();
+        assert!(fx.changes.iter().any(|x| x.path == "NOTES.tex"));
+        std::fs::write(rc.join("Notes.tex"), "notes\nsaved in time\n").unwrap();
+        let fx = c.ingest_path("Notes.tex");
+        assert!(fx.not_shared.is_empty());
+        c.flush_writes();
+        assert_eq!(c.file_paths(), vec!["NOTES.tex".to_string(), nfc.to_string()]);
+        assert_eq!(c.text("NOTES.tex").as_deref(), Some("notes\nsaved in time\n"));
+        assert_eq!(listing(&rc), vec!["NOTES.tex".to_string(), nfc.to_string()]);
+        // Restarts keep the new spelling.
+        let (saved, manifest) = (c.full_state(), c.manifest());
+        drop(c);
+        let mut c = Core::new(&rc, Some(&saved)).unwrap();
+        let fx = c.import_folder(ORIGIN_DISK, Some(&manifest));
+        assert!(fx.update.is_none() && c.held().is_empty());
+
+        for d in [ra, rb, rc] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

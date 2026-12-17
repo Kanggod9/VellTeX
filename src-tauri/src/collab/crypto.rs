@@ -56,7 +56,7 @@ pub fn require_pq(conn: &iroh::endpoint::Connection) -> anyhow::Result<()> {
 }
 
 fn aad(share_id: &[u8], epoch: u64) -> Vec<u8> {
-    let mut a = b"velltex-collab-v2/".to_vec();
+    let mut a = format!("velltex-collab-v{}/", super::proto::PROTOCOL_VERSION).into_bytes();
     a.extend_from_slice(share_id);
     a.extend_from_slice(&epoch.to_be_bytes());
     a

@@ -80,6 +80,40 @@ pub fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     crate::util::resolve_in(root, rel).ok()
 }
 
+/// The name two paths have in common when they differ only in letter case or Unicode form
+/// (`Fig.tex` and `fig.tex`; `é` written as one character or as `e` plus an accent): one file on
+/// Windows and (by default) macOS, two on Linux. Of such names only one is shared.
+pub fn fold(rel: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    rel.nfc().collect::<String>().to_lowercase()
+}
+
+/// Where `rel` is on disk and whether it is spelled exactly so: `None` when there is no such file
+/// in any spelling; `(path, false)` when the disk has it under another spelling, which on Windows
+/// and macOS is the same file.
+pub fn disk_spelling(root: &Path, rel: &str) -> Option<(PathBuf, bool)> {
+    let full = resolve(root, rel)?;
+    std::fs::symlink_metadata(&full).ok()?;
+    let mut dir = root.to_path_buf();
+    let mut exact = true;
+    for seg in rel.split('/') {
+        let names: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        if names.iter().any(|n| n == seg) {
+            dir.push(seg);
+            continue;
+        }
+        let f = fold(seg);
+        match names.into_iter().find(|n| fold(n) == f) {
+            Some(n) => {
+                exact = false;
+                dir.push(n);
+            }
+            None => dir.push(seg),
+        }
+    }
+    Some((dir, exact))
+}
+
 /// Every shared file currently in the project folder (project-relative, forward slashes).
 pub fn scan(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -188,6 +222,22 @@ mod tests {
         assert_eq!(parse_blob_ref(&r), Some((h, 1234)));
         assert_eq!(parse_blob_ref("blake3:zz:1"), None);
         assert_eq!(parse_blob_ref("x"), None);
+    }
+
+    #[test]
+    fn names_that_are_one_file_on_windows_and_macos() {
+        assert_eq!(fold("Chapters/Fig.TEX"), fold("chapters/fig.tex"));
+        assert_eq!(fold("caf\u{e9}.tex"), fold("cafe\u{301}.tex"));
+        assert_ne!(fold("fig1.tex"), fold("fig2.tex"));
+        let d = std::env::temp_dir().join(format!("vt-collab-spelling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Figs")).unwrap();
+        std::fs::write(d.join("Figs/Plot.png"), b"x").unwrap();
+        assert_eq!(disk_spelling(&d, "Figs/Plot.png"), Some((d.join("Figs").join("Plot.png"), true)));
+        assert_eq!(disk_spelling(&d, "figs/missing.png"), None);
+        let insensitive = d.join("figs/plot.png").exists();
+        assert_eq!(disk_spelling(&d, "figs/plot.png"), insensitive.then(|| (d.join("Figs").join("Plot.png"), false)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

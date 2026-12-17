@@ -7,8 +7,8 @@ import {
 } from "./api";
 import { defaultSettings, withDefaults, type Settings } from "./settings";
 import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk, currentText, replaceDocText } from "./docs";
-import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab } from "./collab";
-import { clearIndex } from "./editor/projectIndex";
+import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab, samePath } from "./collab";
+import { clearIndex, reindexFromDisk, treeHasAll } from "./editor/projectIndex";
 import { t } from "./i18n";
 
 /** A compile stage from the backend ("pdfLaTeX (pass 2)", "makeindex"), in the interface language. */
@@ -112,9 +112,12 @@ interface Store {
 async function bindCollab(path: string): Promise<boolean> {
   const get = useStore.getState;
   return attachCollab(path, {
-    filesWritten: () => {
+    filesWritten: (paths) => {
       if (get().project?.path !== path) return;
-      get().refreshTree();
+      // A file new to this computer joins the tree (the folder watcher does it too, a moment
+      // later); for the others only the contents are new.
+      if (!treeHasAll(get().tree, paths)) get().refreshTree();
+      reindexFromDisk(path, paths);
       get().scheduleAutoCompile();
     },
     remoteEdit: () => {
@@ -131,6 +134,10 @@ async function bindCollab(path: string): Promise<boolean> {
         rebuildCollabEditors();
         get().toast(t("You can edit this shared project again."), "success");
       }
+    },
+    notShared: (files) => {
+      if (get().project?.path !== path) return;
+      for (const f of files) get().toast(t("{file} is not shared: the project already has {shared}, which differs only in letter case or accents.", f), "info");
     },
     wiped: (detail) => {
       if (get().project?.path !== path) return;
@@ -250,9 +257,11 @@ export const useStore = create<Store>((set, get) => ({
       });
       await listen<{ root: string; paths: string[] }>("fs-changed", async (e) => {
         const p = get().project;
-        if (!p || e.payload.root !== p.path) return;
+        // The same folder may be spelled differently (the watcher keeps the spelling it started with).
+        if (!p || !samePath(e.payload.root, p.path)) return;
         await get().refreshTree();
         if (get().project?.path !== p.path) return;
+        reindexFromDisk(p.path, e.payload.paths);
         let reloaded = false;
         for (const f of e.payload.paths) {
           if (get().project?.path !== p.path) return;

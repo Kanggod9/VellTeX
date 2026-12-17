@@ -1008,5 +1008,6 @@
   "You are now a read-only member of this shared project.": "Теперь вы участник этого общего проекта только для чтения.",
   "Live collaboration: {error}": "Совместная работа: {error}",
   "You can edit this shared project again.": "Вы снова можете редактировать этот общий проект.",
-  "Removed from the project": "Удалены из проекта"
+  "Removed from the project": "Удалены из проекта",
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} не используется совместно: в проекте уже есть {shared}, отличающийся только регистром букв или диакритическими знаками."
 }

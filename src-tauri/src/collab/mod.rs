@@ -317,11 +317,13 @@ impl Manager {
         Ok(())
     }
 
+    /// Stop every session (the app quits), and give the goodbyes a moment to go out.
     pub async fn stop_all(&self) {
         let all: Vec<Arc<Session>> = self.sessions.lock().drain().map(|(_, s)| s).collect();
-        for s in all {
+        for s in &all {
             s.stop().await;
         }
+        futures_util::future::join_all(all.iter().map(|s| session::wait_closed(s.endpoint.id(), std::time::Duration::from_millis(1500)))).await;
     }
 
     /// The activity record (only what this member may see).

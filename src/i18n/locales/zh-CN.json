@@ -972,5 +972,6 @@
   "You are now a read-only member of this shared project.": "你现在是此共享项目的只读成员。",
   "Live collaboration: {error}": "实时协作：{error}",
   "You can edit this shared project again.": "你可以再次编辑此共享项目。",
-  "Removed from the project": "已被移出项目"
+  "Removed from the project": "已被移出项目",
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} 未共享：项目中已有 {shared}，两者仅大小写或重音符号不同。"
 }

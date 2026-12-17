@@ -96,7 +96,8 @@ function fromB64(b: string): Uint8Array {
   return u;
 }
 
-const samePath = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+/** The same folder or file, however its path is spelled (slashes, letter case). */
+export const samePath = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
 
 const FROM_RUST = "velltex-rust";
 /** Origin of awareness updates from collaborators: never sent back. */
@@ -161,6 +162,9 @@ export interface CollabHooks {
   /** The host removed this member and had this copy deleted: close the project without saving
    *  (nothing may be written to its folder any more). `detail` says who removed it. */
   wiped: (detail: string) => void;
+  /** Files here not shared: the project has the same name in another spelling (letter case or
+   *  accents), which is one file on Windows and macOS. */
+  notShared: (files: { file: string; shared: string }[]) => void;
 }
 let hooks: CollabHooks | null = null;
 
@@ -195,6 +199,9 @@ async function ensureListeners() {
   });
   await listen<{ root: string; paths: string[] }>("collab-files", (e) => {
     if (live && samePath(e.payload.root, live.root)) hooks?.filesWritten(e.payload.paths);
+  });
+  await listen<{ root: string; files: { file: string; shared: string }[] }>("collab-not-shared", (e) => {
+    if (live && samePath(e.payload.root, live.root)) hooks?.notShared(e.payload.files);
   });
   await listen<{ root: string; detail: string; done: boolean }>("collab-wiped", (e) => {
     // Deleted: the projects page lists it no more.

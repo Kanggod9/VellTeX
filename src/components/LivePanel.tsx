@@ -223,10 +223,10 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
           {t("Edit this project together in real time, computer to computer, without a cloud account. Text edits merge as you type; added or deleted files (figures, data) are sent too. Everyone compiles on their own computer.")}
         </p>
         <div className="col" style={{ gap: 8 }}>
-          <label className="small">{t("Your name (shown to collaborators)")}
+          <label className="col small" style={{ gap: 4 }}>{t("Your name (shown to collaborators)")}
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label className="small">{t("Connection")}
+          <label className="col small" style={{ gap: 4 }}>{t("Connection")}
             <select className="select" value={relayMode} onChange={(e) => setRelayMode(e.target.value as typeof relayMode)}>
               <option value="public">{t("Direct, with n0's public relay as fallback (works on almost any network)")}</option>
               <option value="custom">{t("Direct, with my own relay server as fallback")}</option>
@@ -234,11 +234,11 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
             </select>
           </label>
           {relayMode === "custom" && (
-            <label className="small">{t("Relay address")}
+            <label className="col small" style={{ gap: 4 }}>{t("Relay address")}
               <input className="input mono" value={relayUrl} onChange={(e) => setRelayUrl(e.target.value)} placeholder="https://relay.example.org" />
             </label>
           )}
-          <label className="small">{t("Sync mode")}
+          <label className="col small" style={{ gap: 4 }}>{t("Sync mode")}
             <select className="select" value={mode} onChange={(e) => setMode(e.target.value as SyncMode)}>
               {MODES.map((m) => <option key={m} value={m}>{modeLabel(m)}</option>)}
             </select>
@@ -307,7 +307,7 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
       )}
 
       <div className="col" style={{ gap: 4, marginTop: 10 }}>
-        <label className="small"><b>{t("Sync mode")}</b>
+        <label className="col small" style={{ gap: 4 }}><b>{t("Sync mode")}</b>
           {isHost ? (
             <select className="select" value={status.mode} disabled={busy}
               onChange={(e) => act(() => collabApi.setMode(p.path, e.target.value as SyncMode), t("Sync mode changed."))}>
@@ -430,10 +430,10 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
     </>}>
       <div className="col" style={{ gap: 10 }}>
         <p className="small muted">{t("Paste the invite link you received. The project is copied into a new folder in your projects folder and stays in sync while you and your collaborators are online. If the host ever removes you, they can have that copy deleted too.")}</p>
-        <label className="small">{t("Invite link")}
+        <label className="col small" style={{ gap: 4 }}>{t("Invite link")}
           <textarea className="input mono" rows={4} autoFocus value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="velltex-collab:…" style={{ fontSize: 11 }} />
         </label>
-        <label className="small">{t("Your name (shown to collaborators)")}
+        <label className="col small" style={{ gap: 4 }}>{t("Your name (shown to collaborators)")}
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         <div className="small faint row" style={{ alignItems: "flex-start" }}><ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 2 }} />

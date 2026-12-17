@@ -8,9 +8,13 @@ use iroh::endpoint::{RecvStream, SendStream};
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
 
-/// QUIC application protocol of VellTeX live collaboration.
-pub const ALPN: &[u8] = b"velltex/collab/2";
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version of the wire format (tickets, messages, frames). Builds with different versions refuse
+/// each other (`Hello`, the ALPN and the frames' associated data all carry it) instead of
+/// misreading each other. `wire_format_is_frozen_per_version` fails when the format changes
+/// without a new version.
+pub const PROTOCOL_VERSION: u32 = 3;
+/// QUIC application protocol of VellTeX live collaboration (follows `PROTOCOL_VERSION`).
+pub const ALPN: &[u8] = b"velltex/collab/3";
 /// Largest sealed frame accepted (a binary file is sent in one frame).
 pub const MAX_FRAME: usize = 120 * 1024 * 1024;
 const TICKET_PREFIX: &str = "velltex-collab:";
@@ -229,5 +233,104 @@ mod tests {
         let keys = Keys::new(b"s", [1; 32], &Default::default());
         assert!(seal(&keys, &m).is_none());
         assert_eq!(keys.open(&seal(&keys, &c).unwrap()).unwrap().0, 0);
+    }
+
+    /// Every message variant, so a new one cannot be left out of the fingerprint below.
+    fn every_variant(m: &Msg) -> &'static str {
+        match m {
+            Msg::Hello { .. } => "Hello",
+            Msg::Welcome { .. } => "Welcome",
+            Msg::Reject { .. } => "Reject",
+            Msg::Wipe(_) => "Wipe",
+            Msg::Rosters(_) => "Rosters",
+            Msg::RosterRequest { .. } => "RosterRequest",
+            Msg::ViewerView(_) => "ViewerView",
+            Msg::KeyUpdate { .. } => "KeyUpdate",
+            Msg::InviteSecrets { .. } => "InviteSecrets",
+            Msg::SyncStep1(_) => "SyncStep1",
+            Msg::SyncStep2(_) => "SyncStep2",
+            Msg::Update(_) => "Update",
+            Msg::Activity(_) => "Activity",
+            Msg::ActivityHave(_) => "ActivityHave",
+            Msg::Leave => "Leave",
+            Msg::Awareness { .. } => "Awareness",
+            Msg::AddrBook(_) => "AddrBook",
+            Msg::BlobRequest { .. } => "BlobRequest",
+            Msg::BlobData { .. } => "BlobData",
+            Msg::BlobMissing { .. } => "BlobMissing",
+        }
+    }
+
+    /// The wire format is frozen per protocol version: a fixed sample of every message, the
+    /// invite ticket and the signed member list, encoded. If this fails, the format changed:
+    /// raise `PROTOCOL_VERSION` (and the ALPN with it) and put the new fingerprint here, so
+    /// builds that disagree refuse each other instead of misreading each other.
+    #[test]
+    fn wire_format_is_frozen_per_version() {
+        const WIRE_FINGERPRINT: &str = "8689c0634c2d14cce982508ce53d1778d5b6d070b3a4a2ba37a2a8097ace05ad";
+        assert_eq!(ALPN, format!("velltex/collab/{PROTOCOL_VERSION}").as_bytes(), "the ALPN follows the version");
+
+        use super::super::roster::{CoHostPerms, MemberRole, Roster};
+        use super::super::store::Entry;
+        let sk = iroh::SecretKey::from_bytes(&[7; 32]);
+        let id = sk.public().to_string();
+        let addr = EndpointAddr::new(sk.public());
+        let member = Member { id: id.clone(), name: "Bo".into(), role: MemberRole::CoHost, perms: CoHostPerms { invite: true, remove: false, roles: true }, added: 5 };
+        let wipe = WipeOrder { id: "gone".into(), ts: 6, sig: vec![9; 64] };
+        let mut r = Roster::genesis([1; 16], &id, "Ann", SyncMode::CoHosts, &[2; 32], &[3; 32], &[4; 32]);
+        r.ts = 1_700_000_000_000;
+        r.members.push(member.clone());
+        r.banned.push("gone".into());
+        r.wipe.push(wipe.clone());
+        r.viewer_perms = ViewerPerms { activity: true, members: false };
+        let signed = r.sign(&sk);
+        let entry = SignedEntry {
+            entry: Entry {
+                actor: id.clone(), seq: 2, ts: 10, until: 11, name: "Ann".into(), action: "edited".into(),
+                path: Some("main.tex".into()), subject: None, subject_name: None, detail: Some("x".into()),
+            },
+            sig: vec![8; 64],
+        };
+        let view = ViewerView {
+            version: 4, host: id.clone(), host_name: "Ann".into(), mode: SyncMode::HostOnly, servers: vec![id.clone()],
+            members: Some(vec![member]), viewer_perms: ViewerPerms::default(), key_epoch: 2, key_hash: [5; 32], ended: false,
+        };
+        let msgs = vec![
+            Msg::Hello { version: PROTOCOL_VERSION, share_id: [1; 16], invite: Some([2; 32]), name: "Bo".into(), roster_version: 3, key_epoch: 1, addr: addr.clone() },
+            Msg::Welcome { roster_version: 3, key_epoch: 1, addr: addr.clone() },
+            Msg::Reject { reason: "no".into(), permanent: true, removed: true },
+            Msg::Wipe(wipe),
+            Msg::Rosters(vec![signed]),
+            Msg::RosterRequest { after: 2 },
+            Msg::ViewerView(view),
+            Msg::KeyUpdate { epoch: 2, sealed: vec![1, 2] },
+            Msg::InviteSecrets { sealed: vec![3] },
+            Msg::SyncStep1(vec![4]),
+            Msg::SyncStep2(vec![5]),
+            Msg::Update(vec![6]),
+            Msg::Activity(vec![entry]),
+            Msg::ActivityHave(vec![(id.clone(), 2, 11)]),
+            Msg::Leave,
+            Msg::Awareness { origin: id.clone(), counter: 7, data: vec![7] },
+            Msg::AddrBook(vec![(id.clone(), addr.clone())]),
+            Msg::BlobRequest { hash: [6; 32] },
+            Msg::BlobData { hash: [6; 32], data: vec![8] },
+            Msg::BlobMissing { hash: [6; 32] },
+        ];
+        let names: std::collections::BTreeSet<&str> = msgs.iter().map(every_variant).collect();
+        assert_eq!(names.len(), msgs.len(), "one sample per variant");
+        let mut bytes = Vec::new();
+        for relay in [RelayChoice::Public, RelayChoice::Custom("https://relay.example.org".into()), RelayChoice::Off] {
+            let t = Ticket {
+                v: PROTOCOL_VERSION, share_id: [1; 16], project_name: "Paper".into(), host_id: id.clone(), entry: vec![addr.clone()],
+                handshake: [2; KEY_LEN], invite: [3; 32], relay,
+            };
+            bytes.extend(postcard::to_allocvec(&t).unwrap());
+        }
+        for m in &msgs {
+            bytes.extend(postcard::to_allocvec(m).unwrap());
+        }
+        let fp = blake3::hash(&bytes).to_hex().to_string();
+        assert_eq!(fp, WIRE_FINGERPRINT, "the collaboration wire format changed: raise PROTOCOL_VERSION and set WIRE_FINGERPRINT to {fp}");
     }
 }
