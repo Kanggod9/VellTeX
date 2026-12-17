@@ -13,6 +13,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { t } from "./i18n";
 
 export type RelayChoice = "public" | "off" | { custom: string };
 export type SyncMode = "mesh" | "coHosts" | "hostOnly";
@@ -373,17 +374,17 @@ export function collabUndo(root: string, file: string, redo = false): boolean {
 }
 
 export function relayLabel(r: RelayChoice): string {
-  if (r === "public") return "Public relay (n0)";
-  if (r === "off") return "Direct only (no relay)";
-  return `Own relay: ${r.custom}`;
+  if (r === "public") return t("Public relay (n0)");
+  if (r === "off") return t("Direct only (no relay)");
+  return t("Own relay: {url}", { url: r.custom });
 }
 
 export function roleLabel(r: MemberRole | string): string {
   switch (r) {
-    case "host": return "host";
-    case "coHost": return "co-host";
-    case "editor": return "editor";
-    case "viewer": return "read-only";
+    case "host": return t("host");
+    case "coHost": return t("co-host");
+    case "editor": return t("editor");
+    case "viewer": return t("read-only");
     default: return r;
   }
 }
@@ -391,9 +392,9 @@ export function roleLabel(r: MemberRole | string): string {
 /** Long description of a sync mode, for the select. */
 export function modeLabel(m: SyncMode | string): string {
   switch (m) {
-    case "mesh": return "Everyone syncs with everyone (works while the host is offline)";
-    case "coHosts": return "Through the host and co-hosts";
-    case "hostOnly": return "Through the host only";
+    case "mesh": return t("Everyone syncs with everyone (works while the host is offline)");
+    case "coHosts": return t("Through the host and co-hosts");
+    case "hostOnly": return t("Through the host only");
     default: return m;
   }
 }
@@ -401,41 +402,45 @@ export function modeLabel(m: SyncMode | string): string {
 /** Short description of a sync mode, for sentences. */
 export function modeText(m: SyncMode | string): string {
   switch (m) {
-    case "mesh": return "everyone syncs with everyone";
-    case "coHosts": return "through host and co-hosts";
-    case "hostOnly": return "through the host only";
+    case "mesh": return t("everyone syncs with everyone");
+    case "coHosts": return t("through host and co-hosts");
+    case "hostOnly": return t("through the host only");
     default: return m;
   }
 }
 
 const listText = (detail: string | null, names: Record<string, string>) => {
   const parts = (detail ?? "").split(",").map((x) => x.trim()).filter((x) => x && x !== "none");
-  return parts.length ? parts.map((x) => names[x] ?? x).join(", ") : "none";
+  return parts.length ? parts.map((x) => names[x] ?? x).join(", ") : t("none");
 };
 
 /** What an activity entry's actor did (the actor's name goes before it). */
 export function activityText(e: ActivityEntry): string {
-  const f = e.path ? ` ${e.path}` : "";
-  const who = e.subjectName || (e.subject ? e.subject.slice(0, 8) : "a member");
+  const file = e.path ?? "";
+  const who = e.subjectName || (e.subject ? e.subject.slice(0, 8) : t("a member"));
   switch (e.action) {
-    case "shared": return "started sharing the project";
-    case "stopped-sharing": return "stopped sharing";
-    case "online": return "came online";
-    case "offline": return "went offline";
-    case "left": return "left the project";
-    case "admitted": return `admitted ${who}${e.detail ? ` as ${e.detail === "viewer" ? "read-only member" : roleLabel(e.detail)}` : ""}`;
-    case "removed": return `removed ${who}${e.detail === "copy-deleted" ? " and had their copy deleted" : ""}`;
-    case "role": return `changed ${who} to ${roleLabel(e.detail ?? "")}`;
-    case "cohost-perms": return `changed ${who}'s co-host permissions (${listText(e.detail, { invite: "invite", remove: "remove", roles: "manage read-only" })})`;
-    case "viewer-perms": return `changed what read-only members see (${listText(e.detail, { activity: "activity record", members: "member list" })})`;
-    case "mode": return `switched sync mode to ${modeText(e.detail ?? "")}`;
-    case "invites-renewed": return "renewed the invite links";
-    case "edited": return `edited${f}`;
-    case "added": return `added${f}`;
-    case "deleted": return `deleted${f}`;
-    case "restored": return `restored${f} (it had been deleted on their computer while VellTeX was closed)`;
-    case "deleted-offline": return `deleted${f} for everyone (deleted while VellTeX was closed)`;
-    default: return `${e.action}${f}`;
+    case "shared": return t("started sharing the project");
+    case "stopped-sharing": return t("stopped sharing");
+    case "online": return t("came online");
+    case "offline": return t("went offline");
+    case "left": return t("left the project");
+    case "admitted":
+      if (!e.detail) return t("admitted {who}", { who });
+      return t("admitted {who} as {role}", { who, role: e.detail === "viewer" ? t("read-only member") : roleLabel(e.detail) });
+    case "removed": return e.detail === "copy-deleted" ? t("removed {who} and had their copy deleted", { who }) : t("removed {who}", { who });
+    case "role": return t("changed {who} to {role}", { who, role: roleLabel(e.detail ?? "") });
+    case "cohost-perms":
+      return t("changed {who}'s co-host permissions ({list})", { who, list: listText(e.detail, { invite: t("invite"), remove: t("remove"), roles: t("manage read-only") }) });
+    case "viewer-perms":
+      return t("changed what read-only members see ({list})", { list: listText(e.detail, { activity: t("activity record"), members: t("member list") }) });
+    case "mode": return t("switched sync mode to {mode}", { mode: modeText(e.detail ?? "") });
+    case "invites-renewed": return t("renewed the invite links");
+    case "edited": return t("edited {file}", { file });
+    case "added": return t("added {file}", { file });
+    case "deleted": return t("deleted {file}", { file });
+    case "restored": return t("restored {file} (it had been deleted on their computer while VellTeX was closed)", { file });
+    case "deleted-offline": return t("deleted {file} for everyone (deleted while VellTeX was closed)", { file });
+    default: return e.path ? `${e.action} ${e.path}` : e.action;
   }
 }
 

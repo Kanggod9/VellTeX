@@ -10,7 +10,8 @@ import { HSplitter, Menu, type MenuItem } from "./ui";
 import { parseOutline, type OutlineItem } from "../editor/latex";
 import { currentText, docs, flushDoc, onDocLoaded, onDocReplaced } from "../docs";
 import { getActiveView, gotoLine } from "../editor/commands";
-import { TRASH } from "../platform";
+import { trash } from "../platform";
+import { t, tn } from "../i18n";
 
 function iconFor(n: FileNode, open: boolean) {
   if (n.isDir) return open ? <FolderOpen size={15} color="var(--warn)" /> : <Folder size={15} color="var(--warn)" />;
@@ -154,21 +155,21 @@ export function FileTree() {
       try { await api.writeBinary(P, path, Array.from(buf)); } catch (e) { toast(errMsg(e), "error"); }
     }
     await refreshTree();
-    toast(`Added ${files.length} file(s).`, "success");
+    toast(tn("Added {n} file.", "Added {n} files.", files.length), "success");
   };
 
   const nodeMenu = (n: FileNode): MenuItem[] => [
-    ...(!n.isDir ? [{ label: "Open", onClick: () => openFile(n.path) }] : []),
-    ...(!n.isDir && /\.tex$/i.test(n.name) ? [{ label: "Set as main document", icon: <Star size={14} />, onClick: () => useStore.getState().updateMeta({ mainFile: n.path }).then(() => toast(`${n.path} is now the main document.`, "success")) }] : []),
+    ...(!n.isDir ? [{ label: t("Open"), onClick: () => openFile(n.path) }] : []),
+    ...(!n.isDir && /\.tex$/i.test(n.name) ? [{ label: t("Set as main document"), icon: <Star size={14} />, onClick: () => useStore.getState().updateMeta({ mainFile: n.path }).then(() => toast(t("{file} is now the main document.", { file: n.path }), "success")) }] : []),
     ...(n.isDir ? [
-      { label: "New file here", icon: <FilePlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "file" }) },
-      { label: "New folder here", icon: <FolderPlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "folder" }) },
+      { label: t("New file here"), icon: <FilePlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "file" }) },
+      { label: t("New folder here"), icon: <FolderPlus size={14} />, onClick: () => setCreating({ dir: n.path, kind: "folder" }) },
     ] : []),
-    { label: "Rename", icon: <Pencil size={14} />, onClick: () => { renameSubmitted.current = false; setRenaming(n.path); } },
+    { label: t("Rename"), icon: <Pencil size={14} />, onClick: () => { renameSubmitted.current = false; setRenaming(n.path); } },
     { divider: true },
-    { label: "Delete", icon: <Trash2 size={14} />, onClick: () => setDialog({
-      kind: "confirm", title: `Delete ${n.isDir ? "folder" : "file"}?`, danger: true, okText: `Move to ${TRASH}`,
-      message: `${n.path} will be moved to the ${TRASH}.`,
+    { label: t("Delete"), icon: <Trash2 size={14} />, onClick: () => setDialog({
+      kind: "confirm", title: n.isDir ? t("Delete the folder?") : t("Delete the file?"), danger: true, okText: t("Move to {trash}", { trash: trash() }),
+      message: t("{path} will be moved to the {trash}.", { path: n.path, trash: trash() }),
       onOk: async () => {
         try {
           // Save and close open tabs first: the latest text goes to the Recycle Bin/Trash with the file,
@@ -244,15 +245,15 @@ export function FileTree() {
   return (
     <>
       <div className="panel-head">
-        <h3>Files</h3>
-        <button className="btn ghost icon small" title="New file" onClick={() => setCreating({ dir: selectedDir, kind: "file" })}><FilePlus size={15} /></button>
-        <button className="btn ghost icon small" title="New folder" onClick={() => setCreating({ dir: selectedDir, kind: "folder" })}><FolderPlus size={15} /></button>
-        <button className="btn ghost icon small" title="Upload files" onClick={async () => {
-          const files = await openDialog({ multiple: true, title: "Add files to the project" });
+        <h3>{t("Files")}</h3>
+        <button className="btn ghost icon small" title={t("New file")} onClick={() => setCreating({ dir: selectedDir, kind: "file" })}><FilePlus size={15} /></button>
+        <button className="btn ghost icon small" title={t("New folder")} onClick={() => setCreating({ dir: selectedDir, kind: "folder" })}><FolderPlus size={15} /></button>
+        <button className="btn ghost icon small" title={t("Upload files")} onClick={async () => {
+          const files = await openDialog({ multiple: true, title: t("Add files to the project") });
           if (!files) return;
           try { await api.importPaths(P, selectedDir, (Array.isArray(files) ? files : [files]) as string[]); await refreshTree(); } catch (e) { toast(errMsg(e), "error"); }
         }}><Upload size={15} /></button>
-        <button className="btn ghost icon small" title="Refresh" onClick={() => refreshTree()}><RefreshCw size={14} /></button>
+        <button className="btn ghost icon small" title={t("Refresh")} onClick={() => refreshTree()}><RefreshCw size={14} /></button>
       </div>
       <div
         className="panel-body tree"
@@ -285,7 +286,7 @@ function CreateRow({ depth, kind, onDone }: { depth: number; kind: "file" | "fol
       <input
         className="input"
         autoFocus
-        placeholder={kind === "folder" ? "folder name" : "file name (e.g. chapter2.tex)"}
+        placeholder={kind === "folder" ? t("folder name") : t("file name (e.g. chapter2.tex)")}
         onBlur={(e) => finish(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") { e.preventDefault(); finish((e.target as HTMLInputElement).value); }
@@ -336,17 +337,17 @@ export function Outline() {
   const minLevel = items.reduce((m, i) => Math.min(m, i.level), 9);
   return (
     <>
-      <div className="panel-head"><h3>File outline</h3></div>
+      <div className="panel-head"><h3>{t("File outline")}</h3></div>
       <div className="panel-body" style={{ paddingTop: 4 }}>
         {items.length === 0 ? (
-          <div className="empty small">No sections in this file.</div>
+          <div className="empty small">{t("No sections in this file.")}</div>
         ) : items.map((it, i) => (
           <div
             key={i}
             className={`outline-row ${i === current ? "current" : ""}`}
             style={{ paddingLeft: 10 + (it.level - minLevel) * 14 }}
             onClick={() => { const v = getActiveView(); if (v) gotoLine(v, it.line); }}
-            title={`${it.kind} — line ${it.line}`}
+            title={t("{kind} — line {line}", { kind: it.kind, line: it.line })}
           >
             {it.title}
           </div>

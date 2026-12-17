@@ -300,3 +300,16 @@ test("agent project_settings and create_project treat null optional args as omit
   assert.equal(shown.opened, "C:\\Projects\\Paper");
   assert.deepEqual(openedArgs, { path: "C:\\Projects\\Paper", within: "C:\\Projects\\Paper" });
 });
+
+test("agent update_settings validates language codes against system and LANGUAGES", async () => {
+  mockIPC((cmd, args) => {
+    if (cmd === "patch_settings") return { ...useStore.getState().settings, ...args.patch };
+    throw Error(`unexpected ${cmd}`);
+  });
+  await assert.rejects(() => handlers.update_settings({ patch: { language: "zh" } }), /Invalid language/);
+  await assert.rejects(() => handlers.update_settings({ patch: { language: "klingon" } }), /Invalid language/);
+  const ok1 = await handlers.update_settings({ patch: { language: "zh-CN" } });
+  assert.equal(ok1.language, "zh-CN");
+  const ok2 = await handlers.update_settings({ patch: { language: "system" } });
+  assert.equal(ok2.language, "system");
+});

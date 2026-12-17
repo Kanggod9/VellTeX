@@ -4,6 +4,7 @@
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy, RenderTask } from "pdfjs-dist";
+import { pageGlyphs, wordAt, type Glyph, type PdfWord } from "./glyphs";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -49,12 +50,20 @@ export class PdfViewer {
   private searchSeq = 0;
   private onScrollBound: () => void;
   private onDblBound: (e: MouseEvent) => void;
+  private onMouseDownBound: (e: MouseEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
+  private onCopyBound: (e: ClipboardEvent) => void;
+  private glyphCache = new Map<number, Promise<Glyph[]>>();
+  /** The double-clicked word's highlight: elements and their boxes in PDF points (top-left origin). */
+  private wordHl: { el: HTMLElement; r: { x: number; y: number; w: number; h: number } }[] = [];
+  private pickedWordText: string | null = null;
+  private dblSeq = 0;
   scale = 1;
   zoom: ZoomMode = "page-width";
   dark = false;
   onPageChange?: (page: number, total: number) => void;
-  onDoubleClick?: (page: number, x: number, y: number) => void;
+  /** A double-click at `(x, y)` (PDF points, top-left origin) on `page`, on `word` when it hit text. */
+  onDoubleClick?: (page: number, x: number, y: number, word: PdfWord | null) => void;
   onScaleChange?: (scale: number) => void;
   onSearchChange?: (current: number, total: number) => void;
 
@@ -71,16 +80,37 @@ export class PdfViewer {
       this.renderVisible();
     }, { root: scroller, rootMargin: "600px 0px" });
     this.onScrollBound = () => this.reportPage();
-    this.onDblBound = (e) => this.handleDbl(e);
+    this.onDblBound = (e) => void this.handleDbl(e);
+    this.onMouseDownBound = (e) => {
+      if (e.button !== 0) return;
+      if (e.detail === 2 && (e.target as HTMLElement).closest(".pdf-page")) {
+        // The word is selected exactly by handleDbl; the browser's own word selection follows the
+        // TextLayer's approximate character positions.
+        e.preventDefault();
+      } else {
+        this.clearWordPick();
+      }
+    };
     this.onWheelBound = (e) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const next = Math.max(0.25, Math.min(5, this.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
       this.setZoom(next);
     };
+    this.onCopyBound = (e) => {
+      if (!this.pickedWordText || !this.wordHl.length || !e.clipboardData) return;
+      // Only override copy when focus/selection is inside the PDF scroller (or empty after double-click).
+      const sel = window.getSelection();
+      const anchor = sel?.anchorNode;
+      if (anchor && !this.scroller.contains(anchor) && sel && !sel.isCollapsed) return;
+      e.clipboardData.setData("text/plain", this.pickedWordText);
+      e.preventDefault();
+    };
     scroller.addEventListener("scroll", this.onScrollBound, { passive: true });
     scroller.addEventListener("dblclick", this.onDblBound);
+    scroller.addEventListener("mousedown", this.onMouseDownBound);
     scroller.addEventListener("wheel", this.onWheelBound, { passive: false });
+    document.addEventListener("copy", this.onCopyBound);
   }
 
   get pageCount() {
@@ -97,7 +127,7 @@ export class PdfViewer {
     try {
       doc = await task.promise;
       if (myVersion !== this.version) {
-        task.destroy();
+        task.destroy().catch(() => {});
         return;
       }
       for (let i = 1; i <= doc.numPages; i++) {
@@ -107,11 +137,11 @@ export class PdfViewer {
         p.cleanup();
       }
       if (myVersion !== this.version) {
-        task.destroy();
+        task.destroy().catch(() => {});
         return;
       }
     } catch (err) {
-      task.destroy();
+      task.destroy().catch(() => {});
       if (myVersion === this.version) this.loading = false;
       throw err;
     }
@@ -119,6 +149,8 @@ export class PdfViewer {
     this.doc = doc;
     this.docTask = task;
     this.pageTexts = new Array(doc.numPages).fill(null);
+    this.glyphCache.clear();
+    this.clearWordPick();
     // Reuse page elements so the old canvases stay visible until the new ones are ready.
     while (this.slots.length > sizes.length) {
       const idx = this.slots.length - 1;
@@ -171,7 +203,7 @@ export class PdfViewer {
     this.applyScale(false);
     this.restoreAnchor(anchor);
     this.renderVisible();
-    oldTask?.destroy();
+    oldTask?.destroy().catch(() => {});
     this.reportPage();
     if (this.pendingHighlight) {
       const pending = this.pendingHighlight;
@@ -188,6 +220,8 @@ export class PdfViewer {
     this.loading = false;
     this.pendingHighlight = null;
     this.visible.clear();
+    this.glyphCache.clear();
+    this.clearWordPick();
     this.searchSeq++;
     this.pageTexts = [];
     this.searchMatches = [];
@@ -204,7 +238,7 @@ export class PdfViewer {
       s.el.remove();
     }
     this.slots = [];
-    this.docTask?.destroy();
+    this.docTask?.destroy().catch(() => {});
     this.docTask = null;
     this.doc = null;
     this.onPageChange?.(0, 0);
@@ -214,21 +248,22 @@ export class PdfViewer {
     this.clear();
     this.scroller.removeEventListener("scroll", this.onScrollBound);
     this.scroller.removeEventListener("dblclick", this.onDblBound);
+    this.scroller.removeEventListener("mousedown", this.onMouseDownBound);
     this.scroller.removeEventListener("wheel", this.onWheelBound);
+    document.removeEventListener("copy", this.onCopyBound);
     this.io.disconnect();
     this.pagesEl.remove();
   }
 
   private fitScale(): number {
     if (!this.slots.length) return 1;
+    if (typeof this.zoom === "number") return this.zoom;
+    if (this.scroller.clientWidth < 50) return this.scale || 1; // hidden (e.g. logs view open)
     const maxW = Math.max(...this.slots.map((s) => s.w));
     const width = this.scroller.clientWidth - 28;
     if (this.zoom === "page-width") return Math.max(0.2, width / maxW);
-    if (this.zoom === "page-fit") {
-      const s0 = this.slots[0];
-      return Math.max(0.2, Math.min(width / s0.w, (this.scroller.clientHeight - 30) / s0.h));
-    }
-    return this.zoom;
+    const s0 = this.slots[0];
+    return Math.max(0.2, Math.min(width / s0.w, (this.scroller.clientHeight - 30) / s0.h));
   }
 
   setZoom(z: ZoomMode) {
@@ -260,6 +295,7 @@ export class PdfViewer {
       s.el.classList.toggle("dark", this.dark);
       s.el.querySelectorAll(".sync-hl").forEach((el) => el.remove());
     }
+    this.placeWordPick();
     this.onScaleChange?.(this.scale);
   }
 
@@ -424,9 +460,13 @@ export class PdfViewer {
       if (text === null) {
         try {
           const p = await doc.getPage(i + 1);
-          const tc = await p.getTextContent();
-          text = (tc.items as any[]).map((it) => (typeof it.str === "string" ? it.str : "")).join("");
-          this.pageTexts[i] = text;
+          try {
+            const tc = await p.getTextContent();
+            text = (tc.items as any[]).map((it) => (typeof it.str === "string" ? it.str : "")).join("");
+            this.pageTexts[i] = text;
+          } finally {
+            p.cleanup();
+          }
         } catch {
           text = "";
         }
@@ -615,13 +655,138 @@ export class PdfViewer {
     }
   }
 
-  private handleDbl(e: MouseEvent) {
-    const target = (e.target as HTMLElement).closest(".pdf-page") as HTMLDivElement | null;
-    if (!target) return;
-    const page = Number(target.dataset.page);
-    const r = target.getBoundingClientRect();
-    const x = (e.clientX - r.left) / this.scale;
-    const y = (e.clientY - r.top) / this.scale;
-    this.onDoubleClick?.(page, x, y);
+  private glyphsFor(page: PDFPageProxy, index: number): Promise<Glyph[]> {
+    let p = this.glyphCache.get(index);
+    if (!p) {
+      p = pageGlyphs(page);
+      this.glyphCache.set(index, p);
+      p.catch(() => this.glyphCache.delete(index));
+    }
+    return p;
   }
+
+  /** Removes the double-clicked word's highlight and selection. */
+  clearWordPick() {
+    this.dblSeq++;
+    this.pickedWordText = null;
+    for (const h of this.wordHl) h.el.remove();
+    this.wordHl = [];
+    this.scroller.classList.remove("word-picked");
+  }
+
+  /** Positions the word highlight for the current zoom (it survives the pane being resized). */
+  private placeWordPick() {
+    for (const { el, r } of this.wordHl) {
+      el.style.left = `${r.x * this.scale}px`;
+      el.style.top = `${r.y * this.scale}px`;
+      el.style.width = `${r.w * this.scale}px`;
+      el.style.height = `${r.h * this.scale}px`;
+    }
+  }
+
+  private async handleDbl(e: MouseEvent) {
+    const target = (e.target as HTMLElement).closest(".pdf-page") as HTMLDivElement | null;
+    const doc = this.doc;
+    if (!target || !doc) return;
+    const seq = ++this.dblSeq;
+    const pageNo = Number(target.dataset.page);
+    const r = target.getBoundingClientRect();
+    let x = (e.clientX - r.left) / this.scale;
+    let y = (e.clientY - r.top) / this.scale;
+    let word: PdfWord | null = null;
+    try {
+      const page = await doc.getPage(pageNo);
+      const glyphs = await this.glyphsFor(page, pageNo - 1);
+      if (seq !== this.dblSeq || doc !== this.doc) return;
+      const vp = page.getViewport({ scale: 1 });
+      const [px, py] = vp.convertToPdfPoint(x, y) as [number, number];
+      word = wordAt(glyphs, px, py);
+      if (word) {
+        const rects = word.boxes.map((b) => {
+          const [ax, ay] = vp.convertToViewportPoint(b.x0, b.y0) as [number, number];
+          const [bx, by] = vp.convertToViewportPoint(b.x1, b.y1) as [number, number];
+          return { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
+        });
+        this.showWordPick(pageNo, rects, word, rects[word.clicked]);
+        const c = rects[word.clicked];
+        x = c.x + c.w / 2;
+        y = c.y + c.h / 2;
+      }
+    } catch {
+      word = null; // fall back to the click position alone
+    }
+    if (seq !== this.dblSeq || doc !== this.doc) return;
+    this.onDoubleClick?.(pageNo, x, y, word);
+  }
+
+  /** Highlights the word's exact glyph boxes and selects its text in the TextLayer for copying. */
+  private showWordPick(pageNo: number, rects: { x: number; y: number; w: number; h: number }[], word: PdfWord, clicked: { x: number; y: number; w: number; h: number }) {
+    // Clear existing highlight without bumping dblSeq (called inside handleDbl before onDoubleClick).
+    for (const h of this.wordHl) h.el.remove();
+    this.wordHl = [];
+    this.scroller.classList.remove("word-picked");
+    this.pickedWordText = word.text;
+    const s = this.slots[pageNo - 1];
+    if (!s) return;
+    for (const r of rects) {
+      const el = document.createElement("div");
+      el.className = "word-hl";
+      s.el.appendChild(el);
+      this.wordHl.push({ el, r });
+    }
+    this.placeWordPick();
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    if (!s.textEl || !sel) return;
+    // The TextLayer's characters are only roughly where the glyphs are: find the word's text near the
+    // character at its centre, normalizing ligatures/quotes, then select it (copy listener also provides word.text).
+    const box = s.el.getBoundingClientRect();
+    const cx = box.left + (clicked.x + clicked.w / 2) * this.scale;
+    const cy = box.top + (clicked.y + clicked.h / 2) * this.scale;
+    const caret = caretAt(cx, cy);
+    if (!caret || !(caret.node instanceof Text) || !s.textEl.contains(caret.node)) return;
+    const raw = caret.node.data;
+    // Map normalized indices back to raw UTF-16 offsets so ligatures (ﬁ→fi) and curly quotes (’→') still match.
+    let normData = "";
+    const mapStart: number[] = [];
+    const mapEnd: number[] = [];
+    for (let i = 0; i < raw.length; ) {
+      const cp = raw.codePointAt(i)!;
+      const step = cp > 0xffff ? 2 : 1;
+      const piece = raw.slice(i, i + step).normalize("NFKC").replace(/’/g, "'");
+      for (let k = 0; k < piece.length; k++) {
+        normData += piece[k];
+        mapStart.push(i);
+        mapEnd.push(i + step);
+      }
+      i += step;
+    }
+    const frag = word.fragment.normalize("NFKC").replace(/’/g, "'");
+    let best = -1;
+    for (let i = normData.indexOf(frag); i >= 0; i = normData.indexOf(frag, i + 1)) {
+      const before = normData[i - 1] ?? " ";
+      const after = normData[i + frag.length] ?? " ";
+      if (/[\p{L}\p{M}\p{N}]/u.test(before) || /[\p{L}\p{M}\p{N}]/u.test(after)) continue;
+      if (best < 0 || Math.abs(mapStart[i] - caret.offset) < Math.abs(mapStart[best] - caret.offset)) best = i;
+    }
+    if (best < 0 || best + frag.length - 1 >= mapEnd.length) return;
+    const range = document.createRange();
+    range.setStart(caret.node, mapStart[best]);
+    range.setEnd(caret.node, mapEnd[best + frag.length - 1]);
+    sel.addRange(range);
+    this.scroller.classList.add("word-picked");
+  }
+}
+
+function caretAt(x: number, y: number): { node: Node; offset: number } | null {
+  const d = document as any;
+  if (typeof d.caretPositionFromPoint === "function") {
+    const p = d.caretPositionFromPoint(x, y);
+    return p ? { node: p.offsetNode, offset: p.offset } : null;
+  }
+  if (typeof d.caretRangeFromPoint === "function") {
+    const r: Range | null = d.caretRangeFromPoint(x, y);
+    return r ? { node: r.startContainer, offset: r.startOffset } : null;
+  }
+  return null;
 }

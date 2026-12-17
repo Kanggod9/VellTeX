@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { kbd } from "../platform";
+import { currentLocale, t } from "../i18n";
 
 export interface MenuItem {
   label?: string;
@@ -87,7 +88,7 @@ export function Dialog({ title, onClose, children, footer, size }: { title: Reac
       <div className={`dialog ${size ?? ""}`} role="dialog" aria-modal="true">
         <div className="dialog-head">
           <h2>{title}</h2>
-          <button className="btn ghost icon" onClick={onClose} aria-label="Close"><X size={16} /></button>
+          <button className="btn ghost icon" onClick={onClose} aria-label={t("Close")}><X size={16} /></button>
         </div>
         <div className="dialog-body">{children}</div>
         {footer && <div className="dialog-foot">{footer}</div>}
@@ -161,18 +162,19 @@ export function HSplitter({ onDrag, onDone }: { onDrag: (dy: number) => void; on
   );
 }
 
+/** A size in bytes, kB, MB or GB, written the interface language's way. */
 export function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1048576).toFixed(1)} MB`;
+  const [v, unit] = n < 1024 ? [n, "byte"] : n < 1024 ** 2 ? [n / 1024, "kilobyte"] : n < 1024 ** 3 ? [n / 1024 ** 2, "megabyte"] : [n / 1024 ** 3, "gigabyte"];
+  return new Intl.NumberFormat(currentLocale(), { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: unit === "byte" ? 0 : 1 }).format(v);
 }
 
+/** "just now", "5 minutes ago", "3 hours ago", or the date, in the interface language. */
 export function fmtTime(ms: number): string {
   if (!ms) return "";
-  const d = new Date(ms);
   const diff = Date.now() - ms;
-  if (diff < 60_000) return "just now";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} h ago`;
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const rel = new Intl.RelativeTimeFormat(currentLocale(), { numeric: "auto", style: "short" });
+  if (diff < 60_000) return rel.format(0, "second");
+  if (diff < 3_600_000) return rel.format(-Math.floor(diff / 60_000), "minute");
+  if (diff < 86_400_000) return rel.format(-Math.floor(diff / 3_600_000), "hour");
+  return new Date(ms).toLocaleDateString(currentLocale(), { year: "numeric", month: "short", day: "numeric" });
 }

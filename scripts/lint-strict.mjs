@@ -9,9 +9,13 @@
 //  4. Every invoke("...") call in src/ and agent/webview/ matches a registered Tauri command in main.rs,
 //     and every Tauri plugin function used in src/ is granted by src-tauri/capabilities.
 //  5. Static security & cross-platform anti-pattern rules across TS/TSX and Rust sources.
+//  6. Interface translations: every text used with t/tn/tx/tk is in every catalog under src/i18n/locales,
+//     with the same {placeholders} and the plural forms each language needs, no stale texts, and the
+//     catalogs match the LANGUAGES list in src/i18n/index.ts.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { catalogs, checkCatalogs, collectKeys } from "./i18n-keys.mjs";
 import { parsePublicKey } from "./updater-manifest.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -286,10 +290,50 @@ for (const file of rustFiles) {
   }
 }
 
+// 5b. Tauri State<'_, T> parameters in #[tauri::command] must match types managed via .manage(...) in main.rs.
+const managedTypes = new Set();
+if (/let\s+state\s*=\s*Arc::new\(AppState::new\(\)\)/.test(mainRs) && /\.manage\(state\.clone\(\)\)/.test(mainRs)) {
+  managedTypes.add("Arc<AppState>");
+}
+for (const m of mainRs.matchAll(/\.manage\(\s*(?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*)::default\(\)\s*\)/g)) {
+  managedTypes.add(m[1]);
+}
+for (const file of walkFiles("src-tauri/src", [".rs"])) {
+  const srcText = readUtf8(file);
+  for (const m of srcText.matchAll(/\bState<\s*'[^,>]+,\s*/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    const start = i;
+    while (i < srcText.length && depth > 0) {
+      if (srcText[i] === "<") depth++;
+      else if (srcText[i] === ">") depth--;
+      i++;
+    }
+    const raw = srcText.slice(start, i - 1).trim();
+    const norm = raw.replace(/\s+/g, "").replace(/(?:[A-Za-z0-9_]+::)+/g, "");
+    if (!managedTypes.has(norm)) {
+      fail("tauri-state", `${file}: State<'_, ${raw}> does not match any .manage(...) type in src-tauri/src/main.rs (managed: ${[...managedTypes].join(", ")})`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- 6. translations
+const i18nKeys = collectKeys();
+const i18nCatalogs = catalogs();
+for (const problem of checkCatalogs(i18nKeys, i18nCatalogs)) fail("i18n", problem);
+const languageCodes = [...readUtf8("src/i18n/index.ts").matchAll(/\{\s*code:\s*"([\w-]+)",\s*name:/g)].map((m) => m[1]);
+if (languageCodes[0] !== "en") fail("i18n", "src/i18n/index.ts: LANGUAGES must start with English (the source language)");
+for (const code of languageCodes.slice(1)) {
+  if (!i18nCatalogs.some((c) => c.code === code)) fail("i18n", `LANGUAGES lists ${code} but there is no src/i18n/locales/${code}.json`);
+}
+for (const { code, file } of i18nCatalogs) {
+  if (!languageCodes.includes(code)) fail("i18n", `${file} is not in LANGUAGES (src/i18n/index.ts)`);
+}
+
 if (errors.length > 0) {
   console.error(`Strict lint failed with ${errors.length} issue(s):\n` + errors.map((e) => `  - ${e}`).join("\n"));
   process.exit(1);
 }
 console.log(
-  `Strict lint passed (${jsonFiles.length} JSON files, ${cargoTomls.length + 2} version manifests, ${protocol?.tools?.length ?? 0} agent tools, ${tsFiles.length} TS/TSX files, ${rustFiles.length} Rust files).`,
+  `Strict lint passed (${jsonFiles.length} JSON files, ${cargoTomls.length + 2} version manifests, ${protocol?.tools?.length ?? 0} agent tools, ${tsFiles.length} TS/TSX files, ${rustFiles.length} Rust files, ${i18nKeys.size} interface texts in ${i18nCatalogs.length} translations).`,
 );

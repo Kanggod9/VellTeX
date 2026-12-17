@@ -583,3 +583,42 @@ test("live collaboration: read-only members push no edits, activity merges by ac
     await freshServer.close();
   }
 });
+
+test("reconfigureAll syncs keymapC and phrasesC per EditorState across tabs", async () => {
+  const { EditorState } = await load("@codemirror/state");
+  const { keymapC, phrasesC, editorPhrases, isVimEnabled, reconfigureAll } = await load("/src/editor/setup.ts");
+  const { defaultSettings } = await load("/src/settings.ts");
+  const { setLocale } = await load("/src/i18n/index.ts");
+  const makeTab = (doc) => EditorState.create({ doc, extensions: [keymapC.of([]), phrasesC.of(editorPhrases())] });
+  const tabA = makeTab("A");
+  const tabB = makeTab("B");
+  let curState = tabA;
+  const dispatched = [];
+  const fakeView = {
+    get state() { return curState; },
+    dispatch(tr) {
+      dispatched.push(tr.effects ?? []);
+      // Apply phrasesC and keymapC state transitions using an opaque marker for keymapC so Node SSR avoids CJS vim dual-instance.
+      const effects = (tr.effects ?? []).map((e) =>
+        e.value && e.value.compartment === keymapC
+          ? keymapC.reconfigure(Array.isArray(e.value.extension) && e.value.extension.length === 0 ? [] : [EditorState.tabSize.of(2)])
+          : e,
+      );
+      curState = curState.update({ effects }).state;
+    },
+  };
+  const vimSettings = { ...defaultSettings, editor: { ...defaultSettings.editor, keymap: "vim" } };
+  reconfigureAll(fakeView, vimSettings, true);
+  assert.equal(isVimEnabled(curState), true);
+  // Switching to Tab B (created in default mode) must still reconfigure keymapC to Vim AND update phrasesC.
+  await setLocale("de");
+  curState = tabB;
+  assert.equal(isVimEnabled(curState), false);
+  reconfigureAll(fakeView, vimSettings, true);
+  assert.equal(isVimEnabled(curState), true);
+  assert.equal(curState.phrase("Find"), "Suchen");
+  // Switching back to default mode removes Vim.
+  reconfigureAll(fakeView, defaultSettings, true);
+  assert.equal(isVimEnabled(curState), false);
+  await setLocale("en");
+});

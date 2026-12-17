@@ -11,8 +11,9 @@ import { useStore } from "../store";
 import { withDefaults } from "../settings";
 import { pickFolder } from "../fileDialogs";
 import { Dialog, fmtBytes } from "./ui";
+import { t, tk, tx } from "../i18n";
 
-const fmtSize = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : fmtBytes(n));
+const fmtSize = fmtBytes;
 
 type OS = SetupStatus["os"];
 
@@ -109,8 +110,8 @@ export const useSetup = create<SetupStore>((set, get) => ({
     setupApi.installTexlive(scheme)
       .then(async (st) => {
         await syncAppState(true);
-        useStore.getState().toast(`${st.name ?? "TeX Live"} is installed and selected.`, "success");
-        set((s) => ({ tex: { ...s.tex, running: false, error: null, done: s.tex.done ?? `${st.name ?? "TeX Live"} is installed.` } }));
+        useStore.getState().toast(t("{name} is installed and selected.", { name: st.name ?? "TeX Live" }), "success");
+        set((s) => ({ tex: { ...s.tex, running: false, error: null, done: s.tex.done ?? t("{name} is installed.", { name: st.name ?? "TeX Live" }) } }));
       })
       .catch((e) => {
         const msg = errMsg(e);
@@ -126,8 +127,8 @@ export const useSetup = create<SetupStore>((set, get) => ({
     setupApi.installPandoc()
       .then(async (st) => {
         await syncAppState(false);
-        useStore.getState().toast(`${st.version ?? "Pandoc"} is installed and selected for Word import/export.`, "success");
-        set((s) => ({ pandoc: { ...s.pandoc, running: false, error: null, done: s.pandoc.done ?? `${st.version ?? "Pandoc"} is installed.` } }));
+        useStore.getState().toast(t("{name} is installed and selected for Word import/export.", { name: st.version ?? "Pandoc" }), "success");
+        set((s) => ({ pandoc: { ...s.pandoc, running: false, error: null, done: s.pandoc.done ?? t("{name} is installed.", { name: st.version ?? "Pandoc" }) } }));
       })
       .catch((e) => {
         const msg = errMsg(e);
@@ -176,15 +177,16 @@ const OS_LABEL: Record<OS, string> = { windows: "Windows", macos: "macOS", linux
 
 function fmtEta(secs: number | null): string {
   if (secs == null) return "";
-  if (secs < 60) return "less than a minute left";
+  if (secs < 60) return t("less than a minute left");
   const m = Math.round(secs / 60);
-  if (m < 60) return `about ${m} min left`;
-  return `about ${Math.floor(m / 60)} h ${m % 60} min left`;
+  if (m < 60) return t("about {m} min left", { m });
+  return t("about {h} h {m} min left", { h: Math.floor(m / 60), m: m % 60 });
 }
 
+// Translated where shown.
 const PHASE_LABEL: Record<SetupProgress["phase"], string> = {
-  download: "Downloading", extract: "Unpacking", install: "Installing", verify: "Checking",
-  done: "Done", error: "Failed", cancelled: "Cancelled",
+  download: tk("Downloading"), extract: tk("Unpacking"), install: tk("Installing"), verify: tk("Checking"),
+  done: tk("Done"), error: tk("Failed"), cancelled: tk("Cancelled"),
 };
 
 export function ProgressBar({ percent }: { percent: number | null }) {
@@ -202,7 +204,7 @@ function Cmd({ text }: { text: string }) {
   return (
     <div className="row" style={{ gap: 6 }}>
       <code className="mono" style={{ background: "var(--panel-2)", border: "1px solid var(--border)", borderRadius: 4, padding: "2px 6px", fontSize: 12, userSelect: "text" }}>{text}</code>
-      <button className="btn ghost icon small" title="Copy" onClick={() => navigator.clipboard.writeText(text).then(() => toast("Copied.", "success")).catch(() => {})}><Copy size={13} /></button>
+      <button className="btn ghost icon small" title={t("Copy")} onClick={() => navigator.clipboard.writeText(text).then(() => toast(t("Copied."), "success")).catch(() => {})}><Copy size={13} /></button>
     </div>
   );
 }
@@ -223,9 +225,9 @@ function JobProgress({ kind, job }: { kind: SetupKind; job: JobState }) {
     <div className="col" style={{ gap: 6, marginTop: 8 }}>
       <div className="row small">
         <span className="spinner" />
-        <b>{p ? PHASE_LABEL[p.phase] : "Starting"}</b>
-        <span className="grow muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p?.message ?? "Starting…"}</span>
-        <button className="btn small" onClick={() => cancel(kind)}><XIcon size={13} /> Cancel</button>
+        <b>{p ? t(PHASE_LABEL[p.phase]) : t("Starting")}</b>
+        <span className="grow muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p?.message ?? t("Starting…")}</span>
+        <button className="btn small" onClick={() => cancel(kind)}><XIcon size={13} /> {t("Cancel")}</button>
       </div>
       <ProgressBar percent={p?.percent ?? null} />
       {kind === "tex" && p && (p.package || p.etaSecs != null) && (
@@ -245,7 +247,7 @@ function LogBox({ lines, open, onToggle }: { lines: string[]; open: boolean; onT
   if (!lines.length) return null;
   return (
     <div>
-      <button className="btn ghost small" onClick={onToggle}>{open ? "Hide" : "Show"} installer log</button>
+      <button className="btn ghost small" onClick={onToggle}>{open ? t("Hide installer log") : t("Show installer log")}</button>
       {open && (
         <pre ref={ref} className="mono" style={{ margin: "4px 0 0", maxHeight: 180, overflow: "auto", fontSize: 11.5, background: "var(--panel-2)", border: "1px solid var(--border)", borderRadius: 6, padding: 8, whiteSpace: "pre-wrap", wordBreak: "break-word", userSelect: "text" }}>
           {lines.join("\n")}
@@ -294,7 +296,7 @@ function InstallDir({ kind, path, custom, extra }: { kind: SetupKind; path: stri
   };
   const change = async () => {
     const folder = await pickFolder({
-      title: kind === "tex" ? "Choose where to install TeX Live" : "Choose where to install Pandoc",
+      title: kind === "tex" ? t("Choose where to install TeX Live") : t("Choose where to install Pandoc"),
       defaultPath: parentDir(installFolder),
     }).catch((e) => { setError(errMsg(e)); return null; });
     if (folder) await apply(folder);
@@ -303,12 +305,12 @@ function InstallDir({ kind, path, custom, extra }: { kind: SetupKind; path: stri
     <div className="col" style={{ gap: 4 }}>
       <div className="row small faint" style={{ flexWrap: "wrap", gap: 6 }}>
         <span style={{ minWidth: 0 }}>
-          Installs to <span className="mono" style={{ wordBreak: "break-all" }}>{path}</span>{extra}
+          {tx("Installs to {path}", { path: <span className="mono" style={{ wordBreak: "break-all" }}>{path}</span> })}{extra}
         </span>
-        <button className="btn ghost small" disabled={busy} title={`VellTeX installs into a "${leaf}" folder inside the folder you choose`} onClick={change}>
-          <FolderOpen size={13} /> Change…
+        <button className="btn ghost small" disabled={busy} title={t("VellTeX installs into a “{folder}” folder inside the folder you choose", { folder: leaf })} onClick={change}>
+          <FolderOpen size={13} /> {t("Change…")}
         </button>
-        {custom && <button className="btn ghost small" disabled={busy} onClick={() => apply(null)}>Use default</button>}
+        {custom && <button className="btn ghost small" disabled={busy} onClick={() => apply(null)}>{t("Use default")}</button>}
       </div>
       {error && (
         <div className="small" style={{ color: "var(--danger)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
@@ -337,8 +339,8 @@ function ManualFor({ os }: { os: OS }) {
   if (os === "windows") {
     return (
       <div className="col small" style={{ gap: 6 }}>
-        <div><b>TeX:</b> the <Link href="https://tug.org/texlive/windows.html">TeX Live installer</Link> (recommended, same as Overleaf) or <Link href="https://miktex.org/download">MiKTeX</Link>.</div>
-        <div><b>Pandoc:</b> the installer from <Link href="https://pandoc.org/installing.html">pandoc.org</Link>, or in a terminal:</div>
+        <div><b>{t("TeX:")}</b> {tx("the {installer} (recommended, same as Overleaf) or {miktex}.", { installer: <Link href="https://tug.org/texlive/windows.html">{t("TeX Live installer")}</Link>, miktex: <Link href="https://miktex.org/download">MiKTeX</Link> })}</div>
+        <div><b>{t("Pandoc:")}</b> {tx("the installer from {site}, or in a terminal:", { site: <Link href="https://pandoc.org/installing.html">pandoc.org</Link> })}</div>
         <Cmd text="winget install JohnMacFarlane.Pandoc" />
       </div>
     );
@@ -346,22 +348,22 @@ function ManualFor({ os }: { os: OS }) {
   if (os === "macos") {
     return (
       <div className="col small" style={{ gap: 6 }}>
-        <div><b>TeX:</b> <Link href="https://tug.org/mactex/">MacTeX</Link> (the full TeX Live for Mac), or with Homebrew:</div>
+        <div><b>{t("TeX:")}</b> {tx("{mactex} (the full TeX Live for Mac), or with Homebrew:", { mactex: <Link href="https://tug.org/mactex/">MacTeX</Link> })}</div>
         <Cmd text="brew install --cask mactex-no-gui" />
-        <div><b>Pandoc:</b> the installer from <Link href="https://pandoc.org/installing.html">pandoc.org</Link>, or:</div>
+        <div><b>{t("Pandoc:")}</b> {tx("the installer from {site}, or:", { site: <Link href="https://pandoc.org/installing.html">pandoc.org</Link> })}</div>
         <Cmd text="brew install pandoc" />
       </div>
     );
   }
   return (
     <div className="col small" style={{ gap: 6 }}>
-      <div><b>TeX:</b> from your distribution (Debian/Ubuntu, Fedora):</div>
+      <div><b>{t("TeX:")}</b> {t("from your distribution (Debian/Ubuntu, Fedora):")}</div>
       <Cmd text="sudo apt install texlive-full" />
       <Cmd text="sudo dnf install texlive-scheme-full" />
-      <div>or the newest release with the <Link href="https://tug.org/texlive/quickinstall.html">TeX Live installer</Link>.</div>
-      <div><b>Pandoc:</b></div>
+      <div>{tx("or the newest release with the {installer}.", { installer: <Link href="https://tug.org/texlive/quickinstall.html">{t("TeX Live installer")}</Link> })}</div>
+      <div><b>{t("Pandoc:")}</b></div>
       <Cmd text="sudo apt install pandoc" />
-      <div>or the newer <code>.deb</code> from <Link href="https://github.com/jgm/pandoc/releases/latest">GitHub</Link>.</div>
+      <div>{tx("or the newer {file} from {site}.", { file: <code>.deb</code>, site: <Link href="https://github.com/jgm/pandoc/releases/latest">GitHub</Link> })}</div>
     </div>
   );
 }
@@ -369,11 +371,11 @@ function ManualFor({ os }: { os: OS }) {
 function PerlHelp({ os }: { os: OS }) {
   return (
     <div className="small" style={{ marginTop: 8, padding: "8px 10px", borderRadius: 6, background: "var(--warn-soft)" }}>
-      <AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> The TeX Live installer needs <b>Perl</b>, which was not found.
+      <AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> {tx("The TeX Live installer needs {perl}, which was not found.", { perl: <b>Perl</b> })}
       {os === "macos" ? (
-        <div className="col" style={{ gap: 4, marginTop: 6 }}>macOS normally includes it in /usr/bin/perl. Install Apple's command line tools, then click Detect again:<Cmd text="xcode-select --install" /></div>
+        <div className="col" style={{ gap: 4, marginTop: 6 }}>{t("macOS normally includes it in /usr/bin/perl. Install Apple's command line tools, then click Detect again:")}<Cmd text="xcode-select --install" /></div>
       ) : (
-        <div className="col" style={{ gap: 4, marginTop: 6 }}>Install it with your package manager, then click Detect again:<Cmd text="sudo apt install perl" /><Cmd text="sudo dnf install perl" /></div>
+        <div className="col" style={{ gap: 4, marginTop: 6 }}>{t("Install it with your package manager, then click Detect again:")}<Cmd text="sudo apt install perl" /><Cmd text="sudo dnf install perl" /></div>
       )}
     </div>
   );
@@ -395,63 +397,63 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
 
   const os: OS = status?.os ?? guessOs();
   const others = (["windows", "macos", "linux"] as OS[]).filter((o) => o !== os);
-  const t = status?.tex;
+  const texSt = status?.tex;
   const pd = status?.pandoc;
   const perlMissing = !!status && status.perlNeeded && !status.perlFound;
   const texBlocked = !status || perlMissing || status.texliveDirInUse;
 
   return (
     <Dialog
-      title="Set up VellTeX"
+      title={t("Set up VellTeX")}
       size="medium"
       onClose={onClose}
       footer={<>
-        <button className="btn" disabled={loading} onClick={() => refresh(true)}>{loading ? <span className="spinner" /> : <RefreshCw size={14} />} Detect again</button>
+        <button className="btn" disabled={loading} onClick={() => refresh(true)}>{loading ? <span className="spinner" /> : <RefreshCw size={14} />} {t("Detect again")}</button>
         <div style={{ flex: 1 }} />
-        <button className="btn" onClick={onClose}>{tex.running || pandoc.running ? "Continue in background" : "Close"}</button>
+        <button className="btn" onClick={onClose}>{tex.running || pandoc.running ? t("Continue in background") : t("Close")}</button>
       </>}
     >
       <div className="col" style={{ gap: 14 }}>
         <div className="small muted">
-          VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder unless you choose another folder: no administrator rights, no changes to PATH.
+          {t("VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder unless you choose another folder: no administrator rights, no changes to PATH.")}
         </div>
 
-        <Card title="TeX Live" badge="Required to compile" highlight={focus === "tex"} cardRef={texRef}>
-          {!status ? <span className="spinner" /> : t?.found ? (
+        <Card title="TeX Live" badge={t("Required to compile")} highlight={focus === "tex"} cardRef={texRef}>
+          {!status ? <span className="spinner" /> : texSt?.found ? (
             <div className="col" style={{ gap: 2 }}>
-              <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{t.name}</b>{t.managed && <span className="chip">installed by VellTeX</span>}</div>
-              <div className="small faint">{t.version}</div>
-              <div className="small faint mono" style={{ wordBreak: "break-all" }}>{t.binDir}</div>
+              <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{texSt.name}</b>{texSt.managed && <span className="chip">{t("installed by VellTeX")}</span>}</div>
+              <div className="small faint">{texSt.version}</div>
+              <div className="small faint mono" style={{ wordBreak: "break-all" }}>{texSt.binDir}</div>
             </div>
           ) : (
-            <div className="row small"><AlertTriangle size={14} color="var(--warn)" /><b>No TeX distribution found.</b> You need one to compile.</div>
+            <div className="row small"><AlertTriangle size={14} color="var(--warn)" /><b>{t("No TeX distribution found.")}</b> {t("You need one to compile.")}</div>
           )}
 
           {tex.running ? <JobProgress kind="tex" job={tex} /> : status && (
             <div className="col" style={{ gap: 8, marginTop: 10 }}>
-              {t?.found && <div className="small muted">You already have a working TeX distribution, so this is optional.</div>}
+              {texSt?.found && <div className="small muted">{t("You already have a working TeX distribution, so this is optional.")}</div>}
               <div className="row" style={{ flexWrap: "wrap" }}>
-                <button className={`btn ${t?.found ? "" : "primary"}`} disabled={texBlocked} onClick={() => installTex("small")}>
-                  <Download size={14} /> Install TeX Live (recommended, about 1 GB, 10–30 min)
+                <button className={`btn ${texSt?.found ? "" : "primary"}`} disabled={texBlocked} onClick={() => installTex("small")}>
+                  <Download size={14} /> {t("Install TeX Live (recommended, about 1 GB, 10–30 min)")}
                 </button>
-                <button className="btn" disabled={texBlocked} onClick={() => installTex("full")}>Full TeX Live (about 5 GB, 1–2 h)</button>
+                <button className="btn" disabled={texBlocked} onClick={() => installTex("full")}>{t("Full TeX Live (about 5 GB, 1–2 h)")}</button>
               </div>
               <div className="small faint">
-                The recommended install has the common packages. Missing packages are installed automatically later: when a document needs one, VellTeX offers to install it (also in the Packages panel). The full install has everything, like Overleaf, and works offline.
+                {t("The recommended install has the common packages. Missing packages are installed automatically later: when a document needs one, VellTeX offers to install it (also in the Packages panel). The full install has everything, like Overleaf, and works offline.")}
               </div>
               <InstallDir
                 kind="tex"
                 path={status.installDirs.texlive}
                 custom={status.installDirs.texliveCustom}
-                extra={status.freeSpace != null && <> · {fmtSize(status.freeSpace)} free</>}
+                extra={status.freeSpace != null && <> · {t("{size} free", { size: fmtSize(status.freeSpace) })}</>}
               />
               {status.installDirs.texliveWarning && (
                 <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={13} style={{ verticalAlign: "-2px" }} /> {status.installDirs.texliveWarning}</div>
               )}
               {status.texliveDirInUse && (
                 <div className="small" style={{ color: "var(--warn)" }}>
-                  That folder already contains files, so VellTeX won't install into it: choose another folder, or delete that one first.
-                  {!status.installDirs.texliveCustom && " If it holds a working TeX Live, click Detect again."}
+                  {t("That folder already contains files, so VellTeX won't install into it: choose another folder, or delete that one first.")}
+                  {!status.installDirs.texliveCustom && <>{" "}{t("If it holds a working TeX Live, click Detect again.")}</>}
                 </div>
               )}
               {perlMissing && <PerlHelp os={os} />}
@@ -460,21 +462,21 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
           <JobResult job={tex} />
         </Card>
 
-        <Card title="Pandoc" badge="Optional · best Word import/export" highlight={focus === "pandoc"} cardRef={pandocRef}>
+        <Card title="Pandoc" badge={t("Optional · best Word import/export")} highlight={focus === "pandoc"} cardRef={pandocRef}>
           {!status ? <span className="spinner" /> : pd?.found ? (
             <div className="col" style={{ gap: 2 }}>
-              <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{pd.version}</b>{pd.managed && <span className="chip">installed by VellTeX</span>}</div>
+              <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{pd.version}</b>{pd.managed && <span className="chip">{t("installed by VellTeX")}</span>}</div>
               <div className="small faint mono" style={{ wordBreak: "break-all" }}>{pd.path}</div>
             </div>
           ) : (
-            <div className="small muted"><AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> Not found. Word (.docx) import and export use the built-in converter; Pandoc gives more faithful equations and citations.</div>
+            <div className="small muted"><AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> {t("Not found. Word (.docx) import and export use the built-in converter; Pandoc gives more faithful equations and citations.")}</div>
           )}
           {pandoc.running ? <JobProgress kind="pandoc" job={pandoc} /> : status && (
             <div className="col" style={{ gap: 6, marginTop: 10 }}>
               <div className="row">
-                <button className={`btn ${pd?.found || !t?.found ? "" : "primary"}`} onClick={installPandoc}><Download size={14} /> {pd?.found ? "Install the latest Pandoc (~40 MB)" : "Install Pandoc (~40 MB)"}</button>
+                <button className={`btn ${pd?.found || !texSt?.found ? "" : "primary"}`} onClick={installPandoc}><Download size={14} /> {pd?.found ? t("Install the latest Pandoc (~40 MB)") : t("Install Pandoc (~40 MB)")}</button>
               </div>
-              <div className="small faint">From the official GitHub release, checked against its published SHA-256 checksum.</div>
+              <div className="small faint">{t("From the official GitHub release, checked against its published SHA-256 checksum.")}</div>
               <InstallDir kind="pandoc" path={status.installDirs.pandoc} custom={status.installDirs.pandocCustom} />
             </div>
           )}
@@ -482,9 +484,9 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
         </Card>
 
         <details>
-          <summary style={{ cursor: "pointer", fontWeight: 600 }}>Install manually instead</summary>
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>{t("Install manually instead")}</summary>
           <div className="col" style={{ gap: 10, marginTop: 10 }}>
-            <div className="small muted">{OS_LABEL[os]} (this computer)</div>
+            <div className="small muted">{t("{os} (this computer)", { os: OS_LABEL[os] })}</div>
             <ManualFor os={os} />
             {others.map((o) => (
               <details key={o}>
@@ -493,8 +495,11 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
               </details>
             ))}
             <div className="small muted">
-              After installing, click <b>Detect again</b>. If VellTeX still does not find TeX, point it at the folder that contains <code>pdflatex</code> in{" "}
-              <a style={{ color: "var(--accent)", cursor: "pointer" }} onClick={() => setDialog({ kind: "settings", tab: "tex" })}>Settings → TeX distribution</a>.
+              {tx("After installing, click {detect}. If VellTeX still does not find TeX, point it at the folder that contains {cmd} in {settings}.", {
+                detect: <b>{t("Detect again")}</b>,
+                cmd: <code>pdflatex</code>,
+                settings: <a style={{ color: "var(--accent)", cursor: "pointer" }} onClick={() => setDialog({ kind: "settings", tab: "tex" })}>{t("Settings → TeX distribution")}</a>,
+              })}
             </div>
           </div>
         </details>

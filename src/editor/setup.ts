@@ -17,7 +17,9 @@ import { latexLinter } from "./lint";
 import { mathPreview } from "./mathPreview";
 import { visualMode } from "./visual";
 import { wrapCommand } from "./commands";
+import { flashField } from "./flash";
 import type { Settings } from "../settings";
+import { t } from "../i18n";
 
 export const themeC = new Compartment();
 export const langC = new Compartment();
@@ -31,6 +33,36 @@ export const visualC = new Compartment();
 export const lintC = new Compartment();
 export const indentC = new Compartment();
 export const activeLineC = new Compartment();
+/** CodeMirror's own texts (find panel, lint panel), in the interface language: see `editorPhrases`. */
+export const phrasesC = new Compartment();
+
+/** CodeMirror's built-in phrases, translated. "$" stands for a number. */
+export function editorPhrases(): Extension {
+  return EditorState.phrases.of({
+    "Find": t("Find"),
+    "Replace": t("Replace"),
+    "next": t("next"),
+    "previous": t("previous"),
+    "all": t("all"),
+    "match case": t("match case"),
+    "regexp": t("regexp"),
+    "by word": t("by word"),
+    "replace": t("replace"),
+    "replace all": t("replace all"),
+    "close": t("close"),
+    "current match": t("current match"),
+    "on line": t("on line"),
+    "replaced $ matches": t("replaced $ matches"),
+    "replaced match on line $": t("replaced match on line $"),
+    "Go to line": t("Go to line"),
+    "go": t("go"),
+    "Diagnostics": t("Diagnostics"),
+    "No diagnostics": t("No diagnostics"),
+    "Completions": t("Completions"),
+    "Selection deleted": t("Selection deleted"),
+    "Control character": t("Control character"),
+  });
+}
 
 export interface EditorHooks {
   onChange: () => void;
@@ -110,7 +142,9 @@ export function buildExtensions(settings: Settings, dark: boolean, hooks: Editor
     rectangularSelection(),
     crosshairCursor(),
     highlightSelectionMatches(),
+    flashField,
     search({ top: true }),
+    phrasesC.of(editorPhrases()),
     activeLineC.of(x.activeLine),
     langC.of(x.lang),
     themeC.of(x.theme),
@@ -134,7 +168,10 @@ export function buildExtensions(settings: Settings, dark: boolean, hooks: Editor
   ];
 }
 
-const activeKeymap = new WeakMap<EditorView, string>();
+export function isVimEnabled(state: EditorState): boolean {
+  const cur = keymapC.get(state);
+  return !!cur && (!Array.isArray(cur) || cur.length > 0);
+}
 
 export function reconfigureAll(view: EditorView, settings: Settings, dark: boolean) {
   const x = settingsExtensions(settings, dark);
@@ -149,10 +186,10 @@ export function reconfigureAll(view: EditorView, settings: Settings, dark: boole
     visualC.reconfigure(x.visual),
     indentC.reconfigure(x.indent),
     activeLineC.reconfigure(x.activeLine),
+    phrasesC.reconfigure(editorPhrases()),
   ];
-  const prevKm = activeKeymap.get(view);
-  if (prevKm !== settings.editor.keymap) {
-    activeKeymap.set(view, settings.editor.keymap);
+  const wantVim = settings.editor.keymap === "vim";
+  if (isVimEnabled(view.state) !== wantVim) {
     effects.push(keymapC.reconfigure(x.keymap));
   }
   view.dispatch({ effects });

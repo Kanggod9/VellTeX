@@ -9,6 +9,13 @@ import { defaultSettings, withDefaults, type Settings } from "./settings";
 import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk, currentText, replaceDocText } from "./docs";
 import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab } from "./collab";
 import { clearIndex } from "./editor/projectIndex";
+import { t } from "./i18n";
+
+/** A compile stage from the backend ("pdfLaTeX (pass 2)", "makeindex"), in the interface language. */
+const stageText = (stage: string) => {
+  const m = /^(.*) \(pass (\d+)\)$/.exec(stage);
+  return m ? t("{tool} (pass {n})", { tool: m[1], n: m[2] }) : stage;
+};
 
 function setWindowTitle(title: string) {
   document.title = title;
@@ -74,8 +81,9 @@ interface Store {
   compile: CompileState;
   includeOnly: string[] | null;
   syncTarget: { rects: { page: number; x: number; y: number; w: number; h: number }[]; tick: number } | null;
-  gotoTarget: { file: string; line: number; col?: number; tick: number } | null;
-  cloud: { provider: string | null; conflicts: string[]; otherEditor: string | null } | null;
+  /** A jump request for the editor; with `len`, those characters from `col` on are selected. */
+  gotoTarget: { file: string; line: number; col?: number; len?: number; tick: number } | null;
+  cloud: { provider: string | null; conflicts: string[]; otherEditor: { user: string; host: string } | null } | null;
 
   init: () => Promise<void>;
   setSettings: (patch: Partial<Settings> | Record<string, any>) => Promise<void>;
@@ -89,7 +97,7 @@ interface Store {
   closeProject: () => Promise<void>;
   refreshTree: () => Promise<void>;
   updateMeta: (patch: Partial<ProjectInfo["meta"]>) => Promise<void>;
-  openFile: (file: string, line?: number, col?: number) => Promise<void>;
+  openFile: (file: string, line?: number, col?: number, len?: number) => Promise<void>;
   closeFile: (file: string) => Promise<void>;
   markDirty: () => void;
   saveAll: () => Promise<void>;
@@ -117,16 +125,16 @@ async function bindCollab(path: string): Promise<boolean> {
       if (readOnly) {
         // Start again from the shared document: edits typed just before the change were refused.
         rebindCollab()
-          .then(() => get().toast("You are now a read-only member of this shared project.", "info"))
-          .catch((e) => get().toast(`Live collaboration: ${errMsg(e)}`, "error"));
+          .then(() => get().toast(t("You are now a read-only member of this shared project."), "info"))
+          .catch((e) => get().toast(t("Live collaboration: {error}", { error: errMsg(e) }), "error"));
       } else {
         rebuildCollabEditors();
-        get().toast("You can edit this shared project again.", "success");
+        get().toast(t("You can edit this shared project again."), "success");
       }
     },
     wiped: (detail) => {
       if (get().project?.path !== path) return;
-      discardProject(path).then(() => get().setDialog({ kind: "report", title: "Removed from the project", intro: detail, items: [] }));
+      discardProject(path).then(() => get().setDialog({ kind: "report", title: t("Removed from the project"), intro: detail, items: [] }));
     },
   });
 }
@@ -194,6 +202,7 @@ let compileSeq = 0;
 let transition = Promise.resolve();
 let metaChain: Promise<void> = Promise.resolve();
 let gotoSeq = 1;
+let syncSeq = 1;
 function changeProject(action: () => Promise<void>) {
   const next = transition.then(action);
   transition = next.catch(() => {});
@@ -237,7 +246,7 @@ export const useStore = create<Store>((set, get) => ({
         }
       });
       await listen<{ project: string; stage: string }>("compile-progress", (e) => {
-        if (e.payload.project === get().project?.path) set((s) => ({ compile: { ...s.compile, stage: e.payload.stage } }));
+        if (e.payload.project === get().project?.path) set((s) => ({ compile: { ...s.compile, stage: stageText(e.payload.stage) } }));
       });
       await listen<{ root: string; paths: string[] }>("fs-changed", async (e) => {
         const p = get().project;
@@ -252,7 +261,7 @@ export const useStore = create<Store>((set, get) => ({
             // which the editor already shows.
             if (isCollabFile(p.path, f)) continue;
             if (isDirty(f)) {
-              get().toast(`${f} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.`, "error");
+              get().toast(t("{file} changed on disk (e.g. by Git or cloud sync) while you have unsaved edits. Your version is kept; check History to compare.", { file: f }), "error");
             } else {
               try {
                 if (await reloadDocFromDisk(p.path, f)) reloaded = true;
@@ -264,7 +273,7 @@ export const useStore = create<Store>((set, get) => ({
         }
         if (reloaded && get().project?.path === p.path) {
           get().markDirty();
-          get().toast("Files updated from disk.", "info");
+          get().toast(t("Files updated from disk."), "info");
           get().scheduleAutoCompile();
         }
       });
@@ -323,7 +332,7 @@ export const useStore = create<Store>((set, get) => ({
       });
       setWindowTitle(`${info.meta.name} — VellTeX`);
       // A shared or joined project reconnects to its collaborators.
-      await bindCollab(info.path).catch((e) => get().toast(`Live collaboration: ${errMsg(e)}`, "error"));
+      await bindCollab(info.path).catch((e) => get().toast(t("Live collaboration: {error}", { error: errMsg(e) }), "error"));
       // Files deleted here while VellTeX was closed still exist for collaborators: ask what to do.
       if (useCollab.getState().status?.pendingDeletions.length && !get().dialog) set({ dialog: { kind: "collabDeletions" } });
       await get().refreshTree();
@@ -331,7 +340,7 @@ export const useStore = create<Store>((set, get) => ({
       await get().openFile(info.meta.mainFile);
       get().runCompile();
       api.cloudStatus(info.path).then((c) =>
-        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? `${c.otherEditor.user} on ${c.otherEditor.host}` : null } }),
+        get().project?.path === info.path && set({ cloud: { provider: c.provider, conflicts: c.conflicts, otherEditor: c.otherEditor ? { user: c.otherEditor.user, host: c.otherEditor.host } : null } }),
       ).catch(() => {});
     } catch (e) {
       get().toast(errMsg(e), "error");
@@ -382,14 +391,14 @@ export const useStore = create<Store>((set, get) => ({
     return run;
   },
 
-  openFile: async (file, line, col) => {
+  openFile: async (file, line, col, len) => {
     const p = get().project;
     if (!p) return;
     set((s) => ({
       openFiles: s.openFiles.includes(file) ? s.openFiles : [...s.openFiles, file],
       activeFile: file,
       showHistory: false,
-      gotoTarget: line ? { file, line, col, tick: ++gotoSeq } : null,
+      gotoTarget: line ? { file, line, col, len, tick: ++gotoSeq } : null,
     }));
   },
 
@@ -401,7 +410,7 @@ export const useStore = create<Store>((set, get) => ({
         try {
           await flushDoc(p.path, file);
         } catch (e) {
-          get().toast(`Save failed: ${errMsg(e)}`, "error");
+          get().toast(t("Save failed: {error}", { error: errMsg(e) }), "error");
           throw e;
         }
         if (docs.get(file) !== doc || get().project?.path !== p.path) return;
@@ -426,7 +435,7 @@ export const useStore = create<Store>((set, get) => ({
       await flushCollab();
       if (dirty) set((s) => ({ dirtyTick: s.dirtyTick + 1 }));
     } catch (e) {
-      get().toast(`Save failed: ${errMsg(e)}`, "error");
+      get().toast(t("Save failed: {error}", { error: errMsg(e) }), "error");
       throw e;
     }
   },
@@ -444,7 +453,7 @@ export const useStore = create<Store>((set, get) => ({
     }
     const my = ++compileSeq;
     window.clearTimeout(autoTimer);
-    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: "Saving…", lastStart: Date.now() } }));
+    set((s) => ({ compile: { ...s.compile, running: true, pending: false, stage: t("Saving…"), lastStart: Date.now() } }));
     try {
       await get().saveAll();
     } catch {
@@ -469,7 +478,7 @@ export const useStore = create<Store>((set, get) => ({
       ...opts,
     };
     delete (options as any).auto;
-    set((s) => ({ compile: { ...s.compile, pending: false, stage: "Starting…" } }));
+    set((s) => ({ compile: { ...s.compile, pending: false, stage: t("Starting…") } }));
     try {
       const result = await api.compile(project.path, options);
       if (get().project?.path !== project.path || my !== compileSeq) return;
@@ -538,9 +547,11 @@ export const useStore = create<Store>((set, get) => ({
     const { project, compile } = get();
     const r = compile.result;
     if (!project || !r?.synctex) return;
+    const projPath = project.path;
     try {
-      const rects = await api.synctexForward(project.path, r.synctex, r.texCwd, file, line);
-      if (rects.length) set({ syncTarget: { rects, tick: Date.now() } });
+      const rects = await api.synctexForward(projPath, r.synctex, r.texCwd, file, line);
+      if (get().project?.path !== projPath) return;
+      if (rects.length) set({ syncTarget: { rects, tick: ++syncSeq } });
     } catch (e) {
       get().toast(errMsg(e), "error");
     }
