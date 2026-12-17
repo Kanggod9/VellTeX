@@ -430,6 +430,49 @@ test("joinPath preserves Windows UNC prefixes when running on Windows", async ()
   }
 });
 
+test("cloud folder labels tell apart several folders of one provider", async () => {
+  const { cloudFolderLabels } = await load("/src/platform.ts");
+  // One folder per provider: just the provider.
+  assert.deepEqual(
+    cloudFolderLabels([{ provider: "OneDrive", path: "C:\\Users\\ann\\OneDrive" }, { provider: "Dropbox", path: "C:\\Users\\ann\\Dropbox" }]),
+    ["OneDrive", "Dropbox"],
+  );
+  // A work OneDrive next to the personal one, whose folder name has no account part: that one shows its path.
+  assert.deepEqual(
+    cloudFolderLabels([
+      { provider: "OneDrive", path: "D:\\OneDrive - Fabrikam" },
+      { provider: "OneDrive", path: "C:\\Users\\ann\\OneDrive" },
+      { provider: "Dropbox", path: "C:\\Users\\ann\\Dropbox" },
+    ]),
+    ["OneDrive – Fabrikam", "OneDrive (C:\\Users\\ann\\OneDrive)", "Dropbox"],
+  );
+  // macOS File Provider folders, Dropbox team folders, and two Google Drive letters on Windows.
+  assert.deepEqual(
+    cloudFolderLabels([
+      { provider: "OneDrive", path: "/Users/ann/Library/CloudStorage/OneDrive-Personal" },
+      { provider: "OneDrive", path: "/Users/ann/Library/CloudStorage/OneDrive-Contoso" },
+      { provider: "Google Drive", path: "/Users/ann/Library/CloudStorage/GoogleDrive-ann@example.com/My Drive" },
+      { provider: "Google Drive", path: "/Users/ann/Library/CloudStorage/GoogleDrive-ann@contoso.com/My Drive" },
+      { provider: "Dropbox", path: "/Users/ann/Dropbox (Personal)" },
+      { provider: "Dropbox", path: "/Users/ann/Dropbox (Contoso)" },
+    ]),
+    [
+      "OneDrive – Personal", "OneDrive – Contoso",
+      "Google Drive – ann@example.com", "Google Drive – ann@contoso.com",
+      "Dropbox – Personal", "Dropbox – Contoso",
+    ],
+  );
+  assert.deepEqual(
+    cloudFolderLabels([{ provider: "Google Drive", path: "G:\\My Drive" }, { provider: "Google Drive", path: "H:\\My Drive" }]),
+    ["Google Drive (G:\\My Drive)", "Google Drive (H:\\My Drive)"],
+  );
+  // Names that match apart from case do not tell the folders apart either.
+  assert.deepEqual(
+    cloudFolderLabels([{ provider: "OneDrive", path: "C:\\Users\\ann\\OneDrive - Contoso" }, { provider: "OneDrive", path: "D:\\OneDrive - CONTOSO" }]),
+    ["OneDrive (C:\\Users\\ann\\OneDrive - Contoso)", "OneDrive (D:\\OneDrive - CONTOSO)"],
+  );
+});
+
 test("openFile increments gotoTarget tick with line and clears stale gotoTarget without line", async () => {
   await state().openFile("main.tex", 12, 3);
   const first = state().gotoTarget;
