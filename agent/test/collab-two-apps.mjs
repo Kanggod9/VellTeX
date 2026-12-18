@@ -52,8 +52,9 @@ function launch(env) {
   const c = spawn(exe, [], { env: { ...process.env, ...env }, stdio: "ignore" });
   apps.push(c);
 }
+// --no-launch: a call made before a window is ready must not start a second VellTeX on its profile.
 function agent(env, tool, args = {}) {
-  return execFileSync(exe, ["agent", "call", tool, JSON.stringify(args)], { env: { ...process.env, ...env }, encoding: "utf8", timeout: 120_000 });
+  return execFileSync(exe, ["agent", "call", tool, JSON.stringify(args), "--no-launch"], { env: { ...process.env, ...env }, encoding: "utf8", timeout: 120_000 });
 }
 async function until(what, fn, ms = 90_000) {
   const t0 = Date.now();

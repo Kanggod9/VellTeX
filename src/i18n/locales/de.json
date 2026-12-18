@@ -991,5 +991,6 @@
   "Live collaboration: {error}": "Live-Zusammenarbeit: {error}",
   "You can edit this shared project again.": "Sie können dieses geteilte Projekt wieder bearbeiten.",
   "Removed from the project": "Aus dem Projekt entfernt",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} wird nicht geteilt: Das Projekt enthält bereits {shared}, das sich nur in Groß-/Kleinschreibung oder Akzenten unterscheidet."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} wird nicht geteilt: Das Projekt enthält bereits {shared}, das sich nur in Groß-/Kleinschreibung oder Akzenten unterscheidet.",
+  "Restore or delete {file}…": "{file} wiederherstellen oder löschen…"
 }

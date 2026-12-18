@@ -973,5 +973,6 @@
   "Live collaboration: {error}": "실시간 공동 작업: {error}",
   "You can edit this shared project again.": "이 공유 프로젝트를 다시 편집할 수 있습니다.",
   "Removed from the project": "프로젝트에서 제거됨",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file}은(는) 공유되지 않습니다. 프로젝트에 대소문자나 악센트만 다른 {shared}이(가) 이미 있습니다."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file}은(는) 공유되지 않습니다. 프로젝트에 대소문자나 악센트만 다른 {shared}이(가) 이미 있습니다.",
+  "Restore or delete {file}…": "{file} 복원 또는 삭제…"
 }

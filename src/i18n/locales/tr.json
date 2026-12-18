@@ -991,5 +991,6 @@
   "Live collaboration: {error}": "Canlı ortak çalışma: {error}",
   "You can edit this shared project again.": "Bu paylaşılan projeyi yeniden düzenleyebilirsiniz.",
   "Removed from the project": "Projeden çıkarıldınız",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} paylaşılmıyor: projede yalnızca büyük/küçük harf veya aksan farkı olan {shared} zaten var."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} paylaşılmıyor: projede yalnızca büyük/küçük harf veya aksan farkı olan {shared} zaten var.",
+  "Restore or delete {file}…": "{file} dosyasını geri yükle veya sil…"
 }

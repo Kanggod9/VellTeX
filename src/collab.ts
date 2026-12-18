@@ -99,6 +99,14 @@ function fromB64(b: string): Uint8Array {
 /** The same folder or file, however its path is spelled (slashes, letter case). */
 export const samePath = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
 
+/** Of the files deleted here while VellTeX was closed that still await a decision (`pending`),
+ *  the one a file name from the LaTeX log refers to, if any. */
+export function heldFile(file: string, pending: readonly string[]): string | null {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/^(\.\/)+/, "").normalize("NFC").toLowerCase();
+  const f = norm(file);
+  return pending.find((p) => norm(p) === f) ?? null;
+}
+
 const FROM_RUST = "velltex-rust";
 /** Origin of awareness updates from collaborators: never sent back. */
 const REMOTE = "remote";

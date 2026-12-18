@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { defaultSettings, withDefaults, type Settings } from "./settings";
 import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk, currentText, replaceDocText } from "./docs";
-import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab, samePath } from "./collab";
+import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab, samePath, heldFile } from "./collab";
 import { clearIndex, reindexFromDisk, treeHasAll } from "./editor/projectIndex";
 import { t } from "./i18n";
 
@@ -512,8 +512,11 @@ export const useStore = create<Store>((set, get) => ({
         compile: { ...s.compile, running: false, stage: "", result, pdfData, pdfPath, pdfVersion, preambleCache: result.preambleCache, compiledDirtyTick: compiledTick },
         rightView: result.status === "failure" && !pdfData ? "logs" : s.rightView,
       }));
-      const missing = result.entries.find((e) => e.missingFile);
-      if (missing?.missingFile && result.status === "failure") {
+      // A shared file deleted here while VellTeX was closed is a decision to make (restore it or
+      // delete it for everyone), not a package to install; and no dialog the user has open is replaced.
+      const held = useCollab.getState().status?.pendingDeletions ?? [];
+      const missing = result.entries.find((e) => e.missingFile && !heldFile(e.missingFile, held));
+      if (missing?.missingFile && result.status === "failure" && !get().dialog) {
         get().setDialog({ kind: "missingPackage", file: missing.missingFile });
       }
       if (settings.compile.syncAfterCompile && get().activeFile) {

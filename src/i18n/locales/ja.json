@@ -973,5 +973,6 @@
   "Live collaboration: {error}": "ライブ共同編集：{error}",
   "You can edit this shared project again.": "この共有プロジェクトを再び編集できます。",
   "Removed from the project": "プロジェクトから削除されました",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} は共有されません。プロジェクトには大文字・小文字またはアクセント記号だけが異なる {shared} が既にあります。"
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} は共有されません。プロジェクトには大文字・小文字またはアクセント記号だけが異なる {shared} が既にあります。",
+  "Restore or delete {file}…": "{file} を復元または削除…"
 }

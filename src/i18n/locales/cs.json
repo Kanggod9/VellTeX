@@ -1009,5 +1009,6 @@
   "Live collaboration: {error}": "Živá spolupráce: {error}",
   "You can edit this shared project again.": "Tento sdílený projekt můžete znovu upravovat.",
   "Removed from the project": "Odebráno z projektu",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} není sdílen: projekt už obsahuje {shared}, který se liší jen velikostí písmen nebo diakritikou."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} není sdílen: projekt už obsahuje {shared}, který se liší jen velikostí písmen nebo diakritikou.",
+  "Restore or delete {file}…": "Obnovit nebo smazat {file}…"
 }

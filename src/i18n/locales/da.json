@@ -991,5 +991,6 @@
   "Live collaboration: {error}": "Live-samarbejde: {error}",
   "You can edit this shared project again.": "Du kan redigere dette delte projekt igen.",
   "Removed from the project": "Fjernet fra projektet",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} deles ikke: projektet har allerede {shared}, som kun adskiller sig ved store/små bogstaver eller accenter."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "{file} deles ikke: projektet har allerede {shared}, som kun adskiller sig ved store/små bogstaver eller accenter.",
+  "Restore or delete {file}…": "Gendan eller slet {file}…"
 }

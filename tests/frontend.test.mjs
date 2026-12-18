@@ -665,3 +665,35 @@ test("reconfigureAll syncs keymapC and phrasesC per EditorState across tabs", as
   assert.equal(isVimEnabled(curState), false);
   await setLocale("en");
 });
+
+test("a shared file deleted while VellTeX was closed opens no package dialog; none replaces an open dialog", async () => {
+  const collab = await load("/src/collab.ts");
+  assert.equal(collab.heldFile("./chapters\\Intro.tex", ["chapters/intro.tex"]), "chapters/intro.tex");
+  assert.equal(collab.heldFile("cafe\u0301.tex", ["caf\u00e9.tex"]), "caf\u00e9.tex");
+  assert.equal(collab.heldFile("tikz-cd.sty", ["chapters/intro.tex"]), null);
+  const failed = (missingFile) => ({
+    status: "failure", pdf: null, synctex: null, durationMs: 1, passes: [], errors: 1, warnings: 0, typesetting: 0,
+    entries: [{ level: "error", message: `File \`${missingFile}' not found.`, content: "", file: "main.tex", line: 3, source: "latex", package: null, missingFile, hint: null }],
+    rawLog: "", bibLog: null, buildDir: "", outputFiles: [], preambleCache: "off", engine: "pdflatex", mainFile: file, texCwd: "", consoleTail: "", pageCountHint: null,
+  });
+  let result;
+  mockIPC((cmd) => {
+    if (cmd === "read_text") return "x";
+    if (cmd === "compile") return result;
+  });
+  collab.useCollab.setState({ status: { pendingDeletions: ["chapters/intro.tex"] } });
+  try {
+    result = failed("chapters/intro.tex");
+    await state().runCompile();
+    assert.equal(state().dialog, null, "the file awaits a decision: restore it or delete it for everyone");
+    result = failed("tikz-cd.sty");
+    useStore.setState({ dialog: { kind: "collabDeletions" } });
+    await state().runCompile();
+    assert.deepEqual(state().dialog, { kind: "collabDeletions" });
+    useStore.setState({ dialog: null });
+    await state().runCompile();
+    assert.deepEqual(state().dialog, { kind: "missingPackage", file: "tikz-cd.sty" });
+  } finally {
+    collab.useCollab.setState({ status: null });
+  }
+});

@@ -991,5 +991,6 @@
   "Live collaboration: {error}": "Reaaliaikainen yhteistyö: {error}",
   "You can edit this shared project again.": "Voit taas muokata tätä jaettua projektia.",
   "Removed from the project": "Poistettu projektista",
-  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "Tiedostoa {file} ei jaeta: projektissa on jo {shared}, joka eroaa vain kirjainkoon tai tarkkeiden osalta."
+  "{file} is not shared: the project already has {shared}, which differs only in letter case or accents.": "Tiedostoa {file} ei jaeta: projektissa on jo {shared}, joka eroaa vain kirjainkoon tai tarkkeiden osalta.",
+  "Restore or delete {file}…": "Palauta tai poista {file}…"
 }
