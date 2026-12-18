@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Text } from "@codemirror/state";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Lightbulb, Sparkles, Download, Package, ExternalLink, X, Copy, Wand2 } from "lucide-react";
+import { Lightbulb, Sparkles, Download, Package, ExternalLink, X, Copy, Wand2, RotateCcw } from "lucide-react";
 import { useStore } from "../store";
+import { useCollab, heldFile } from "../collab";
 import { api, errMsg, type LogEntry } from "../api";
 import { askAI, extractLatexBlock, SYSTEM_DEBUG } from "../aiClient";
 import { currentText } from "../docs";
@@ -124,6 +125,8 @@ export default function LogsPanel() {
   };
 
   const installFor = async (file: string) => s.setDialog({ kind: "missingPackage", file });
+  // Files deleted here while VellTeX was closed, still shared: restored or deleted, not installed.
+  const held = useCollab((c) => c.status?.pendingDeletions) ?? [];
 
   return (
     <div className="logs">
@@ -200,7 +203,9 @@ export default function LogsPanel() {
               )}
               {(open[key] || e.level === "error") && (
                 <div className="row" style={{ padding: "6px 10px", borderTop: "1px solid var(--border)" }}>
-                  {e.missingFile && <button className="btn small primary" onClick={() => installFor(e.missingFile!)}><Package size={13} /> {t("Install the package for {file}", { file: e.missingFile })}</button>}
+                  {e.missingFile && (heldFile(e.missingFile, held)
+                    ? <button className="btn small primary" onClick={() => s.setDialog({ kind: "collabDeletions" })}><RotateCcw size={13} /> {t("Restore or delete {file}…", { file: e.missingFile })}</button>
+                    : <button className="btn small primary" onClick={() => installFor(e.missingFile!)}><Package size={13} /> {t("Install the package for {file}", { file: e.missingFile })}</button>)}
                   <button className="btn small" disabled={aiBusy !== null} onClick={() => explain(e, key)}>{aiBusy === key ? <span className="spinner" /> : <Sparkles size={13} />} {t("Ask AI to explain & fix")}</button>
                 </div>
               )}

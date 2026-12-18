@@ -1,6 +1,7 @@
 // Open documents: one CodeMirror EditorState per file (keeps undo history per tab), autosave.
 import type { EditorState } from "@codemirror/state";
 import { api } from "./api";
+import { isCollabFile } from "./collab";
 
 export interface Doc {
   project: string;
@@ -87,6 +88,12 @@ export function flushDoc(project: string, file: string): Promise<void> {
       window.clearTimeout(d.saveTimer);
       const t = d.state ? d.state.doc.toString() : d.text;
       if (t === d.savedText) return;
+      // Files of a shared project are written by the collaboration backend (from the shared
+      // document, which also has collaborators' edits), never by the window.
+      if (isCollabFile(project, file)) {
+        d.savedText = t;
+        return;
+      }
       await api.writeText(project, file, t);
       d.savedText = t;
     });
@@ -139,6 +146,8 @@ export function replaceDocText(file: string, text: string) {
 export async function reloadDocFromDisk(project: string, file: string) {
   const d = docs.get(file);
   if (!d || d.project !== project || isDirty(file)) return false;
+  // A shared file's editor follows the shared document, not the disk.
+  if (isCollabFile(project, file)) return false;
   const before = d.savedText;
   const text = await api.readText(project, file);
   if (docs.get(file) !== d || isDirty(file) || d.savedText !== before || text === before) return false;

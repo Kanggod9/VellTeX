@@ -69,7 +69,7 @@ export default function GitPanel() {
           {cloud?.provider ? (
             <div className="small">{tx("This project is in your {provider} folder, so it syncs automatically. Collaborators who share the folder see your changes; files changed by sync reload automatically.", { provider: <b>{cloud.provider}</b> })}</div>
           ) : (
-            <div className="small muted">{t("Not in a synced folder.")} {env?.cloud.length ? t("Detected: {list}. Use Share → Cloud to move or copy it there.", { list: env.cloud.map((c) => c.provider).join(", ") }) : t("Install OneDrive, Google Drive or Dropbox to sync through the cloud.")}</div>
+            <div className="small muted">{t("Not in a synced folder.")} {env?.cloud.length ? t("Detected: {list}. Use Share → Cloud to move or copy it there.", { list: [...new Set(env.cloud.map((c) => c.provider))].join(", ") }) : t("Install OneDrive, Google Drive or Dropbox to sync through the cloud.")}</div>
           )}
           {cloud?.otherEditor && <div className="small" style={{ color: "var(--warn)" }}><AlertTriangle size={12} /> {t("Also open by {who}. Avoid editing the same file at the same time.", { who: t("{user} on {host}", cloud.otherEditor) })}</div>}
           {cloud?.conflicts.length ? <div className="small" style={{ color: "var(--danger)" }}><AlertTriangle size={12} /> {t("Sync conflict copies: {list}", { list: cloud.conflicts.join(", ") })}</div> : null}

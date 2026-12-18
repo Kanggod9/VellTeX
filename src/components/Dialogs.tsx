@@ -8,11 +8,12 @@ import { Dialog, fmtBytes } from "./ui";
 import { getActiveView, insertText } from "../editor/commands";
 import { index } from "../editor/projectIndex";
 import SetupDialog, { useSetupAutoPrompt } from "./SetupDialog";
-import { EXE, keychain, joinPath, kbd, IS_MAC } from "../platform";
+import { EXE, keychain, joinPath, kbd, IS_MAC, cloudFolderLabels } from "../platform";
 import { SPELL_DIALECTS, dialectLabel } from "../settings";
 import { AgentSettings } from "../../agent/webview/AgentUi";
 import { UpdateSettings } from "./Updates";
 import { useUpdates } from "../updates";
+import { LiveCollabCard, JoinDialog, DeletionsDialog } from "./LivePanel";
 import { currentLocale, LANGUAGES, resolveLocale, t, tk, tn, tx } from "../i18n";
 
 export default function Dialogs() {
@@ -28,6 +29,8 @@ export default function Dialogs() {
     case "templates": return <TemplatesDialog onClose={close} />;
     case "compat": return <CompatDialog onClose={close} />;
     case "share": return <ShareDialog onClose={close} />;
+    case "join": return <JoinDialog onClose={close} />;
+    case "collabDeletions": return <DeletionsDialog onClose={close} />;
     case "insertTable": return <InsertTableDialog onClose={close} />;
     case "insertFigure": return <InsertFigureDialog onClose={close} />;
     case "shortcuts": return <ShortcutsDialog onClose={close} />;
@@ -716,9 +719,27 @@ function CompatDialog({ onClose }: { onClose: () => void }) {
 function ShareDialog({ onClose }: { onClose: () => void }) {
   const s = useStore();
   const p = s.project!;
+  const clouds = s.env?.cloud ?? [];
+  const cloudLabels = cloudFolderLabels(clouds);
+  const [cloudPath, setCloudPath] = useState<string | null>(null);
+  const targetIdx = Math.max(0, clouds.findIndex((c) => c.path === cloudPath));
+  const target = clouds[targetIdx];
+  const targetLabel = cloudLabels[targetIdx];
+  const copyToCloud = () => {
+    if (!target) return;
+    const dest = joinPath(target.path, "VellTeX Projects");
+    s.setDialog({
+      kind: "confirm", title: t("Copy the project to {provider}?", { provider: targetLabel }), okText: t("Copy"),
+      message: t("A copy of “{name}” will be created in {folder} and opened. The original stays where it is.", { name: p.meta.name, folder: dest }),
+      onOk: async () => {
+        try { await s.saveAll(); const np = await api.moveProjectTo(p.path, dest, true); await s.closeProject(); s.openProject(np.path); } catch (e) { s.toast(errMsg(e), "error"); }
+      },
+    });
+  };
   return (
     <Dialog title={t("Share & collaborate")} onClose={onClose} size="medium" footer={<button className="btn primary" onClick={onClose}>{t("Close")}</button>}>
       <div className="col" style={{ gap: 16 }}>
+        <LiveCollabCard onClose={onClose} />
         <div className="env-card">
           <div className="row"><GitBranch size={16} /><b>{t("Git / GitHub")}</b>{p.isGit && <span className="chip">{t("enabled")}</span>}</div>
           <p className="small muted">{t("Version control with commits, pull/push and conflict resolution. Works with GitHub, GitLab, and Overleaf's Git integration (Overleaf premium: Menu → Integrations → Git gives a URL you can add as a remote).")}</p>
@@ -727,18 +748,24 @@ function ShareDialog({ onClose }: { onClose: () => void }) {
         <div className="env-card">
           <div className="row"><Cloud size={16} /><b>{t("Cloud folder (OneDrive, Google Drive, Dropbox)")}</b>{s.cloud?.provider && <span className="chip">{s.cloud.provider}</span>}</div>
           <p className="small muted">{t("Share the folder with collaborators in your cloud app. VellTeX reloads files changed by sync, warns when someone else has the project open, and flags sync conflict copies.")}</p>
-          <div className="row" style={{ flexWrap: "wrap" }}>
-            {(s.env?.cloud ?? []).map((c) => (
-              <button key={c.path} className="btn" onClick={() => s.setDialog({
-                kind: "confirm", title: t("Copy the project to {provider}?", { provider: c.provider }), okText: t("Copy"),
-                message: t("A copy of “{name}” will be created in {folder} and opened. The original stays where it is.", { name: p.meta.name, folder: joinPath(c.path, "VellTeX Projects") }),
-                onOk: async () => {
-                  try { await s.saveAll(); const np = await api.moveProjectTo(p.path, joinPath(c.path, "VellTeX Projects"), true); await s.closeProject(); s.openProject(np.path); } catch (e) { s.toast(errMsg(e), "error"); }
-                },
-              })}>{t("Copy to {provider}", { provider: c.provider })}</button>
-            ))}
-            {!s.env?.cloud.length && <span className="faint small">{t("No cloud sync folders detected on this PC.")}</span>}
-          </div>
+          {target ? (
+            <div className="col" style={{ gap: 6 }}>
+              {clouds.length > 1 && (
+                <div className="row" style={{ flexWrap: "wrap" }}>
+                  <label htmlFor="share-cloud-folder">{t("Cloud folder")}</label>
+                  <select id="share-cloud-folder" className="select grow" value={target.path} onChange={(e) => setCloudPath(e.target.value)}>
+                    {clouds.map((c, i) => <option key={c.path} value={c.path}>{cloudLabels[i]}</option>)}
+                  </select>
+                </div>
+              )}
+              <div className="small faint mono">{target.path}</div>
+              <div className="row">
+                <button className="btn" title={target.path} onClick={copyToCloud}>{t("Copy to {provider}", { provider: targetLabel })}</button>
+              </div>
+            </div>
+          ) : (
+            <span className="faint small">{t("No cloud sync folders detected on this PC.")}</span>
+          )}
         </div>
         <div className="env-card">
           <div className="row"><FileArchive size={16} /><b>Overleaf</b></div>
