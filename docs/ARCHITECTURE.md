@@ -276,8 +276,9 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   if it is taken), so the addresses members saved stay right after restarts and a port can be forwarded.
   Stopping a session saves, tells the peers, and returns: the endpoint finishes closing in the
   background (`CLOSING`), because closing waits for peers to acknowledge, which one that went away
-  never does (about 3 s). Starting the same project again waits for that close first, so it gets its
-  port back; quitting the app gives the closes 1.5 s.
+  never does (about 3 s). Starting the same project again waits for that close first, and then tries
+  its port for up to 2 s (on Linux the socket is let go a moment after the close, when the endpoint's
+  last tasks end), so it gets its port back; quitting the app gives the closes 1.5 s.
 * **Keys (`crypto.rs`):** frames are sealed with XChaCha20-Poly1305 under an epoch-numbered key: epoch 0
   is the handshake key from the invite (Hello, member lists, key handover only); epochs ≥ 1 are content
   keys. Removing a member makes a new content key, its hash goes into the member list, and it is handed
@@ -309,13 +310,18 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   are one file on Windows and macOS, two on Linux (`files::fold`). Only one of them is shared: a second
   file under another spelling of a shared name is not taken in, and the window says so once
   (`collab-not-shared`). Changing only the case or accents of a file is a rename, also for collaborators
-  (`ingest_in`; `on_disk` tells a rename here from a collaborator's not yet written here). If two members
+  (`ingest_in`; `on_disk` tells a rename here from a collaborator's not yet written here). A
+  collaborator's rename keeps the file and renames it when it is written: Windows and macOS find it
+  under the new name; on Linux `Core::renames` remembers the old one (and `import_folder` finds it
+  again after a restart from the manifest). If two members
   add such names at the same time, every computer writes the first in byte order and never the others
   (`Core::shown`), so neither overwrites the other; both stay in the document.
 * **Saves by other programs:** taken in as a 3-way merge against the text the session last wrote to or
   read from that file (`Core::base`): only the disk's own changes are applied to the document, so a save
   that races a collaborator's edit keeps both. Before writing a file, `flush_writes` takes in a save the
-  folder watcher has not reported yet instead of overwriting it.
+  folder watcher has not reported yet instead of overwriting it. The folder watcher ignores files
+  being opened or read (Linux reports those too) and takes changes in 300 ms after the first one,
+  however many events follow, so a program that keeps reading the files cannot hold them back.
 * **Offline deletions:** `manifest.json` lists shared files that were on disk; on resume, a file the
   document has, the manifest lists and the disk lacks was deleted while the project was closed and is
   *held* (not written, not deleted for everyone) until the user restores it or deletes it for everyone.

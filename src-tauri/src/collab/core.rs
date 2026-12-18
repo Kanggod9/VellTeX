@@ -109,6 +109,9 @@ pub struct Core {
     names: HashMap<String, BTreeSet<String>>,
     /// Files already reported as not shared (`Effects::not_shared`).
     refused: BTreeSet<String>,
+    /// Where the file system tells spellings apart (Linux): files a collaborator renamed by
+    /// letter case or accents only, new name -> the old one, on disk until written.
+    renames: HashMap<String, String>,
 }
 
 /// What `Core::ingest_in` read.
@@ -177,6 +180,7 @@ impl Core {
             dirty: false,
             names,
             refused: BTreeSet::new(),
+            renames: HashMap::new(),
         })
     }
 
@@ -268,7 +272,12 @@ impl Core {
         let mut refused: Vec<(String, String)> = Vec::new();
         let mut take: Vec<&String> = Vec::new();
         for group in groups.values() {
-            let keep = group.iter().find(|r| self.names.get(&files::fold(r)).and_then(|s| s.first()) == Some(**r)).unwrap_or(&group[0]);
+            // The shared spelling, else the one that was shared before, else any.
+            let keep = group
+                .iter()
+                .find(|r| self.names.get(&files::fold(r)).and_then(|s| s.first()) == Some(**r))
+                .or_else(|| group.iter().find(|r| self.on_disk.contains(**r)))
+                .unwrap_or(&group[0]);
             take.push(keep);
             refused.extend(group.iter().filter(|r| *r != keep).map(|r| (r.to_string(), keep.to_string())));
         }
@@ -299,11 +308,22 @@ impl Core {
             if !files::is_shared_path(&path) || !self.shown(&path) {
                 continue;
             }
-            if !have.contains(&path) && files::disk_spelling(&self.root, &path).is_some() {
+            if !have.contains(&path) {
                 // Here under another spelling (a collaborator changed the letter case): it gets
-                // the document's spelling when written.
-                fx.need_blobs.extend(self.materialize(&path));
-                continue;
+                // the document's spelling when written. Where the file system tells spellings
+                // apart, that is the file that was shared under the old one.
+                let old = groups.get(&files::fold(&path)).and_then(|g| {
+                    g.iter().find(|n| manifest.is_some_and(|m| m.contains(**n)) && self.files.get(&self.doc.transact(), n.as_str()).is_none())
+                });
+                if let Some(old) = old {
+                    if files::disk_spelling(&self.root, &path).is_none() {
+                        self.renames.insert(path.clone(), old.to_string());
+                    }
+                }
+                if old.is_some() || files::disk_spelling(&self.root, &path).is_some() {
+                    fx.need_blobs.extend(self.materialize(&path));
+                    continue;
+                }
             }
             if have.contains(&path) {
                 if self.read_only {
@@ -444,11 +464,13 @@ impl Core {
         let mut out = Ingested::default();
         let Some(path) = files::resolve(&self.root, rel) else { return out };
         let spelling = files::disk_spelling(&self.root, rel);
-        if let Some((actual, false)) = &spelling {
-            // On disk under another spelling: look at the file as it is spelled there.
-            let disk_rel = crate::util::rel_path(&self.root, actual);
-            if disk_rel != rel && files::is_shared_path(&disk_rel) {
-                return self.ingest_in(txn, &disk_rel);
+        if !matches!(spelling, Some((_, true))) {
+            if let Some(actual) = self.other_spelling_on_disk(rel) {
+                // On disk under another spelling: look at the file as it is spelled there.
+                let disk_rel = crate::util::rel_path(&self.root, &actual);
+                if disk_rel != rel && files::is_shared_path(&disk_rel) {
+                    return self.ingest_in(txn, &disk_rel);
+                }
             }
         }
         let content = if spelling.is_some() { files::read(&path) } else { None };
@@ -576,16 +598,31 @@ impl Core {
                     None => {
                         self.pending_writes.remove(&c.path);
                         self.base.remove(&c.path);
+                        // The file may still have an older spelling here (renamed twice).
+                        let file = self.renames.remove(&c.path).unwrap_or_else(|| c.path.clone());
                         // Another spelling of the name is in the document (a collaborator changed
-                        // the letter case): on Windows and macOS this is its file now, and it gets
-                        // that spelling when written.
+                        // the letter case): this is its file now, and it gets that spelling when
+                        // written. On Windows and macOS the file system finds it under the new
+                        // name; where it tells spellings apart, the old name is remembered.
                         let heir = self.shown_other(&c.path);
-                        let same_file = heir.as_ref().is_some_and(|h| matches!(files::disk_spelling(&self.root, h), Some((_, false))));
+                        let same_file = match &heir {
+                            Some(h) => match files::disk_spelling(&self.root, h) {
+                                Some((_, exact)) => !exact,
+                                None => {
+                                    let here = self.on_disk.contains(&file) && matches!(files::disk_spelling(&self.root, &file), Some((_, true)));
+                                    if here {
+                                        self.renames.insert(h.clone(), file.clone());
+                                    }
+                                    here
+                                }
+                            },
+                            None => false,
+                        };
                         if !same_file {
-                            if let Some((p, true)) = files::disk_spelling(&self.root, &c.path) {
+                            if let Some((p, true)) = files::disk_spelling(&self.root, &file) {
                                 files::remove(&p, self.use_trash);
                             }
-                            if self.on_disk.remove(&c.path) {
+                            if self.on_disk.remove(&file) {
                                 self.manifest_dirty = true;
                             }
                         }
@@ -640,15 +677,35 @@ impl Core {
         self.names.get(&files::fold(path)).and_then(|s| s.first()).filter(|first| *first != path).cloned()
     }
 
+    /// The file that holds `rel` under another spelling, if `rel` itself is not on disk: on
+    /// Windows and macOS the file system finds it; where it tells spellings apart (Linux), it is
+    /// the old name of a file a collaborator renamed, until the file is written under the new one.
+    fn other_spelling_on_disk(&self, rel: &str) -> Option<PathBuf> {
+        match files::disk_spelling(&self.root, rel) {
+            Some((p, false)) => Some(p),
+            Some((_, true)) => None,
+            None => match files::disk_spelling(&self.root, self.renames.get(rel)?) {
+                Some((p, true)) => Some(p),
+                _ => None,
+            },
+        }
+    }
+
     /// The disk has `rel` under another spelling (a collaborator changed the letter case): give
     /// the file the document's spelling.
     fn fix_spelling(&mut self, rel: &str) {
-        let Some((actual, false)) = files::disk_spelling(&self.root, rel) else { return };
+        let Some(actual) = self.other_spelling_on_disk(rel) else {
+            self.renames.remove(rel);
+            return;
+        };
         let Some(want) = files::resolve(&self.root, rel) else { return };
         let old = crate::util::rel_path(&self.root, &actual);
-        if std::fs::rename(&actual, &want).is_ok() && matches!(files::disk_spelling(&self.root, rel), Some((_, true))) && self.on_disk.remove(&old) {
-            self.on_disk.insert(rel.to_string());
-            self.manifest_dirty = true;
+        if std::fs::rename(&actual, &want).is_ok() && matches!(files::disk_spelling(&self.root, rel), Some((_, true))) {
+            self.renames.remove(rel);
+            if self.on_disk.remove(&old) {
+                self.on_disk.insert(rel.to_string());
+                self.manifest_dirty = true;
+            }
         }
     }
 
@@ -1272,8 +1329,26 @@ mod tests {
         let (saved, manifest) = (c.full_state(), c.manifest());
         drop(c);
         let mut c = Core::new(&rc, Some(&saved)).unwrap();
+        c.use_trash = false;
         let fx = c.import_folder(ORIGIN_DISK, Some(&manifest));
         assert!(fx.update.is_none() && c.held().is_empty());
+        // A restart before a collaborator's new spelling is written: the file gets it then.
+        b.apply_update(&c.full_state(), "peer:c").unwrap();
+        b.flush_writes();
+        std::fs::rename(rb.join("NOTES.tex"), rb.join("Notes.tex")).unwrap();
+        let fx = b.ingest_path("Notes.tex");
+        c.apply_update(fx.update.as_ref().unwrap(), "peer:b").unwrap();
+        assert_eq!(listing(&rc), vec!["NOTES.tex".to_string(), nfc.to_string()]);
+        let (saved, manifest) = (c.full_state(), c.manifest());
+        drop(c);
+        let mut c = Core::new(&rc, Some(&saved)).unwrap();
+        c.use_trash = false;
+        let fx = c.import_folder(ORIGIN_DISK, Some(&manifest));
+        assert!(fx.not_shared.is_empty() && c.held().is_empty());
+        c.flush_writes();
+        assert_eq!(c.file_paths(), vec!["Notes.tex".to_string(), nfc.to_string()]);
+        assert_eq!(listing(&rc), vec!["Notes.tex".to_string(), nfc.to_string()]);
+        assert_eq!(std::fs::read_to_string(rc.join("Notes.tex")).unwrap(), "notes\nsaved in time\n");
 
         for d in [ra, rb, rc] {
             let _ = std::fs::remove_dir_all(d);

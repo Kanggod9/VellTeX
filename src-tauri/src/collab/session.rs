@@ -322,12 +322,21 @@ pub(super) async fn wait_closed(id: iroh::PublicKey, limit: Duration) {
 async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice, port: Option<u16>) -> anyhow::Result<Endpoint> {
     wait_closed(SecretKey::from_bytes(secret).public(), Duration::from_secs(5)).await;
     if let Some(p) = port.filter(|p| *p != 0) {
-        let fixed = endpoint_builder(secret, relay)?
-            .bind_addr((Ipv4Addr::UNSPECIFIED, p))?
-            .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, p), BindOpts::default().set_is_required(false))?;
-        match fixed.bind().await {
-            Ok(ep) => return Ok(ep),
-            Err(e) => eprintln!("collab: port {p} is not free ({e}); using another one"),
+        // Closed is not quite let go: the project's previous endpoint can hold the port a moment
+        // longer (on Linux until its last tasks end), so it is tried for a little while.
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let fixed = endpoint_builder(secret, relay)?
+                .bind_addr((Ipv4Addr::UNSPECIFIED, p))?
+                .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, p), BindOpts::default().set_is_required(false))?;
+            match fixed.bind().await {
+                Ok(ep) => return Ok(ep),
+                Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(e) => {
+                    eprintln!("collab: port {p} is not free ({e}); using another one");
+                    break;
+                }
+            }
         }
     }
     Ok(endpoint_builder(secret, relay)?.bind().await?)
@@ -1121,6 +1130,11 @@ impl Session {
         let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
+                // Opening or reading a file changes nothing (Linux reports those too).
+                use notify::event::{AccessKind, AccessMode};
+                if matches!(ev.kind, notify::EventKind::Access(kind) if kind != AccessKind::Close(AccessMode::Write)) {
+                    return;
+                }
                 for p in ev.paths {
                     let _ = tx.send(p);
                 }
@@ -1133,28 +1147,35 @@ impl Session {
         let rt = self.rt.clone();
         std::thread::spawn(move || {
             let mut pending: Vec<PathBuf> = Vec::new();
+            // Changes are taken in 300 ms after the first one, not once the folder has been quiet
+            // that long: a program that keeps touching files would hold them back for good.
+            let mut due: Option<Instant> = None;
             loop {
-                let timeout = if pending.is_empty() { Duration::from_secs(3600) } else { Duration::from_millis(300) };
+                if due.is_some_and(|d| Instant::now() >= d) {
+                    due = None;
+                    let Some(s) = weak.upgrade() else { return };
+                    if s.stopped() {
+                        return;
+                    }
+                    let _guard = rt.enter();
+                    for p in pending.drain(..) {
+                        if !crate::util::is_within_dir(&root, &p, false) {
+                            continue;
+                        }
+                        let rel = crate::util::rel_path(&root, &p);
+                        s.ingest_disk(&rel);
+                    }
+                    continue;
+                }
+                let timeout = due.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
                 match rx.recv_timeout(timeout) {
                     Ok(p) => {
+                        due.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
                         if !pending.contains(&p) {
                             pending.push(p);
                         }
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let Some(s) = weak.upgrade() else { return };
-                        if s.stopped() {
-                            return;
-                        }
-                        let _guard = rt.enter();
-                        for p in pending.drain(..) {
-                            if !crate::util::is_within_dir(&root, &p, false) {
-                                continue;
-                            }
-                            let rel = crate::util::rel_path(&root, &p);
-                            s.ingest_disk(&rel);
-                        }
-                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
