@@ -342,12 +342,22 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
   `through_the_public_relay` (`--ignored`) needs the internet. CI's "two windows" job runs
   `agent/test/collab-two-apps.mjs` on Linux and macOS: `two_apps_setup` makes a host and a member, then
   two VellTeX windows type through their editors.
+* **Member list checked on start (`ListCheck`):** someone else may have removed a member or changed a
+  role while this computer was away (when the host or a co-host who may remove members or change roles
+  is not this member). Until a host or co-host has shown its list (and this computer has caught up
+  with it), content (the document, activity, cursors and files) goes only to and from the host and
+  co-hosts, and nobody new is admitted (joiners knock again every 3 s). With none of them reachable
+  within `LIST_WAIT` (10 s), it syncs with everyone the list names, as before. This guards against
+  a modified app too: what is refused is decided by the members' own apps, not by the removed one.
 * **Known limits:** a removed member that has not yet learned of its removal (it was offline then, and
-  since has met only members whose list is just as old) can still sync with them until one of them
-  reaches anyone with the newer list; once it knows, its app refuses and spreads the proof. The removal
-  record and the deletion are enforced by VellTeX itself: a copy made outside VellTeX, or a modified
-  app, keeps what it already had (nothing sent after the removal is readable to it). With the relay
-  off, a member whose IP address changed (another network) is found again only through another member.
+  since has met only members whose list is just as old, with no host or co-host reachable within
+  `LIST_WAIT`, or a host or co-host whose list is just as old) can still sync with them until one of
+  them reaches anyone with the newer list; once it knows, its app refuses and spreads the proof, which a
+  modified app would not do. A co-host whose list is out of date and that finds no other host or
+  co-host within `LIST_WAIT` still admits links renewed while it was away. The removal record and the
+  deletion are enforced by VellTeX itself: a copy made outside VellTeX, or a modified app, keeps what
+  it already had (nothing sent after the removal is readable to it). With the relay off, a member whose
+  IP address changed (another network) is found again only through another member.
 
 ## Implementation notes (learned while testing)
 

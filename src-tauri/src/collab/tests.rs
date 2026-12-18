@@ -7,7 +7,7 @@
 
 use super::proto::{RelayChoice, Ticket};
 use super::roster::{CoHostPerms, MemberRole, SyncMode, ViewerPerms};
-use super::session::{Link, Status};
+use super::session::{Link, Status, LIST_WAIT};
 use super::*;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -793,4 +793,111 @@ async fn two_apps_setup() {
         m.stop(&root, false).await.unwrap();
         std::fs::write(dir.join("member-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
     }
+}
+
+/// Bo is removed while Bo and Di are offline, and the host then goes offline too. Bo comes back
+/// with an app that skips the member-list check (as a modified copy could) and Di comes back:
+/// Di holds everything back from Bo until it has compared its list with the host's, then drops Bo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_back_online_checks_the_list_before_syncing() {
+    let dir = base("listcheck");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let bo = Manager { skips_list_check: true, ..manager() };
+    let broot = bo.join(&link, "Bo", &dir.join("bo")).await.unwrap();
+    let di = manager();
+    let droot = di.join(&link, "Di", &dir.join("di")).await.unwrap();
+    let (ann_id, bo_id, di_id) = (st(&host, &hroot).my_id, st(&bo, &broot).my_id, st(&di, &droot).my_id);
+    wait_until("Bo and Di are connected directly", || connected(&bo, &broot, &di_id) && connected(&di, &droot, &bo_id)).await;
+
+    bo.stop(&broot, false).await.unwrap();
+    di.stop(&droot, false).await.unwrap();
+    host.remove_member(&hroot, &bo_id, false).unwrap();
+    let removed_version = st(&host, &hroot).roster_version;
+    host.stop(&hroot, false).await.unwrap();
+    std::fs::write(broot.join("notes.tex"), "Written after the removal.\n").unwrap();
+    bo.resume(&broot).await.unwrap();
+    di.resume(&droot).await.unwrap();
+    wait_until("Bo and Di are connected again", || connected(&di, &droot, &bo_id)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!text(&droot.join("notes.tex")).contains("after the removal"), "nothing from Bo before Di has checked its list");
+    // The host is back before Di stops waiting for it.
+    host.resume(&hroot).await.unwrap();
+    wait_until("Di drops Bo from its list", || {
+        let s = st(&di, &droot);
+        s.roster_version == removed_version && s.members.unwrap_or_default().iter().all(|m| m.id != bo_id)
+    })
+    .await;
+    wait_until("Di is cut off from Bo", || !connected(&di, &droot, &bo_id)).await;
+    wait_until("Di is connected to Ann", || connected(&di, &droot, &ann_id)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!text(&droot.join("notes.tex")).contains("after the removal"));
+    assert!(!text(&hroot.join("notes.tex")).contains("after the removal"));
+    // Edits flow as usual afterwards.
+    std::fs::write(droot.join("main.tex"), "After the check.\n").unwrap();
+    wait_until("Ann gets Di's edit", || text(&hroot.join("main.tex")) == "After the check.\n").await;
+}
+
+/// With the host away, members who come back sync with each other once they have waited for it,
+/// and not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_the_host_members_sync_after_waiting_for_it() {
+    let dir = base("listwait");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let bo = manager();
+    let broot = bo.join(&link, "Bo", &dir.join("bo")).await.unwrap();
+    let di = manager();
+    let droot = di.join(&link, "Di", &dir.join("di")).await.unwrap();
+    let (bo_id, di_id) = (st(&bo, &broot).my_id, st(&di, &droot).my_id);
+    wait_until("Bo and Di are connected directly", || connected(&bo, &broot, &di_id) && connected(&di, &droot, &bo_id)).await;
+
+    host.stop(&hroot, false).await.unwrap();
+    bo.stop(&broot, false).await.unwrap();
+    di.stop(&droot, false).await.unwrap();
+    let t = Instant::now();
+    bo.resume(&broot).await.unwrap();
+    di.resume(&droot).await.unwrap();
+    std::fs::write(broot.join("notes.tex"), "Written while the host is away.\n").unwrap();
+    wait_until("Di gets Bo's edit", || text(&droot.join("notes.tex")) == "Written while the host is away.\n").await;
+    assert!(t.elapsed() + Duration::from_secs(1) >= LIST_WAIT, "synced after {:?}, before waiting for the host", t.elapsed());
+}
+
+/// A co-host who comes back online admits nobody until it has compared its member list: a link
+/// the host renewed meanwhile does not let anyone in through it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cohost_back_online_admits_only_with_a_checked_list() {
+    let dir = base("listadmit");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let host = manager();
+    host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let co = manager();
+    let croot = co.join(&link, "Co", &dir.join("co")).await.unwrap();
+    let co_id = st(&co, &croot).my_id;
+    host.set_role(&hroot, &co_id, MemberRole::CoHost).unwrap();
+    host.set_cohost_perms(&hroot, &co_id, CoHostPerms { invite: true, remove: false, roles: false }).unwrap();
+    wait_until("Co may invite", || st(&co, &croot).my_role == "coHost" && co.running(&croot).is_some_and(|s| s.invites.lock().is_some())).await;
+    let old = co.invite(&croot, MemberRole::Editor).await.unwrap();
+
+    co.stop(&croot, false).await.unwrap();
+    host.renew_invites(&hroot).unwrap();
+    host.stop(&hroot, false).await.unwrap();
+    co.resume(&croot).await.unwrap();
+    let eve = manager();
+    let eroot = dir.join("eve");
+    let (joined, _) = tokio::join!(eve.join(&old, "Eve", &eroot), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        host.resume(&hroot).await.unwrap();
+    });
+    let err = joined.expect_err("a link renewed while Co was away").to_string();
+    assert!(err.contains("no longer valid"), "{err}");
+    assert!(st(&host, &hroot).members.unwrap_or_default().iter().all(|m| m.name != "Eve"));
 }

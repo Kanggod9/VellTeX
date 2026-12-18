@@ -50,11 +50,21 @@ pub struct Manager {
     pub use_trash: bool,
     /// Where removals are recorded (`None`: `store::removals_file()`; tests give each member its own).
     pub removals: Option<PathBuf>,
+    /// Tests: act like a modified app that skips the member-list check.
+    #[cfg(test)]
+    pub skips_list_check: bool,
 }
 
 impl Default for Manager {
     fn default() -> Self {
-        Manager { sessions: Mutex::new(HashMap::new()), events: RwLock::new(Arc::new(NoEvents)), use_trash: true, removals: None }
+        Manager {
+            sessions: Mutex::new(HashMap::new()),
+            events: RwLock::new(Arc::new(NoEvents)),
+            use_trash: true,
+            removals: None,
+            #[cfg(test)]
+            skips_list_check: false,
+        }
     }
 }
 
@@ -77,7 +87,12 @@ impl Manager {
     }
 
     fn opts(&self) -> SessionOpts {
-        SessionOpts { use_trash: self.use_trash, removals: self.removals() }
+        SessionOpts {
+            use_trash: self.use_trash,
+            removals: self.removals(),
+            #[cfg(test)]
+            skips_list_check: self.skips_list_check,
+        }
     }
 
     pub fn running(&self, root: &Path) -> Option<Arc<Session>> {

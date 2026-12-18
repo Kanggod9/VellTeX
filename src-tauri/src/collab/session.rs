@@ -85,7 +85,28 @@ pub struct SessionOpts {
     pub use_trash: bool,
     /// Where removals from projects are recorded (`store::removals_file`).
     pub removals: PathBuf,
+    /// Tests: act like a modified app that skips the member-list check (`ListCheck`).
+    #[cfg(test)]
+    pub skips_list_check: bool,
 }
+
+/// Since the session started, has the member list been compared with the host's or a co-host's
+/// (`Session::list_check`)?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ListCheck {
+    /// Not yet, and someone else can remove members or change roles: content (the document,
+    /// activity, cursors and files) goes only to and from the host and co-hosts, and nobody new
+    /// is admitted, so a member removed while this computer was away gets nothing through it.
+    Waiting,
+    /// Compared with the host or a co-host, or nobody else can change the list.
+    Confirmed,
+    /// None of them answered within `LIST_WAIT`: content goes to everyone the list names.
+    Unconfirmed,
+}
+
+/// How long a member waits for the host or a co-host before syncing with the others anyway (longer
+/// in tests, so a busy test machine does not give up before the host is back).
+pub(super) const LIST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 10 });
 
 /// What this computer knows about the project's members.
 pub(super) enum Membership {
@@ -217,6 +238,10 @@ pub struct Session {
     pub(super) wipe_ordered: AtomicBool,
     /// The copy is being deleted: nothing may be written to the folder or the session any more.
     wiping: AtomicBool,
+    /// Has the member list been compared since the session started (`content_with`)?
+    pub(super) list_check: Mutex<ListCheck>,
+    /// Peers' sync requests (state vectors) held back until then.
+    pub(super) held_sync: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 pub fn clean_name(s: &str) -> String {
@@ -372,6 +397,20 @@ impl Session {
         }
         let sk = SecretKey::from_bytes(&secrets.endpoint);
         let me = sk.public().to_string();
+        // Someone else may have removed a member or changed a role while this computer was away.
+        let others_change_list = match &membership {
+            Membership::Member(chain) => chain.last().is_some_and(|l| {
+                let r = &l.roster;
+                r.host != me || r.members.iter().any(|m| m.id != me && r.role(&m.id).is_some_and(|x| x.is_server() && (x.perms().remove || x.perms().roles)))
+            }),
+            _ => false,
+        };
+        #[allow(unused_mut)]
+        let mut list_check = if others_change_list { ListCheck::Waiting } else { ListCheck::Confirmed };
+        #[cfg(test)]
+        if opts.skips_list_check {
+            list_check = ListCheck::Confirmed;
+        }
         let endpoint = bind_endpoint(&secrets.endpoint, &cfg.relay, cfg.port).await?;
         let port = ipv4_port(&endpoint);
         if port.is_some() && port != cfg.port {
@@ -422,6 +461,8 @@ impl Session {
             removals: opts.removals,
             wipe_ordered: AtomicBool::new(false),
             wiping: AtomicBool::new(false),
+            list_check: Mutex::new(list_check),
+            held_sync: Mutex::new(HashMap::new()),
             sk,
             me,
             cfg: Mutex::new(cfg),
@@ -534,6 +575,55 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// May content (the document, activity, cursors and files) go to and come from this peer?
+    /// Until the member list is confirmed (`ListCheck::Waiting`), only the host and co-hosts.
+    pub(super) fn content_with(&self, id: &str) -> bool {
+        self.peer_role(id).is_some_and(|r| r.is_server() || *self.list_check.lock() != ListCheck::Waiting)
+    }
+
+    /// A host or co-host has shown its member list (`their_version` is the newest it had when the
+    /// connection opened): once this computer has caught up with it, the list is confirmed.
+    pub(super) fn check_list_with(self: &Arc<Self>, id: &str, their_version: u64) {
+        if *self.list_check.lock() == ListCheck::Waiting && self.peer_role(id).is_some_and(|r| r.is_server()) && self.roster_version() >= their_version {
+            self.open_content(ListCheck::Confirmed);
+        }
+    }
+
+    /// Nobody to confirm the member list with in time: sync with everyone it names.
+    fn list_wait_over(self: &Arc<Self>) {
+        if *self.list_check.lock() == ListCheck::Waiting && self.started.elapsed() >= LIST_WAIT {
+            self.open_content(ListCheck::Unconfirmed);
+        }
+    }
+
+    /// Stop holding content back: sync with the members it was held from.
+    fn open_content(self: &Arc<Self>, to: ListCheck) {
+        {
+            let mut c = self.list_check.lock();
+            if *c != ListCheck::Waiting {
+                return;
+            }
+            *c = to;
+        }
+        let held = std::mem::take(&mut *self.held_sync.lock());
+        let sv = self.core.lock().state_vector();
+        let visible = self.activity_entries_visible();
+        for (id, tx) in self.peer_senders() {
+            if !self.content_with(&id) || self.peer_role(&id).is_some_and(|r| r.is_server()) {
+                continue;
+            }
+            if let Some(Ok(d)) = held.get(&id).map(|theirs| self.core.lock().diff(theirs)) {
+                let _ = tx.send(Msg::SyncStep2(d));
+            }
+            let _ = tx.send(Msg::SyncStep1(sv.clone()));
+            if visible && self.may_see_activity(&id) {
+                let have = self.activity.lock().have();
+                let _ = tx.send(Msg::ActivityHave(have));
+            }
+        }
+        self.events.changed(&self.root);
     }
 
     fn viewer_perms(&self) -> ViewerPerms {
@@ -1078,6 +1168,7 @@ impl Session {
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             }
             self.flush();
+            self.list_wait_over();
             tick += 1;
             if tick.is_multiple_of(4) {
                 self.history_round(false);

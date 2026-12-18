@@ -183,6 +183,10 @@ impl Session {
                         if !r.role(&self.me).is_some_and(|m| m.perms().invite) {
                             return Ok(no("This member cannot admit new members.", false));
                         }
+                        // A link renewed while this computer was away must not let anyone in.
+                        if *self.list_check.lock() == ListCheck::Waiting {
+                            return Ok(no("This member is still checking the member list. Trying again in a moment.", false));
+                        }
                         self.admit(id, name, new_role)?;
                         if new_role == MemberRole::Viewer { Role::Viewer } else { Role::Editor }
                     }
@@ -283,7 +287,8 @@ impl Session {
                         d.next = now + Duration::from_secs(1);
                     }
                     Err(Refusal::NotServed(reason)) => {
-                        d.next = now + Duration::from_secs(60);
+                        // A new member knocks again soon (the door may open in a moment).
+                        d.next = now + Duration::from_secs(if self.is_joining() { 3 } else { 60 });
                         *self.last_error.lock() = Some(reason.clone());
                     }
                     Err(Refusal::Permanent { reason, removed }) => {
@@ -444,9 +449,13 @@ impl Session {
         }
         self.ever_connected.store(true, Ordering::SeqCst);
         let writer = {
-            let s = self.clone();
+            let (s, pid) = (self.clone(), id.clone());
             self.rt.spawn(async move {
                 while let Some(m) = rx.recv().await {
+                    // Held back until the member list is confirmed (`ListCheck`).
+                    if !m.is_control() && !s.content_with(&pid) {
+                        continue;
+                    }
                     let sealed = {
                         let k = s.keys.read();
                         proto::seal(&k, &m)
@@ -460,9 +469,12 @@ impl Session {
             })
         };
         let blob_server = {
-            let (s, c) = (self.clone(), conn.clone());
+            let (s, c, pid) = (self.clone(), conn.clone(), id.clone());
             self.rt.spawn(async move {
                 while let Ok((bs, br)) = c.accept_bi().await {
+                    if !s.content_with(&pid) {
+                        continue;
+                    }
                     let s2 = s.clone();
                     s.rt.spawn(async move {
                         let _ = s2.serve_blob(bs, br).await;
@@ -471,6 +483,10 @@ impl Session {
             })
         };
         self.greet(&id, &tx, their_version);
+        if self.roster_version() > their_version {
+            // Ahead of a host or co-host: it has nothing newer to show.
+            self.check_list_with(&id, their_version);
+        }
         self.update_link();
         self.events.changed(&self.root);
         let origin = format!("peer:{id}");
@@ -485,12 +501,24 @@ impl Session {
             let opened = self.keys.read().open(&frame);
             let Ok((epoch, plain)) = opened else { continue };
             let Ok(msg) = proto::decode(epoch, &plain) else { continue };
+            if !msg.is_control() && !self.content_with(&id) {
+                // Held back until the member list is confirmed (`ListCheck`).
+                if let Msg::SyncStep1(sv) = msg {
+                    self.held_sync.lock().insert(id.clone(), sv);
+                }
+                continue;
+            }
+            let list = matches!(msg, Msg::Rosters(_));
             if !self.handle(&id, &tx, &session_key, &origin, msg, &mut last_full_request) {
                 break Ok(());
+            }
+            if list {
+                self.check_list_with(&id, their_version);
             }
         };
         writer.abort();
         blob_server.abort();
+        self.held_sync.lock().remove(&id);
         {
             let mut peers = self.peers.lock();
             if peers.get(&id).map(|p| p.generation) == Some(generation) {
@@ -648,9 +676,11 @@ impl Session {
                     break;
                 }
                 let conns: Vec<Connection> = {
-                    let peers = s.peers.lock();
-                    let mut v: Vec<Connection> = prefer.as_ref().and_then(|p| peers.get(p)).map(|p| p.conn.clone()).into_iter().collect();
-                    v.extend(peers.iter().filter(|(k, _)| Some(*k) != prefer.as_ref()).map(|(_, p)| p.conn.clone()));
+                    let peers: Vec<(String, Connection)> = s.peers.lock().iter().map(|(k, p)| (k.clone(), p.conn.clone())).collect();
+                    // Not from a member content is held back from (`ListCheck`).
+                    let peers: Vec<(String, Connection)> = peers.into_iter().filter(|(k, _)| s.content_with(k)).collect();
+                    let mut v: Vec<Connection> = peers.iter().filter(|(k, _)| Some(k) == prefer.as_ref()).map(|(_, c)| c.clone()).collect();
+                    v.extend(peers.iter().filter(|(k, _)| Some(k) != prefer.as_ref()).map(|(_, c)| c.clone()));
                     v
                 };
                 for conn in conns {
