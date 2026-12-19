@@ -8,6 +8,7 @@ Your own computer compiles, so there are no compile-time limits, and your docume
 <p align="center">
   <a href="https://github.com/Kanggod9/VellTeX/releases/latest">Download</a> ·
   <a href="#features">Features</a> ·
+  <a href="#live-collaboration-preview">Live collaboration</a> ·
   <a href="#building-from-source">Build from source</a> ·
   <a href="docs/BENCHMARK.md">Benchmark</a>
 </p>
@@ -45,6 +46,9 @@ Your own computer compiles, so there are no compile-time limits, and your docume
   the problem and the fix**. Missing packages can be installed in one click.
 
 **Projects and collaboration**
+* **Live collaboration** (preview): share a project with an invite link and edit it together in real time,
+  peer to peer and end-to-end encrypted, with no account and no VellTeX server. Each computer compiles its
+  own PDF. See [Live collaboration](#live-collaboration-preview).
 * Projects are plain folders. **Import Overleaf zips** (publisher templates with their own `.cls` files
   work), export them back, and run an **Overleaf compatibility check** before uploading.
 * 22 built-in templates (IEEE, ACM, Springer LNCS, Elsevier, REVTeX, AMS, thesis, PhD progress report, beamer,
@@ -106,6 +110,69 @@ the best Word conversion), and if they are missing it offers:
 
 You can reopen this at any time from **Help → Set up TeX Live and Pandoc** or **Settings → TeX distribution**.
 
+## Live collaboration (preview)
+
+Share a project with other VellTeX users and edit it together: every keystroke reaches the others in a
+fraction of a second, and each computer keeps its own copy of the folder and compiles its own PDF.
+Computers connect to each other directly; there is no account and no VellTeX server.
+
+**Share a project.** Open it, click **Share** in the top bar, and under *Live collaboration* choose:
+
+* **Your name**, as collaborators will see it.
+* **Connection:** *Direct, with n0's public relay as fallback* works on almost any network. *Direct, with
+  my own relay server as fallback* uses an [iroh relay](https://github.com/n0-computer/iroh) you run.
+  *Direct only* uses no third party at all; it works on the same network, over a VPN such as Tailscale,
+  or with port forwarding (each project keeps its UDP port, shown in the panel).
+* **Sync mode:** *Everyone syncs with everyone* (the default; work goes on while the host is offline),
+  *Through the host and co-hosts*, or *Through the host only*.
+
+Then click **Start live sharing** and copy an **editor** or a **read-only** invite link. Send it
+privately: anyone with the link can join. **Renew links** makes the links sent so far stop working,
+if one may have reached the wrong person; members stay members.
+
+**Join a project.** On the start screen choose **Join a shared project…** and paste the link. The project
+goes into your Projects folder.
+
+**Members.** The panel lists who is online and which file each one has open, and keeps an activity record
+(who edited, added or deleted which file, and when).
+
+* The **host** shares the project, picks the sync mode and the connection, and can make any member a
+  **co-host**. A co-host keeps the project reachable like the host does; the host decides, per co-host,
+  whether they can invite, remove members, or manage read-only members.
+* **Editors** edit. **Read-only** members can read, copy and compile; the host decides whether they see
+  the member list and the activity record.
+* **Removing** someone disconnects them and changes the project's key, so nothing sent afterwards is
+  readable to them, and their VellTeX refuses the project from then on. The host can also have their copy
+  in their Projects folder deleted. A removed person can come back only through a new invite link, as a
+  new member.
+* **Stop sharing** (host) ends the project for everyone; **Leave** (member) takes you off the list.
+  Everyone keeps their copy of the files as an ordinary project.
+
+**Working offline.** Edits made while VellTeX was closed, or without a connection, merge with everyone
+else's when you reopen the project. Files you deleted while VellTeX was closed are not deleted for
+everyone straight away: VellTeX asks whether to restore them or delete them for everyone. Files saved by
+other programs (another editor, a script) are shared too.
+
+**Security.** Connections are end-to-end encrypted (QUIC and TLS 1.3, with a post-quantum key exchange,
+plus a key of the project's own), and a relay only forwards encrypted traffic. Each project has its own
+identity on each computer, so your projects can't be linked to each other. Shell-escape stays off in
+shared projects, so a collaborator's file can't run programs on your computer.
+
+**Good to know**
+
+* The first time you share or join, Windows (and macOS, if its firewall is on) may ask whether VellTeX
+  may accept incoming connections. If you don't allow it, collaborators may not reach this computer
+  directly; with *Direct only* they may not connect at all.
+* Everyone should use the same VellTeX version: versions with a different collaboration format can't
+  connect to each other.
+* File names that differ only in letter case or accents (`Intro.tex` and `intro.tex`) are one file on
+  Windows and macOS: only one of them is shared, and VellTeX shows which one isn't.
+* Removal is enforced by VellTeX itself. A copy someone made outside VellTeX before they were removed
+  stays with them, and someone who hasn't yet learned of their removal (they were offline) can still sync
+  with a member who hasn't either, until one of them reaches someone with the newer member list.
+* With *Direct only*, a member whose IP address changed (another network) is found again only through
+  another member who is online.
+
 ## Building from source
 
 Requirements: [Node.js](https://nodejs.org) 22 or newer, [Rust](https://rustup.rs) (stable), and the
@@ -127,7 +194,7 @@ npm run tauri build -- --no-sign   # build the installers for your system (in sr
 (`--no-sign` skips the update signatures, which need the release key; see
 [docs/RELEASING.md](docs/RELEASING.md).)
 
-Tests: `cd src-tauri && cargo test --workspace` (about 250 tests; those that compile LaTeX or call Pandoc are
+Tests: `cd src-tauri && cargo test --workspace` (about 360 tests; those that compile LaTeX or call Pandoc are
 skipped when those tools are not installed) and `npx tsc --noEmit` for the frontend.
 
 Command-line tool (same code as the app):
@@ -149,7 +216,8 @@ With full TeX Live on PATH, `npm run test:templates` compiles each bundled templ
 
 ```
 src/                      React + TypeScript UI (editor/, pdf/, components/, data/)
-src-tauri/src/            Rust app: build orchestrator (tex/), projects, history, Git, cloud, Word, AI, setup
+src-tauri/src/            Rust app: build orchestrator (tex/), projects, history, Git, cloud, Word, AI, setup,
+                          live collaboration (collab/)
 src-tauri/crates/texlog   TeX log parser, error hints, SyncTeX, word count
 src-tauri/crates/lint     instant spelling, grammar and LaTeX checks
 src-tauri/crates/docx     built-in Word (.docx) ↔ LaTeX converter
@@ -165,11 +233,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 Everything runs locally and there is no telemetry. VellTeX only goes online when you ask it to: AI requests
 go to the provider you configured, paper search to Crossref and arXiv, package installs to CTAN, and the
 one-click setup downloads TeX Live from CTAN and Pandoc from its GitHub releases. The update check asks
-GitHub for the newest VellTeX release (it can be turned off in Settings → Updates).
+GitHub for the newest VellTeX release (it can be turned off in Settings → Updates). A shared project
+connects to your collaborators' computers, directly or through the relay you chose (which only forwards
+encrypted traffic).
 
 ## Known limitations
 
-* No real-time co-editing or track changes; collaborate through Git or a shared cloud folder.
+* Live collaboration is a preview, and there are no track changes or comments yet. Git and shared cloud
+  folders remain available.
 * Visual mode is a rich *view* of the LaTeX source, not a full WYSIWYG editor.
 * The precompiled preamble speeds up pdfLaTeX only.
 * Word conversion cannot carry over everything (e.g. TikZ drawings, some complex layouts); VellTeX lists

@@ -1,11 +1,14 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.1.12
+### What's new in 0.2.0
 
-* **Fixed in-app update install on macOS, Linux, and Windows:** fixed a Tauri state mismatch in `update_install` that caused clicking *Restart and update* in `0.1.10`/`0.1.11` to fail with a `.manage()` error, added a build-time linter rule to prevent unmanaged `State` regressions, and prevented background update checks from racing with manual downloads. *(If you are updating from 0.1.10 or 0.1.11, install 0.1.12 by hand once so future in-app updates work automatically.)*
-* **More accurate PDF exact-word sync & copying:** skips non-text arguments (`\cite`, `\href`, `\textcolor`, `\multicolumn`, `\hspace*`, optional short titles), preserves `\verb`/`\url`/verbatim blocks and `%` line-joins, improves OT1 accents (`\i`, `\~`, raised caps, zero-width combining marks, `l'école`), prevents off-line false-positive jumps, fixes Ctrl+C copying for ligatures/accents/curly quotes/split spans, fixes triple-click selection and rapid double-click races, and prevents the PDF zoom from collapsing to 20% while the Logs tab is open.
-* **Smoother editor & Vim mode:** PDF double-click no longer forces Vim Normal mode into Visual mode, Vim/default keymaps and CodeMirror phrases stay synced across all open tabs, word flashes clear cleanly on tab switch and replay on repeat clicks, and external CRLF reloads clamp cursor positions safely.
-* **Polished 18-language interface & MCP:** prevents stale async locale overwrites when switching languages quickly, reacts live to OS language changes in System mode, updates open Find/Replace panels and inline lint quick-fixes immediately on language switch, localizes remaining `OK`/`All`/Word Count/Git/History/macOS shortcut labels, validates `language` in MCP `update_settings`, and applies `open_file` cursor jumps synchronously on already-open files.
+* **Live collaboration (preview).** Share a project with an invite link and edit it together in real time: every keystroke reaches the others in a fraction of a second, and each computer keeps its own copy of the folder and compiles its own PDF. Computers connect to each other directly, end-to-end encrypted with a post-quantum key exchange; there is no account and no VellTeX server. Open a project and click **Share**, or choose **Join a shared project…** on the start screen. See the [guide](https://github.com/Kanggod9/VellTeX#live-collaboration-preview).
+  * **Roles:** host, co-hosts (the host decides who may invite, remove or manage read-only members), editors and read-only members, with a member list showing who is online and which file each one has open, and an activity record.
+  * **Three sync modes:** everyone with everyone (work goes on while the host is offline), through the host and co-hosts, or through the host only. Connect through n0's public relay, your own relay, or directly only (same network, VPN or port forwarding).
+  * **Removing a member** changes the project's key, so nothing sent afterwards is readable to them, and their VellTeX refuses the project from then on; the host can also have their copy deleted. They can come back only through a new invite link, as a new member.
+  * **Offline work merges** when you reopen the project. Files deleted while VellTeX was closed wait for your decision: restore them, or delete them for everyone. Files saved by other programs are shared too.
+  * Everyone needs VellTeX 0.2.0: older versions can't join.
+* **Share dialog:** with two cloud folders from one provider (for example a work and a personal OneDrive), choose which one to copy the project to.
 
 ### Downloads
 
