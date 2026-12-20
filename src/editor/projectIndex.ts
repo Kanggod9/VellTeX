@@ -28,6 +28,23 @@ function flatten(n: FileNode, out: string[]) {
   }
 }
 
+/** The files of a tree, one per line: changes only when files are added, removed or renamed. */
+export function treeKey(tree: FileNode | null): string {
+  if (!tree) return "";
+  const out: string[] = [];
+  flatten(tree, out);
+  return out.join("\n");
+}
+
+/** Does the tree list every one of these files? */
+export function treeHasAll(tree: FileNode | null, files: string[]): boolean {
+  if (!tree) return false;
+  const all: string[] = [];
+  flatten(tree, all);
+  const known = new Set(all);
+  return files.every((f) => known.has(f));
+}
+
 const LABEL_RE = /\\label\{([^}]+)\}/g;
 const MACRO_RE = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator)\*?\s*\{?\\([a-zA-Z@]+)\}?\s*(?:\[(\d)\])?(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g;
 const DEF_RE = /\\def\\([a-zA-Z@]+)((?:#\d)*)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
@@ -71,6 +88,8 @@ export function clearIndex() {
   window.clearTimeout(rebuildTimer);
   for (const t of fileTimers.values()) window.clearTimeout(t);
   fileTimers.clear();
+  for (const t of diskTimers.values()) window.clearTimeout(t);
+  diskTimers.clear();
   rebuildGen++; // a rebuild still reading files (e.g. of the previous project) must not publish
   cache.clear();
   parsedTex.clear();
@@ -140,6 +159,26 @@ export function scheduleFileIndex(file: string, text: string | (() => string | n
     const t = typeof text === "function" ? text() : text;
     if (t !== null && t !== undefined) updateFileInIndex(file, t);
   }, ms));
+}
+
+const diskTimers = new Map<string, number>();
+
+/** Files changed on disk (by a collaborator, Git or cloud sync): read and re-index just those, once
+ * each has been quiet for `ms` (a whole rebuild reads every file of the project). */
+export function reindexFromDisk(project: string, files: string[], ms = 600) {
+  for (const f of files) {
+    if (!/\.(tex|ltx|sty|cls|bib)$/i.test(f)) continue;
+    window.clearTimeout(diskTimers.get(f));
+    diskTimers.set(f, window.setTimeout(() => {
+      diskTimers.delete(f);
+      const open = currentText(f);
+      if (open !== null) return updateFileInIndex(f, open);
+      const gen = rebuildGen;
+      api.readText(project, f).then((t) => {
+        if (gen === rebuildGen) updateFileInIndex(f, t);
+      }).catch(() => {});
+    }, ms));
+  }
 }
 
 /** Rebuild the index (debounced). Uses open-document text when available. */

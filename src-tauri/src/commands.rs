@@ -510,6 +510,14 @@ fn is_build_output(p: &Path) -> bool {
 pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options: build::CompileOptions) -> CmdResult<build::CompileResult> {
     let r = root(&path)?;
     let s = state.inner().clone();
+    let mut options = options;
+    // A shared project's sources also come from collaborators: never let them run programs here.
+    if s.collab.is_shared(&r) {
+        options.shell_escape = false;
+        if let Some(session) = s.collab.running(&r) {
+            session.flush();
+        }
+    }
     let key = crate::util::path_key(&r);
 
     // Register before any await so slow TeX discovery cannot cancel a newer request.
@@ -1256,4 +1264,195 @@ pub async fn papers_search(query: String) -> CmdResult<Vec<ai::Paper>> {
 #[tauri::command]
 pub async fn paper_bibtex(doi: Option<String>, arxiv: Option<String>) -> CmdResult<String> {
     Ok(ai::bibtex_for(doi, arxiv).await?)
+}
+
+// ------------------------------------------------------------------ live collaboration (collab/)
+
+/// Forwards collaboration events to the window.
+pub struct TauriCollabEvents(pub tauri::AppHandle);
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(s: &str) -> anyhow::Result<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(s.as_bytes()).map_err(|_| anyhow::anyhow!("bad update encoding"))
+}
+
+impl crate::collab::session::Events for TauriCollabEvents {
+    fn doc_update(&self, root: &str, update: &[u8]) {
+        let _ = self.0.emit("collab-update", serde_json::json!({ "root": root, "update": b64(update) }));
+    }
+    fn changed(&self, root: &str) {
+        let _ = self.0.emit("collab-changed", serde_json::json!({ "root": root }));
+    }
+    fn activity(&self, root: &str, entries: &[crate::collab::store::Entry]) {
+        let _ = self.0.emit("collab-activity", serde_json::json!({ "root": root, "entries": entries }));
+    }
+    fn files_written(&self, root: &str, paths: &[String]) {
+        let _ = self.0.emit("collab-files", serde_json::json!({ "root": root, "paths": paths }));
+    }
+    fn awareness(&self, root: &str, update: &[u8]) {
+        let _ = self.0.emit("collab-awareness", serde_json::json!({ "root": root, "update": b64(update) }));
+    }
+    fn not_shared(&self, root: &str, files: &[(String, String)]) {
+        let files: Vec<_> = files.iter().map(|(file, shared)| serde_json::json!({ "file": file, "shared": shared })).collect();
+        let _ = self.0.emit("collab-not-shared", serde_json::json!({ "root": root, "files": files }));
+    }
+    /// Shared files are written by the session, not by `write_text`: keep their local history
+    /// the same way (the original as a protected version, then versions two minutes apart).
+    fn text_written(&self, root: &str, written: &crate::collab::core::Written) {
+        use tauri::Manager;
+        let Some(st) = self.0.try_state::<Arc<AppState>>() else { return };
+        let s = st.inner().clone();
+        let r = PathBuf::from(root);
+        let hist_lock = s.history_lock(&r);
+        let _h = hist_lock.lock();
+        ensure_baseline_locked(&s, &r, &written.path, || written.old.clone(), &written.new);
+        let _ = history::snapshot(&r, &written.path, &written.new, 120_000);
+    }
+    fn wiped(&self, root: &str, detail: &str, done: bool) {
+        use tauri::Manager;
+        if done {
+            // Gone for good: not a "missing" recent project either.
+            if let Some(st) = self.0.try_state::<Arc<AppState>>() {
+                let _ = st.settings.remove_recent(Path::new(root));
+            }
+        }
+        let _ = self.0.emit("collab-wiped", serde_json::json!({ "root": root, "detail": detail, "done": done }));
+    }
+}
+
+type CollabStatus = crate::collab::session::Status;
+
+fn running_session(state: &AppState, path: &str) -> anyhow::Result<Arc<crate::collab::session::Session>> {
+    state.collab.running(&root(path)?).ok_or_else(|| anyhow::anyhow!("This project is not shared, or not open."))
+}
+
+#[tauri::command]
+pub async fn collab_default_name() -> CmdResult<String> {
+    Ok(cloud::username())
+}
+
+#[tauri::command]
+pub async fn collab_status(state: St<'_>, path: String) -> CmdResult<Option<CollabStatus>> {
+    Ok(state.collab.status(&root(&path)?))
+}
+
+/// Start the saved session of a project that was shared or joined (called when it is opened).
+#[tauri::command]
+pub async fn collab_resume(state: St<'_>, path: String) -> CmdResult<Option<CollabStatus>> {
+    Ok(state.collab.resume(&root(&path)?).await?)
+}
+
+#[tauri::command]
+pub async fn collab_share(
+    state: St<'_>,
+    path: String,
+    name: String,
+    relay: crate::collab::proto::RelayChoice,
+    mode: crate::collab::roster::SyncMode,
+) -> CmdResult<CollabStatus> {
+    Ok(state.collab.share(&root(&path)?, &name, relay, mode).await?)
+}
+
+/// Join from an invite link into a new folder under the projects folder; returns that folder.
+#[tauri::command]
+pub async fn collab_join(state: St<'_>, ticket: String, name: String) -> CmdResult<String> {
+    let parent = state.settings.projects_root();
+    let r = state.collab.join(&ticket, &name, &parent).await?;
+    Ok(r.to_string_lossy().to_string())
+}
+
+/// Stop collaborating here; with `forget`, the host stops sharing for everyone / a member leaves.
+#[tauri::command]
+pub async fn collab_stop(state: St<'_>, path: String, forget: bool) -> CmdResult<()> {
+    Ok(state.collab.stop(&root(&path)?, forget).await?)
+}
+
+/// The whole shared document (Yjs update, base64) for the editor.
+#[tauri::command]
+pub async fn collab_state(state: St<'_>, path: String) -> CmdResult<String> {
+    let s = running_session(&state, &path)?;
+    let st = s.core.lock().full_state();
+    Ok(b64(&st))
+}
+
+/// An update made in the editor (Yjs update, base64). Refused for read-only members.
+#[tauri::command]
+pub async fn collab_push(state: St<'_>, path: String, update: String) -> CmdResult<()> {
+    let s = running_session(&state, &path)?;
+    s.push_local(&unb64(&update)?)?;
+    Ok(())
+}
+
+/// Write files changed by collaborators or the editor to disk now.
+#[tauri::command]
+pub async fn collab_flush(state: St<'_>, path: String) -> CmdResult<()> {
+    if let Some(s) = state.collab.running(&root(&path)?) {
+        s.flush();
+    }
+    Ok(())
+}
+
+/// A y-protocols awareness update (this editor's cursor) for the other members.
+#[tauri::command]
+pub async fn collab_awareness(state: St<'_>, path: String, update: String) -> CmdResult<()> {
+    let s = running_session(&state, &path)?;
+    s.push_awareness(unb64(&update)?);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn collab_invite(state: St<'_>, path: String, role: crate::collab::roster::MemberRole) -> CmdResult<String> {
+    Ok(state.collab.invite(&root(&path)?, role).await?)
+}
+
+#[tauri::command]
+pub async fn collab_renew_invites(state: St<'_>, path: String) -> CmdResult<CollabStatus> {
+    Ok(state.collab.renew_invites(&root(&path)?)?)
+}
+
+#[tauri::command]
+pub async fn collab_remove_member(state: St<'_>, path: String, id: String, delete_copy: Option<bool>) -> CmdResult<CollabStatus> {
+    Ok(state.collab.remove_member(&root(&path)?, &id, delete_copy.unwrap_or(false))?)
+}
+
+#[tauri::command]
+pub async fn collab_set_role(state: St<'_>, path: String, id: String, role: crate::collab::roster::MemberRole) -> CmdResult<CollabStatus> {
+    Ok(state.collab.set_role(&root(&path)?, &id, role)?)
+}
+
+#[tauri::command]
+pub async fn collab_set_cohost_perms(state: St<'_>, path: String, id: String, perms: crate::collab::roster::CoHostPerms) -> CmdResult<CollabStatus> {
+    Ok(state.collab.set_cohost_perms(&root(&path)?, &id, perms)?)
+}
+
+#[tauri::command]
+pub async fn collab_set_viewer_perms(state: St<'_>, path: String, perms: crate::collab::roster::ViewerPerms) -> CmdResult<CollabStatus> {
+    Ok(state.collab.set_viewer_perms(&root(&path)?, perms)?)
+}
+
+#[tauri::command]
+pub async fn collab_set_mode(state: St<'_>, path: String, mode: crate::collab::roster::SyncMode) -> CmdResult<CollabStatus> {
+    Ok(state.collab.set_mode(&root(&path)?, mode)?)
+}
+
+/// A file deleted on this computer while the project was closed: `action` "restore" or "delete"
+/// (for everyone).
+#[tauri::command]
+pub async fn collab_resolve_deletion(state: St<'_>, path: String, file: String, action: String) -> CmdResult<CollabStatus> {
+    let restore = match action.as_str() {
+        "restore" => true,
+        "delete" => false,
+        _ => return Err(anyhow::anyhow!("unknown action {action}").into()),
+    };
+    Ok(state.collab.resolve_deletion(&root(&path)?, &file, restore)?)
+}
+
+#[tauri::command]
+pub async fn collab_activity(state: St<'_>, path: String) -> CmdResult<Vec<crate::collab::store::Entry>> {
+    Ok(state.collab.activity(&root(&path)?))
 }

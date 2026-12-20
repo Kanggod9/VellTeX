@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LiveChip } from "./LivePanel";
 import { save as saveDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -211,6 +212,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
           { divider: true },
           { label: t("Toggle sidebar"), onClick: () => useStore.setState({ sidePanel: sidePanel ? null : "files" }) },
         ]} />
+        <LiveChip />
         <button className="btn primary small" onClick={() => s.setDialog({ kind: "share" })}><Share2 size={14} /> {t("Share")}</button>
       </div>
       <div className="workspace" ref={workRef}>

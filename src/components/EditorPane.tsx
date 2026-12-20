@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { diagnosticCount, nextDiagnostic } from "@codemirror/lint";
@@ -15,12 +15,13 @@ import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../edi
 import { clearFlash } from "../editor/flash";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
 import { setLintFile, requestRelint } from "../editor/lint";
-import { scheduleFileIndex, rebuildIndex } from "../editor/projectIndex";
+import { scheduleFileIndex, rebuildIndex, treeKey } from "../editor/projectIndex";
 import { MenuButton } from "./ui";
 import SymbolPalette from "./SymbolPalette";
 import HistoryView from "./HistoryView";
 import { kbd } from "../platform";
 import { dialectLabel, effectiveDialect } from "../settings";
+import { collabText, collabExtension, collabUndo, collabReadOnly, readOnlyExtension, setAwarenessFile } from "../collab";
 import { t, tn, useLocale } from "../i18n";
 
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|pdf|eps|tiff?|zip|gz|ttf|otf|woff2?)$/i;
@@ -80,6 +81,27 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   };
 
   const makeState = (text: string) => EditorState.create({ doc: text, extensions: buildExtensions(useStore.getState().settings, darkRef.current, stableHooks) });
+  /** The editor state of a document: bound to the shared text when the project is shared. */
+  const makeDocState = (file: string, text: string) => {
+    const p = useStore.getState().project;
+    const yt = p ? collabText(p.path, file) : null;
+    if (!yt) return makeState(text);
+    const d = docs.get(file);
+    const shared = yt.toString();
+    if (d) {
+      d.text = shared;
+      d.savedText = shared;
+    }
+    return EditorState.create({
+      doc: shared,
+      extensions: [
+        buildExtensions(useStore.getState().settings, darkRef.current, stableHooks),
+        collabExtension(file, yt),
+        // Read-only members: selectable and copyable, never editable.
+        collabReadOnly() ? readOnlyExtension : [],
+      ],
+    });
+  };
 
   // Create the single EditorView.
   useEffect(() => {
@@ -124,7 +146,10 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     loadDoc(project.path, activeFile)
       .then((d) => {
         if (cancelled) return;
-        if (!d.state) d.state = makeState(d.text);
+        // A shared file always starts from the shared text: a stored state may have missed
+        // collaborators' edits made while another tab was active.
+        const p = useStore.getState().project;
+        if (!d.state || (p && collabText(p.path, activeFile))) d.state = makeDocState(activeFile, d.text);
         fileRef.current = activeFile;
         setLintFile(activeFile);
         view.setState(d.state);
@@ -147,6 +172,9 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [activeFile, project?.path]);
+
+  // Tell collaborators which file is open here.
+  useEffect(() => { setAwarenessFile(activeFile ?? null); }, [activeFile, project?.path]);
 
   // Jump requests for the already-open file (log entries, search hits, SyncTeX).
   const gotoTarget = s.gotoTarget;
@@ -192,7 +220,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     const v = viewRef.current;
     const d = docs.get(f);
     if (!v || !d) return;
-    d.state = makeState(d.text);
+    d.state = makeDocState(f, d.text);
     if (fileRef.current === f) {
       const head = Math.min(v.state.selection.main.head, d.state.doc.length);
       v.setState(d.state);
@@ -200,10 +228,12 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     }
   }); return () => { un(); }; }, []);
 
-  // Project index for completions.
+  // Project index for completions: rebuilt when files are added, removed or renamed (a file whose
+  // content changed on disk is re-indexed on its own, see reindexFromDisk).
+  const files = useMemo(() => treeKey(s.tree), [s.tree]);
   useEffect(() => {
     if (project && s.tree) rebuildIndex(project.path, s.tree);
-  }, [project?.path, s.tree]);
+  }, [project?.path, files]);
 
   // Forward SyncTeX requests from elsewhere (menu, after-compile option).
   useEffect(() => {
@@ -255,8 +285,8 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       </div>
       {!showHistory && !isBinary && !!activeFile && (
         <div className="toolbar">
-          <button className="btn ghost icon" title={kbd(t("Undo (Ctrl+Z)"))} onClick={() => undo(v())}><Undo2 size={16} /></button>
-          <button className="btn ghost icon" title={kbd(t("Redo (Ctrl+Y)"))} onClick={() => redo(v())}><Redo2 size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Undo (Ctrl+Z)"))} onClick={() => { if (!(project && activeFile && collabUndo(project.path, activeFile))) undo(v()); }}><Undo2 size={16} /></button>
+          <button className="btn ghost icon" title={kbd(t("Redo (Ctrl+Y)"))} onClick={() => { if (!(project && activeFile && collabUndo(project.path, activeFile, true))) redo(v()); }}><Redo2 size={16} /></button>
           <div className="sep" />
           <MenuButton className="btn ghost small" title={t("Section level")} label={<><Heading size={15} /></>} items={[
             ["part", t("Part")], ["chapter", t("Chapter")], ["section", t("Section")], ["subsection", t("Subsection")], ["subsubsection", t("Subsubsection")], ["paragraph", t("Paragraph")],

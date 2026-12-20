@@ -23,6 +23,36 @@ export const joinPath = (...parts: string[]) => {
   return joined.replace(/[\\/]+/g, SEP);
 };
 
+/**
+ * Names for detected cloud folders, in the same order. A provider with one folder is just its name
+ * ("OneDrive"). When a provider has several (a personal and a work OneDrive, two Google accounts),
+ * each name also says which one: the account part of the folder name ("OneDrive - Contoso" →
+ * "OneDrive – Contoso", "GoogleDrive-ann@example.com/My Drive" → "Google Drive – ann@example.com",
+ * "Dropbox (Contoso)" → "Dropbox – Contoso"), or the folder itself when its name tells it apart from
+ * no other ("OneDrive (C:\Users\ann\OneDrive)").
+ */
+export function cloudFolderLabels(folders: readonly { provider: string; path: string }[]): string[] {
+  const account = ({ provider, path }: { provider: string; path: string }) => {
+    const parts = path.split(/[\\/]+/).filter(Boolean);
+    let name = parts[parts.length - 1] ?? "";
+    const parent = parts[parts.length - 2];
+    if (/^my drive$/i.test(name) && parent && !/^[a-z]:$/i.test(parent)) name = parent;
+    const words = provider.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return name
+      .replace(new RegExp(`^${words.join("\\s*")}`, "i"), "")
+      .replace(/^[\s\-–—_]+/, "")
+      .replace(/^\((.*)\)$/, "$1")
+      .trim();
+  };
+  return folders.map((f) => {
+    const same = folders.filter((o) => o.provider === f.provider);
+    if (same.length < 2) return f.provider;
+    const a = account(f);
+    const distinct = a !== "" && same.every((o) => o === f || account(o).toLowerCase() !== a.toLowerCase());
+    return distinct ? `${f.provider} – ${a}` : `${f.provider} (${f.path})`;
+  });
+}
+
 /** Where deleted files go, in the interface language. */
 export const trash = () => (OS === "windows" ? t("Recycle Bin") : t("Trash"));
 /** The system file manager, in the interface language. */

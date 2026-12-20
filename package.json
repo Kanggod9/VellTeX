@@ -1,7 +1,7 @@
 {
   "name": "velltex",
   "private": true,
-  "version": "0.1.12",
+  "version": "0.2.0",
   "description": "VellTeX: a fast, local, Overleaf-compatible LaTeX editor",
   "license": "MIT",
   "repository": {
@@ -40,6 +40,9 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "y-codemirror.next": "^0.3.6",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

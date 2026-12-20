@@ -37,6 +37,8 @@ pub struct AppState {
     /// Names and title words of each project's bibliography, accepted by the spell checker.
     pub bib_words: crate::bibwords::BibWordsCache,
     pub resource_dir: RwLock<Option<PathBuf>>,
+    /// Live collaboration sessions (collab/).
+    pub collab: crate::collab::Manager,
 }
 
 impl AppState {
@@ -62,6 +64,7 @@ impl AppState {
             pkg_cache_gen: std::sync::atomic::AtomicU64::new(1),
             bib_words: Default::default(),
             resource_dir: RwLock::new(None),
+            collab: Default::default(),
         }
     }
 

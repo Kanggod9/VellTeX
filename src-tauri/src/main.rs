@@ -102,6 +102,25 @@ fn main() {
             agent_ready,
             agent_info,
             agent_set_enabled,
+            collab_default_name,
+            collab_status,
+            collab_resume,
+            collab_share,
+            collab_join,
+            collab_stop,
+            collab_state,
+            collab_push,
+            collab_flush,
+            collab_awareness,
+            collab_invite,
+            collab_renew_invites,
+            collab_remove_member,
+            collab_set_role,
+            collab_set_cohost_perms,
+            collab_set_viewer_perms,
+            collab_set_mode,
+            collab_resolve_deletion,
+            collab_activity,
             velltex_core::updates::update_info,
             velltex_core::updates::update_check,
             velltex_core::updates::update_download,
@@ -110,6 +129,12 @@ fn main() {
         ])
         .setup(move |app| {
             *state.resource_dir.write() = app.path().resource_dir().ok();
+            state.collab.set_events(Arc::new(TauriCollabEvents(app.handle().clone())));
+            // Copies of projects this computer was removed from that the host had deleted, and
+            // that were in use then.
+            for root in state.collab.finish_pending_wipes() {
+                let _ = state.settings.remove_recent(&root);
+            }
             // Local control API for AI agents (agent/README.md); on unless turned off in Settings.
             let agent_on = state.settings.get().pointer("/agent/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
             // An installed release tells agents where the newest release is (and on Windows refreshes
@@ -162,9 +187,14 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while running VellTeX")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 vt_agent::relay::shutdown();
+                // Save shared documents and say goodbye to collaborators.
+                let st = app.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), st.collab.stop_all()).await;
+                });
             }
         });
 }
