@@ -271,6 +271,13 @@ pub async fn duplicate_project(state: St<'_>, path: String, name: String) -> Cmd
     .await??)
 }
 
+fn require_writable(state: &AppState, root: &Path) -> anyhow::Result<()> {
+    if state.collab.is_read_only(root) {
+        anyhow::bail!("You have read-only access to this shared project.");
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdResult<project::ProjectInfo> {
     let r = root(&path)?;
@@ -281,11 +288,15 @@ pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdRes
     }
     let lock = s.compile_lock(&r);
     let _guard = lock.lock().await;
-    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+    // Stop any running collab session so its watcher releases directory handles (Windows).
+    let _ = s.collab.stop(&r, false).await;
+    let r_orig = r.clone();
+    let s_move = s.clone();
+    let (info, dst) = tokio::task::spawn_blocking(move || -> anyhow::Result<(project::ProjectInfo, PathBuf)> {
         let parent = r.parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
         let dst = project::unique_dir(parent, &name);
         {
-            let mut w = s.watcher.lock();
+            let mut w = s_move.watcher.lock();
             if w.is_watching(&r) {
                 w.unwatch();
                 cloud::release_lock(&r);
@@ -295,11 +306,15 @@ pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdRes
         let mut m = project::read_meta(&dst);
         m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         project::write_meta(&dst, &m)?;
-        s.settings.remove_recent(&r)?;
-        s.settings.push_recent(&dst)?;
-        Ok(project::project_info(&dst))
+        s_move.settings.remove_recent(&r)?;
+        s_move.settings.push_recent(&dst)?;
+        Ok((project::project_info(&dst), dst))
     })
-    .await??)
+    .await??;
+    if let Err(e) = s.collab.relocate(&r_orig, &dst).await {
+        eprintln!("collab: could not relocate session after rename: {e:#}");
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -312,6 +327,9 @@ pub async fn trash_project(state: St<'_>, path: String) -> CmdResult<()> {
     }
     let lock = s.compile_lock(&r);
     let _guard = lock.lock().await;
+    // Stop and forget any collab session so its watcher releases handles and a future project at
+    // the same path never inherits this session's identity or uploads private files to old peers.
+    let _ = s.collab.stop(&r, true).await;
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         {
             let mut w = s.watcher.lock();
@@ -373,6 +391,7 @@ pub async fn read_text(path: String, file: String) -> CmdResult<String> {
 #[tauri::command]
 pub async fn write_text(state: St<'_>, path: String, file: String, content: String) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     let s = state.inner().clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let abs = resolve_in(&r, &file)?;
@@ -431,6 +450,7 @@ pub async fn read_binary(path: String, file: String) -> CmdResult<tauri::ipc::Re
 #[tauri::command]
 pub async fn write_binary(state: St<'_>, path: String, file: String, data: Vec<u8>) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     let s = state.inner().clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let abs = resolve_in(&r, &file)?;
@@ -443,36 +463,41 @@ pub async fn write_binary(state: St<'_>, path: String, file: String, data: Vec<u
 }
 
 #[tauri::command]
-pub async fn create_file(path: String, file: String, content: Option<String>) -> CmdResult<()> {
+pub async fn create_file(state: St<'_>, path: String, file: String, content: Option<String>) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     tokio::task::spawn_blocking(move || project::create_file(&r, &file, content.as_deref().unwrap_or(""))).await??;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn create_folder(path: String, folder: String) -> CmdResult<()> {
+pub async fn create_folder(state: St<'_>, path: String, folder: String) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     tokio::task::spawn_blocking(move || project::create_folder(&r, &folder)).await??;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn rename_path(path: String, from: String, to: String) -> CmdResult<()> {
+pub async fn rename_path(state: St<'_>, path: String, from: String, to: String) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     tokio::task::spawn_blocking(move || project::rename_path(&r, &from, &to)).await??;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_path(path: String, file: String) -> CmdResult<()> {
+pub async fn delete_path(state: St<'_>, path: String, file: String) -> CmdResult<()> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     tokio::task::spawn_blocking(move || project::delete_path(&r, &file)).await??;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn import_paths(path: String, target_dir: String, sources: Vec<String>) -> CmdResult<Vec<String>> {
+pub async fn import_paths(state: St<'_>, path: String, target_dir: String, sources: Vec<String>) -> CmdResult<Vec<String>> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
     Ok(tokio::task::spawn_blocking(move || project::import_paths(&r, &target_dir, &src)).await??)
 }
@@ -810,6 +835,7 @@ pub async fn replace_project(
     whole_word: bool,
 ) -> CmdResult<usize> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || {
         let hist_lock = s.history_lock(&r);
@@ -969,6 +995,7 @@ pub struct DocxImportIntoResult {
 #[tauri::command]
 pub async fn docx_import_into(state: St<'_>, path: String, docx: String) -> CmdResult<DocxImportIntoResult> {
     let r = root(&path)?;
+    require_writable(&state, &r)?;
     let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<DocxImportIntoResult> {
         let src = docx_source(&docx)?;
@@ -1024,8 +1051,14 @@ pub async fn git_status(path: String) -> CmdResult<git::GitStatus> {
 }
 
 #[tauri::command]
-pub async fn git_action(path: String, action: String, arg: Option<String>) -> CmdResult<String> {
+pub async fn git_action(state: St<'_>, path: String, action: String, arg: Option<String>) -> CmdResult<String> {
     let r = root(&path)?;
+    if matches!(
+        action.as_str(),
+        "init" | "commit" | "pull" | "resolve-ours" | "resolve-theirs" | "mark-resolved" | "set-remote" | "set-identity" | "publish-github"
+    ) {
+        require_writable(&state, &r)?;
+    }
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
         match action.as_str() {
             "init" => git::init(&r),
@@ -1103,7 +1136,12 @@ pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, c
     }
     let lock = s.compile_lock(&r);
     let _guard = if !copy { Some(lock.lock().await) } else { None };
-    Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
+    if !copy {
+        let _ = s.collab.stop(&r, false).await;
+    }
+    let r_orig = r.clone();
+    let s_move = s.clone();
+    let (info, dst) = tokio::task::spawn_blocking(move || -> anyhow::Result<(project::ProjectInfo, PathBuf)> {
         let parent = PathBuf::from(&dest_parent);
         if !parent.is_absolute() || parent.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             anyhow::bail!("destination must be an absolute path without `..`");
@@ -1121,7 +1159,7 @@ pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, c
         let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
         let dst = project::unique_dir(&parent, &name);
         if !copy {
-            let mut w = s.watcher.lock();
+            let mut w = s_move.watcher.lock();
             if w.is_watching(&r) {
                 w.unwatch();
                 cloud::release_lock(&r);
@@ -1130,12 +1168,18 @@ pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, c
         project::copy_tree(&r, &dst, &[])?;
         if !copy {
             trash::delete(&r).map_err(|e| anyhow::anyhow!("copied to {}, but could not remove original folder: {e}", dst.display()))?;
-            s.settings.remove_recent(&r)?;
+            s_move.settings.remove_recent(&r)?;
         }
-        s.settings.push_recent(&dst)?;
-        Ok(project::project_info(&dst))
+        s_move.settings.push_recent(&dst)?;
+        Ok((project::project_info(&dst), dst))
     })
-    .await??)
+    .await??;
+    if !copy {
+        if let Err(e) = s.collab.relocate(&r_orig, &dst).await {
+            eprintln!("collab: could not relocate session after move: {e:#}");
+        }
+    }
+    Ok(info)
 }
 
 // ------------------------------------------------------------------ packages
@@ -1211,6 +1255,11 @@ pub async fn pkg_import(state: St<'_>, sources: Vec<String>, scope: String, proj
         Some(p) => Some(root(&p)?),
         None => None,
     };
+    if scope == "project" {
+        if let Some(ref pr) = proj {
+            require_writable(&state, pr)?;
+        }
+    }
     let src: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
     Ok(tokio::task::spawn_blocking(move || {
         let d = s.distro();

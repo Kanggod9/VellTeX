@@ -670,6 +670,7 @@ test("a shared file deleted while VellTeX was closed opens no package dialog; no
   const collab = await load("/src/collab.ts");
   assert.equal(collab.heldFile("./chapters\\Intro.tex", ["chapters/intro.tex"]), "chapters/intro.tex");
   assert.equal(collab.heldFile("cafe\u0301.tex", ["caf\u00e9.tex"]), "caf\u00e9.tex");
+  assert.equal(collab.heldFile("figures/plot", ["figures/plot.png"]), "figures/plot.png");
   assert.equal(collab.heldFile("tikz-cd.sty", ["chapters/intro.tex"]), null);
   const failed = (missingFile) => ({
     status: "failure", pdf: null, synctex: null, durationMs: 1, passes: [], errors: 1, warnings: 0, typesetting: 0,
@@ -695,5 +696,47 @@ test("a shared file deleted while VellTeX was closed opens no package dialog; no
     assert.deepEqual(state().dialog, { kind: "missingPackage", file: "tikz-cd.sty" });
   } finally {
     collab.useCollab.setState({ status: null });
+  }
+});
+
+test("flushAll terminates cleanly when a background shared tab is edited via Y.Text", async () => {
+  const collab = await load("/src/collab.ts");
+  const docsMod = await load("/src/docs.ts");
+  const Y = await import("yjs");
+  const proj = "/tmp/collab-bg";
+  const doc = new Y.Doc();
+  doc.getMap("files").set("notes.tex", new Y.Text("initial"));
+  const stateB64 = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
+  const status = {
+    root: proj, shareId: "s", projectName: "p", myName: "Host", myId: "h", myRole: "host",
+    myPerms: { invite: true, remove: true, roles: true }, hostId: "h", hostName: "Host",
+    mode: "mesh", relay: "off", link: { state: "online" }, peersOnline: 0, members: [],
+    viewerPerms: { activity: true, members: true }, canSeeActivity: true, pendingDeletions: [],
+    keyExchange: "X25519MLKEM768", keyEpoch: 1, rosterVersion: 1, port: null,
+  };
+  mockIPC((cmd) => {
+    if (cmd.startsWith("plugin:event|")) return 0;
+    if (cmd === "collab_resume") return status;
+    if (cmd === "collab_state") return stateB64;
+    if (cmd === "collab_activity") return [];
+    if (cmd === "collab_push" || cmd === "collab_awareness") return undefined;
+    if (cmd === "read_text") return "initial";
+    throw Error(`unexpected ${cmd}`);
+  });
+  await collab.attachCollab(proj, { filesWritten() {}, remoteEdit() {}, readOnlyChanged() {}, wiped() {}, notShared() {} });
+  try {
+    const d = await docsMod.loadDoc(proj, "notes.tex");
+    const yt = collab.collabText(proj, "notes.tex");
+    d.collabBound = yt;
+    // Simulate notes.tex as a background tab while main.tex is active, then edit notes.tex via editShared.
+    docsMod.setActiveDocFile("main.tex");
+    collab.editShared(proj, "notes.tex", [{ from: 0, to: 7, insert: "updated remotely" }]);
+    assert.equal(docsMod.currentText("notes.tex"), "updated remotely");
+    await docsMod.flushAll(proj);
+    assert.equal(docsMod.isDirty("notes.tex"), false);
+  } finally {
+    docsMod.closeAllDocs();
+    docsMod.setActiveDocFile(null);
+    collab.detachCollab();
   }
 });

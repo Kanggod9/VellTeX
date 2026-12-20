@@ -16,10 +16,10 @@ import { LANGUAGES } from "../../src/i18n";
 import { OS } from "../../src/platform";
 import { useSetup } from "../../src/components/SetupDialog";
 import {
-  collabApi, collabText, collabReadOnly, editShared, undoShared, readOnlyMessage, flushCollab, useCollab, setStatus, detachCollab, activitySentence,
+  collabApi, collabText, collabReadOnly, editShared, undoShared, readOnlyMessage, flushCollab, useCollab, setStatus, activitySentence,
   type CollabStatus, type MemberRole, type MemberStatus, type SyncMode, type RelayChoice,
 } from "../../src/collab";
-import { useStore, rebindCollab } from "../../src/store";
+import { useStore, rebindCollab, stopCollabAndRebind } from "../../src/store";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -910,6 +910,7 @@ export const handlers: Record<string, Handler> = {
       const from = keepSelection ? r.to : r.from;
       view.dispatch({ changes: { from, to: r.to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.agent", scrollIntoView: true });
       await flushDoc(project().path, f);
+      if (collabText(project().path, f)) await flushCollab();
       useStore.getState().markDirty();
       useStore.getState().scheduleAutoCompile();
       return { file: f, line: view.state.doc.lineAt(from).number, inserted: text.length };
@@ -1152,6 +1153,7 @@ export const handlers: Record<string, Handler> = {
   async git({ action, message }) {
     const p = project();
     if (!["commit", "pull", "push", "fetch", "init"].includes(action)) throw new Error("action must be commit, pull, push, fetch or init");
+    if (["commit", "pull", "init"].includes(action)) writable();
     await useStore.getState().saveAll();
     const out = await api.gitAction(p.path, action, action === "commit" ? message : undefined);
     await useStore.getState().refreshTree();
@@ -1373,7 +1375,19 @@ export const handlers: Record<string, Handler> = {
     const p = project();
     const st = shared();
     if (renew) {
+      if (role !== undefined && role !== null && role !== "editor" && role !== "viewer") throw new Error("role must be editor or viewer");
       const after = adopt(await collabApi.renewInvites(p.path));
+      if (role === "editor" || role === "viewer") {
+        if (st.myRole !== "host" && !st.myPerms.invite) throw new Error("Only the host and co-hosts allowed to invite can make invite links.");
+        const inviteLink = await collabApi.invite(p.path, role);
+        return {
+          ...after,
+          renewed: true,
+          role,
+          link: inviteLink,
+          note: "Every earlier invite link stopped working; members already in the project stay. Give this new link to the user to send privately; never post it anywhere.",
+        };
+      }
       return { renewed: true, note: "Every earlier invite link stopped working; members already in the project stay.", ...after };
     }
     if (role !== "editor" && role !== "viewer") throw new Error("role must be editor or viewer");
@@ -1407,9 +1421,16 @@ export const handlers: Record<string, Handler> = {
     }
     if (action === "set_permissions") {
       if (m.role !== "coHost") throw new Error(`${m.name} is not a co-host; set_role coHost first.`);
-      if (!permissions || typeof permissions !== "object") throw new Error("permissions must be an object like {\"invite\": true}");
+      if (!permissions || typeof permissions !== "object" || Array.isArray(permissions)) throw new Error("permissions must be an object like {\"invite\": true}");
       const perms = { ...m.perms };
-      for (const k of ["invite", "remove", "roles"] as const) if (typeof permissions[k] === "boolean") perms[k] = permissions[k];
+      let any = false;
+      for (const k of ["invite", "remove", "roles"] as const) {
+        if (typeof permissions[k] === "boolean") {
+          perms[k] = permissions[k];
+          any = true;
+        }
+      }
+      if (!any) throw new Error("permissions must set at least one boolean key: invite, remove, or roles");
       return adopt(await collabApi.setCoHostPerms(p.path, m.id, perms));
     }
     if (action === "remove") {
@@ -1430,9 +1451,18 @@ export const handlers: Record<string, Handler> = {
       setStatus(st);
     }
     if (readOnlyMembersSee !== undefined) {
-      if (!readOnlyMembersSee || typeof readOnlyMembersSee !== "object") throw new Error("readOnlyMembersSee must be an object like {\"activity\": true, \"members\": false}");
+      if (!readOnlyMembersSee || typeof readOnlyMembersSee !== "object" || Array.isArray(readOnlyMembersSee)) {
+        throw new Error("readOnlyMembersSee must be an object like {\"activity\": true, \"members\": false}");
+      }
       const perms = { ...st.viewerPerms };
-      for (const k of ["activity", "members"] as const) if (typeof readOnlyMembersSee[k] === "boolean") perms[k] = readOnlyMembersSee[k];
+      let any = false;
+      for (const k of ["activity", "members"] as const) {
+        if (typeof readOnlyMembersSee[k] === "boolean") {
+          perms[k] = readOnlyMembersSee[k];
+          any = true;
+        }
+      }
+      if (!any) throw new Error("readOnlyMembersSee must set at least one boolean key: activity or members");
       st = await collabApi.setViewerPerms(p.path, perms);
       setStatus(st);
     }
@@ -1449,26 +1479,27 @@ export const handlers: Record<string, Handler> = {
     let list: string[] = pending;
     if (files !== undefined && files !== null) {
       if (!Array.isArray(files) || !files.length) throw new Error("files must list project-relative paths (or be left out for all of them)");
-      list = files.map((f: unknown) => rel(f, "files[]"));
+      list = [...new Set(files.map((f: unknown) => rel(f, "files[]")))];
       const missing = list.filter((f) => !pending.includes(f));
       if (missing.length) throw new Error(`Not waiting for a decision: ${missing.join(", ")}. Waiting: ${pending.join(", ")}`);
     }
     let last: CollabStatus = st;
-    for (const f of list) last = await collabApi.resolveDeletion(p.path, f, action);
-    setStatus(last);
-    await useStore.getState().refreshTree();
+    try {
+      for (const f of list) last = await collabApi.resolveDeletion(p.path, f, action);
+    } finally {
+      if (last !== st) {
+        setStatus(last);
+        await useStore.getState().refreshTree().catch(() => {});
+      }
+    }
     return { [action === "restore" ? "restored" : "deletedForEveryone"]: list, stillWaiting: last.pendingDeletions };
   },
 
   async collab_stop() {
-    const p = project();
+    project();
     const st = shared();
     const host = st.myRole === "host";
-    await useStore.getState().saveAll();
-    await flushCollab().catch(() => {});
-    detachCollab();
-    await collabApi.stop(p.path, true);
-    await rebindCollab();
+    await stopCollabAndRebind();
     return host
       ? { stopped: true, note: "Sharing stopped: everyone is disconnected and the invite links no longer work. Everyone keeps their copy of the files." }
       : { left: true, note: "You left the shared project; the folder stays here as an ordinary project." };

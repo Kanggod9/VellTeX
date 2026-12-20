@@ -1,12 +1,19 @@
 // Open documents: one CodeMirror EditorState per file (keeps undo history per tab), autosave.
 import type { EditorState } from "@codemirror/state";
 import { api } from "./api";
-import { isCollabFile } from "./collab";
+import { collabReadOnly, collabText, editShared, isCollabFile } from "./collab";
+
+let activeDocFile: string | null = null;
+export function setActiveDocFile(file: string | null) {
+  activeDocFile = file;
+}
 
 export interface Doc {
   project: string;
   file: string;
   state: EditorState | null; // null until the editor creates it
+  /** The Y.Text instance `state` is currently bound to, if any. */
+  collabBound?: unknown;
   text: string; // initial / last-loaded text
   savedText: string;
   saveTimer?: number;
@@ -57,6 +64,10 @@ export async function loadDoc(project: string, file: string): Promise<Doc> {
 export function currentText(file: string): string | null {
   const d = docs.get(file);
   if (!d) return null;
+  if (activeDocFile !== file) {
+    const yt = collabText(d.project, file);
+    if (yt && d.collabBound === yt) return yt.toString();
+  }
   return d.state ? d.state.doc.toString() : d.text;
 }
 
@@ -86,11 +97,18 @@ export function flushDoc(project: string, file: string): Promise<void> {
     .then(async () => {
       const d = captured;
       window.clearTimeout(d.saveTimer);
-      const t = d.state ? d.state.doc.toString() : d.text;
+      const t = (docs.get(file) === d ? currentText(file) : null) ?? (d.state ? d.state.doc.toString() : d.text);
       if (t === d.savedText) return;
       // Files of a shared project are written by the collaboration backend (from the shared
       // document, which also has collaborators' edits), never by the window.
-      if (isCollabFile(project, file)) {
+      const yt = collabText(project, file);
+      if (yt) {
+        // If the tab was opened before Rust ingested the newly created/renamed file into Y.Doc,
+        // its EditorState is not bound to `yt` yet: push any local edits into Y.Text instead of
+        // silently discarding them.
+        if (d.collabBound !== yt && !collabReadOnly() && t !== yt.toString()) {
+          editShared(project, file, [{ from: 0, to: yt.length, insert: t }]);
+        }
         d.savedText = t;
         return;
       }
@@ -139,6 +157,7 @@ export function replaceDocText(file: string, text: string) {
   d.text = text;
   d.savedText = text;
   d.state = null; // editor recreates state from text
+  d.collabBound = undefined;
   listeners.forEach((fn) => fn(file));
 }
 

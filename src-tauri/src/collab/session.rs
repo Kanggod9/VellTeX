@@ -172,12 +172,41 @@ pub struct Status {
     pub port: Option<u16>,
 }
 
+pub(super) const PEER_QUEUE_CAP: usize = 512;
+
+#[derive(Clone)]
+pub(super) struct PeerTx {
+    tx: mpsc::Sender<Msg>,
+    conn: Connection,
+}
+
+impl PeerTx {
+    pub fn new(tx: mpsc::Sender<Msg>, conn: Connection) -> Self {
+        Self { tx, conn }
+    }
+
+    pub fn send(&self, msg: Msg) -> Result<(), ()> {
+        let ephemeral = matches!(msg, Msg::Awareness { .. });
+        match self.tx.try_send(msg) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) if ephemeral => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.conn.close(VarInt::from_u32(CLOSE_NORMAL), b"slow peer");
+                Err(())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(()),
+        }
+    }
+}
+
 pub(super) struct Peer {
-    pub tx: mpsc::UnboundedSender<Msg>,
+    pub tx: PeerTx,
     pub conn: Connection,
     pub generation: u64,
     /// Endpoint id of whoever opened the connection (to drop duplicates the same way on both ends).
     pub dialer: String,
+    /// When this connection was registered (for simultaneous-dial tie-breaks).
+    pub connected_at: Instant,
     /// Newest content key epoch the peer has, as far as this computer knows.
     pub key_epoch: u64,
     /// Known only to the two ends of this connection (TLS exporter); seals secrets handed over.
@@ -331,7 +360,8 @@ fn close_in_background(rt: &tokio::runtime::Handle, ep: Endpoint) {
 }
 
 /// Wait (at most `limit`) until the endpoint with this id, if one is closing, has closed.
-pub(super) async fn wait_closed(id: iroh::PublicKey, limit: Duration) {
+/// Returns `true` if there was a closing endpoint to wait for.
+pub(super) async fn wait_closed(id: iroh::PublicKey, limit: Duration) -> bool {
     let pending: Vec<_> = {
         let mut all = CLOSING.lock();
         all.retain(|(_, h)| !h.is_finished());
@@ -339,17 +369,19 @@ pub(super) async fn wait_closed(id: iroh::PublicKey, limit: Duration) {
         *all = rest;
         mine
     };
+    let waited = !pending.is_empty();
     for (_, h) in pending {
         let _ = tokio::time::timeout(limit, h).await;
     }
+    waited
 }
 
 async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice, port: Option<u16>) -> anyhow::Result<Endpoint> {
-    wait_closed(SecretKey::from_bytes(secret).public(), Duration::from_secs(5)).await;
+    let waited = wait_closed(SecretKey::from_bytes(secret).public(), Duration::from_secs(5)).await;
     if let Some(p) = port.filter(|p| *p != 0) {
         // Closed is not quite let go: the project's previous endpoint can hold the port a moment
-        // longer (on Linux until its last tasks end), so it is tried for a little while.
-        let until = Instant::now() + Duration::from_secs(2);
+        // longer (on Linux until its last tasks end), so retry briefly when a previous endpoint was closing.
+        let until = Instant::now() + Duration::from_millis(if waited { 2000 } else { 250 });
         loop {
             let fixed = endpoint_builder(secret, relay)?
                 .bind_addr((Ipv4Addr::UNSPECIFIED, p))?
@@ -368,7 +400,8 @@ async fn bind_endpoint(secret: &[u8; 32], relay: &RelayChoice, port: Option<u16>
 }
 
 fn ipv4_port(ep: &Endpoint) -> Option<u16> {
-    ep.bound_sockets().into_iter().find(|a| a.is_ipv4()).map(|a| a.port())
+    let addrs = ep.bound_sockets();
+    addrs.iter().find(|a| a.is_ipv4()).or_else(|| addrs.first()).map(|a| a.port())
 }
 
 impl Session {
@@ -667,7 +700,7 @@ impl Session {
         }
     }
 
-    pub(super) fn peer_senders(&self) -> Vec<(String, mpsc::UnboundedSender<Msg>)> {
+    pub(super) fn peer_senders(&self) -> Vec<(String, PeerTx)> {
         self.peers.lock().iter().map(|(id, p)| (id.clone(), p.tx.clone())).collect()
     }
 
@@ -833,8 +866,13 @@ impl Session {
         self.rt.spawn(async move {
             s.stop_tx.send_replace(true);
             *s.watcher.lock() = None;
-            s.endpoint.close().await;
+            let peers: Vec<Peer> = s.peers.lock().drain().map(|(_, p)| p).collect();
+            for p in peers {
+                p.conn.close(VarInt::from_u32(CLOSE_NORMAL), b"wiped");
+            }
+            // Tell the window immediately so it closes the project and releases file handles.
             s.events.wiped(&s.root, &detail, false);
+            close_in_background(&s.rt, s.endpoint.clone());
             // Give the window a moment to close the project and let go of its files.
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let cfg = s.cfg.lock().clone();
@@ -1071,14 +1109,22 @@ impl Session {
 
     /// Something changed on disk (folder watcher).
     fn ingest_disk(self: &Arc<Self>, rel: &str) {
+        if rel.is_empty() || rel.split('/').any(|seg| matches!(seg.to_lowercase().as_str(), ".velltex" | ".git" | ".svn" | ".hg" | "node_modules" | "__pycache__" | ".vscode" | ".idea" | "_minted")) {
+            return;
+        }
         let abs = Path::new(&self.root).join(rel);
         let mut targets: Vec<String> = Vec::new();
-        if abs.is_dir() {
-            // A folder was moved or copied in: take in everything below it.
-            targets.extend(files::scan(&abs).into_iter().map(|f| format!("{rel}/{f}")));
-        } else {
-            targets.push(rel.to_string());
-            if !abs.exists() {
+        match std::fs::symlink_metadata(&abs) {
+            Ok(md) if md.file_type().is_symlink() => return,
+            Ok(md) if md.is_dir() => {
+                // A folder was moved or copied in: take in everything below it.
+                targets.extend(files::scan(&abs).into_iter().map(|f| format!("{rel}/{f}")));
+            }
+            Ok(_) => {
+                targets.push(rel.to_string());
+            }
+            Err(_) => {
+                targets.push(rel.to_string());
                 // A deleted folder: everything the document has below it is gone too.
                 let prefix = format!("{rel}/");
                 targets.extend(self.core.lock().file_paths().into_iter().filter(|p| p.starts_with(&prefix)));
@@ -1235,6 +1281,7 @@ impl Session {
         *self.watcher.lock() = Some(w);
         let weak: Weak<Session> = Arc::downgrade(self);
         let root = PathBuf::from(&self.root);
+        let canon_root = std::fs::canonicalize(&root).ok();
         let rt = self.rt.clone();
         std::thread::spawn(move || {
             let mut pending: Vec<PathBuf> = Vec::new();
@@ -1250,10 +1297,9 @@ impl Session {
                     }
                     let _guard = rt.enter();
                     for p in pending.drain(..) {
-                        if !crate::util::is_within_dir(&root, &p, false) {
-                            continue;
-                        }
-                        let rel = crate::util::rel_path(&root, &p);
+                        let rel = crate::util::project_relative(&root, &p)
+                            .or_else(|| canon_root.as_ref().and_then(|c| crate::util::project_relative(c, &p)));
+                        let Some(rel) = rel else { continue };
                         s.ingest_disk(&rel);
                     }
                     continue;
@@ -1337,6 +1383,24 @@ impl Session {
                 }
             }
         }
+        // If a losing concurrent fork stored a different key for this epoch, evict it so the
+        // winning roster's key can be installed and peers will resend it.
+        let evicted = {
+            let mut k = self.keys.write();
+            if k.get(r.key_epoch).is_some_and(|key| !r.key_matches(r.key_epoch, &key)) {
+                k.remove(r.key_epoch)
+            } else {
+                false
+            }
+        };
+        if evicted {
+            self.save_secrets();
+            for p in self.peers.lock().values_mut() {
+                if p.key_epoch == r.key_epoch {
+                    p.key_epoch = r.key_epoch.saturating_sub(1);
+                }
+            }
+        }
         self.check_pending_keys();
         let i_am_viewer = r.role(&self.me) == Some(Role::Viewer);
         let view = view_of(r);
@@ -1366,7 +1430,13 @@ impl Session {
                 continue;
             }
             if pr == Role::Viewer {
-                let _ = tx.send(Msg::ViewerView(view.clone()));
+                // An editor/co-host just demoted to read-only must receive the signed version so
+                // it verifies the demotion itself (unsigned ViewerView cannot overwrite Member).
+                if old.role(&id).is_some_and(|x| x.can_edit()) {
+                    let _ = tx.send(Msg::Rosters(added.to_vec()));
+                } else {
+                    let _ = tx.send(Msg::ViewerView(view.clone()));
+                }
             } else if old.role(&id) == Some(Role::Viewer) {
                 // No longer read-only: it has never seen the member list.
                 let _ = tx.send(Msg::Rosters(self.rosters_after(0)));
@@ -1415,9 +1485,13 @@ impl Session {
         let from_server = self.peer_role(from).is_some_and(|r| r.is_server());
         // A read-only member about to become an editor: let its folder take changes first, so a
         // file saved the moment the new role shows is not put back.
-        let lifted = matches!(*self.membership.lock(), Membership::Viewer(_))
-            && validate_chain(&list, &host_id, &self.share_id).is_ok()
-            && list.last().and_then(|l| l.roster.role(&self.me)).is_some_and(|r| r.can_edit());
+        let lifted = match &*self.membership.lock() {
+            Membership::Viewer(cur) => {
+                validate_chain(&list, &host_id, &self.share_id).is_ok()
+                    && list.last().is_some_and(|l| l.roster.version > cur.version && l.roster.role(&self.me).is_some_and(|r| r.can_edit()))
+            }
+            _ => false,
+        };
         if lifted {
             let _ = self.core.lock().set_read_only(false);
         }
@@ -1432,8 +1506,12 @@ impl Session {
             match &mut *m {
                 Membership::Joining | Membership::Viewer(_) => {
                     // A whole list from the host's first version: admitted, or no longer read-only.
+                    let min_ver = match &*m {
+                        Membership::Viewer(cur) => cur.version,
+                        _ => 0,
+                    };
                     let fits = validate_chain(&list, &host_id, &self.share_id).is_ok()
-                        && list.last().and_then(|l| l.roster.role(&self.me)).is_some_and(|r| r.can_edit());
+                        && list.last().is_some_and(|l| l.roster.version > min_ver && l.roster.role(&self.me).is_some_and(|r| r.can_edit()));
                     if fits {
                         let was_viewer = matches!(*m, Membership::Viewer(_));
                         *m = Membership::Member(list);
@@ -1462,9 +1540,24 @@ impl Session {
                             if chain[v - 1].sig == r.sig || v == 1 {
                                 continue;
                             }
+                            // Built on a different earlier version (multi-step fork): compare full lists
+                            // instead of endlessly bouncing conflicting tail versions.
+                            if r.roster.prev != chain[v - 2].digest() {
+                                reply = Some(Msg::RosterRequest { after: 0 });
+                                break;
+                            }
+                            // A co-host fork must never roll back a suffix that contains a host-signed
+                            // or ended version, and a signer cannot equivocate over its own version.
+                            let suffix_has_host = chain[v - 1..].iter().any(|x| x.roster.signer == x.roster.host || x.roster.ended);
+                            let cohost_blocks_host = r.roster.signer != r.roster.host && suffix_has_host;
+                            let same_signer_equivocation = r.roster.signer == chain[v - 1].roster.signer && r.roster.signer != r.roster.host;
                             // Two versions with the same number (made while the host and a co-host
                             // were not connected): everyone keeps the same one.
-                            if r.wins_over(&chain[v - 1]) && r.check_transition(&chain[v - 2]).is_ok() {
+                            if !cohost_blocks_host
+                                && !same_signer_equivocation
+                                && r.wins_over(&chain[v - 1])
+                                && r.check_transition(&chain[v - 2]).is_ok()
+                            {
                                 for lost in &chain[v - 1..] {
                                     if lost.roster.signer == self.me {
                                         let r = &lost.roster;
@@ -1533,6 +1626,7 @@ impl Session {
     }
 
     /// What the host or a co-host tells this (read-only) member.
+    /// Unsigned ViewerView can never overwrite a signed Member chain (Host, Co-Host, or Editor).
     pub(super) fn accept_view(self: &Arc<Self>, from: &str, v: ViewerView) {
         if !self.peer_role(from).is_some_and(|r| r.is_server()) || v.host != self.cfg.lock().host_id {
             return;
@@ -1541,8 +1635,8 @@ impl Session {
         let became_viewer = {
             let mut m = self.membership.lock();
             match &*m {
+                Membership::Member(_) => return,
                 Membership::Viewer(cur) if v.version < cur.version => return,
-                Membership::Member(c) if c.last().is_some_and(|l| l.roster.version > v.version) => return,
                 _ => {}
             }
             let was = !matches!(*m, Membership::Viewer(_));
@@ -1564,6 +1658,17 @@ impl Session {
             self.set_gone("The host stopped sharing this project. Your copy of the files stays on this computer.".into());
             return;
         }
+        let evicted = {
+            let mut k = self.keys.write();
+            if k.get(v.key_epoch).is_some_and(|key| !crypto::ct_eq(&roster::hash(&key), &v.key_hash)) {
+                k.remove(v.key_epoch)
+            } else {
+                false
+            }
+        };
+        if evicted {
+            self.save_secrets();
+        }
         self.check_pending_keys();
         if !saw_activity && self.activity_entries_visible() {
             // Just allowed to see the activity record: ask for it.
@@ -1578,12 +1683,21 @@ impl Session {
 
     /// A content key handed over by a peer (sealed with that connection's session key).
     pub(super) fn receive_key(self: &Arc<Self>, session_key: &[u8; 32], epoch: u64, sealed: &[u8]) {
-        let Ok(plain) = crypto::open_secret(session_key, &key_label(epoch), sealed) else { return };
-        let Ok(key) = <[u8; 32]>::try_from(plain.as_slice()) else { return };
-        if self.keys.read().get(epoch).is_some() {
+        if epoch == 0 {
             return;
         }
-        self.pending_keys.lock().push((epoch, key));
+        let Ok(plain) = crypto::open_secret(session_key, &key_label(epoch), sealed) else { return };
+        let Ok(key) = <[u8; 32]>::try_from(plain.as_slice()) else { return };
+        if self.keys.read().get(epoch) == Some(key) {
+            return;
+        }
+        {
+            let mut pending = self.pending_keys.lock();
+            if pending.len() >= 64 {
+                pending.remove(0);
+            }
+            pending.push((epoch, key));
+        }
         self.check_pending_keys();
     }
 
@@ -1599,14 +1713,19 @@ impl Session {
         let mut got = false;
         let mut keep = Vec::new();
         for (e, k) in pending {
-            if e == epoch && crypto::ct_eq(&roster::hash(&k), &hash) {
-                if self.keys.read().get(e).is_none() {
+            if e == epoch && e != 0 && crypto::ct_eq(&roster::hash(&k), &hash) {
+                let need = self.keys.read().get(e).is_none_or(|cur| !crypto::ct_eq(&roster::hash(&cur), &hash));
+                if need {
                     self.keys.write().insert(e, k);
                     got = true;
                 }
             } else if e > epoch {
                 keep.push((e, k));
             }
+        }
+        if keep.len() > 64 {
+            let drain = keep.len() - 64;
+            keep.drain(..drain);
         }
         self.pending_keys.lock().extend(keep);
         if got {
@@ -1685,23 +1804,28 @@ impl Session {
     // ------------------------------------------------------------------ activity, cursors, addresses from peers
 
     pub(super) fn receive_activity(&self, from: &str, es: Vec<SignedEntry>) {
-        if !self.activity_entries_visible() {
+        if !self.activity_entries_visible() || !self.peer_role(from).is_some_and(|r| r.can_edit()) {
             return;
         }
-        // Entries only from people who are or were members (signatures are checked in `merge`).
+        let max_ts = store::now_ms().saturating_add(24 * 60 * 60 * 1000);
+        // Entries only from people who are or were editors/servers (signatures are checked in `merge`).
         let known: Option<HashSet<String>> = match &*self.membership.lock() {
             Membership::Member(c) => {
                 let mut s = HashSet::new();
                 for v in c {
                     s.insert(v.roster.host.clone());
-                    s.extend(v.roster.members.iter().map(|m| m.id.clone()));
+                    s.extend(v.roster.members.iter().filter(|m| m.role != MemberRole::Viewer).map(|m| m.id.clone()));
                     s.extend(v.roster.banned.iter().cloned());
                 }
                 Some(s)
             }
             _ => None,
         };
-        let es: Vec<SignedEntry> = es.into_iter().filter(|e| known.as_ref().is_none_or(|k| k.contains(&e.entry.actor))).collect();
+        let es: Vec<SignedEntry> = es
+            .into_iter()
+            .take(1000)
+            .filter(|e| e.entry.ts <= max_ts && e.entry.until <= max_ts && known.as_ref().is_none_or(|k| k.contains(&e.entry.actor)))
+            .collect();
         let fresh = self.activity.lock().merge(&es);
         self.publish_activity(fresh, Some(from));
     }
@@ -1710,10 +1834,24 @@ impl Session {
         if origin == self.me {
             return;
         }
+        if origin != from && !self.peer_role(from).is_some_and(|r| r.is_server()) {
+            return;
+        }
+        if let Some(r) = self.latest() {
+            if r.role(&origin).is_none() {
+                return;
+            }
+        }
         {
             let mut p = self.presence.lock();
             if p.get(&origin).is_some_and(|(c, _)| *c >= counter) {
                 return;
+            }
+            if p.len() >= 512 && !p.contains_key(&origin) {
+                p.retain(|_, (_, t)| t.elapsed() < PRESENCE);
+                if p.len() >= 512 {
+                    return;
+                }
             }
             p.insert(origin.clone(), (counter, Instant::now()));
         }
@@ -1741,9 +1879,10 @@ impl Session {
         }
     }
 
-    pub(super) fn receive_addrs(&self, list: Vec<(String, EndpointAddr)>) {
+    pub(super) fn receive_addrs(&self, from: &str, list: Vec<(String, EndpointAddr)>) {
+        let can_share_others = self.peer_role(from).is_some_and(|r| r.can_edit());
         for (id, addr) in list.into_iter().take(1000) {
-            if self.peer_role(&id).is_some() {
+            if (id == from || can_share_others) && self.peer_role(&id).is_some() {
                 self.note_addr(&id, addr);
             }
         }
@@ -1861,17 +2000,35 @@ impl Session {
         Ok(())
     }
 
-    /// Admit a new member who presented a current invite.
-    pub(super) fn admit(self: &Arc<Self>, id: &str, name: &str, role: MemberRole) -> anyhow::Result<()> {
-        self.change_roster(|r, my| {
+    /// Admit a new member who presented a current invite. Re-checks ban, membership, and invite
+    /// atomically under the membership lock so concurrent connections cannot create duplicates or
+    /// race with revocations.
+    pub(super) fn admit(self: &Arc<Self>, id: &str, name: &str, secret: &[u8; 32]) -> anyhow::Result<MemberRole> {
+        let mut admitted_now = false;
+        let role = self.change_roster(|r, my| {
             if !my.perms().invite {
                 anyhow::bail!("not allowed to admit members");
             }
+            if r.is_banned(id) {
+                anyhow::bail!("You were removed from this project.");
+            }
+            if id == r.host {
+                anyhow::bail!("The host is already a member.");
+            }
+            if let Some(existing) = r.members.iter().find(|m| m.id == id) {
+                return Ok(existing.role);
+            }
+            let Some(role) = r.invite_role(secret) else {
+                anyhow::bail!("This invite link is no longer valid. Ask for a new one.");
+            };
             r.members.push(roster::Member { id: id.to_string(), name: name.to_string(), role, perms: CoHostPerms::default(), added: store::now_ms() });
-            Ok(())
+            admitted_now = true;
+            Ok(role)
         })?;
-        self.record(Op { action: "admitted", subject: Some(id), subject_name: Some(name), detail: Some(role_label(role)), ..Default::default() });
-        Ok(())
+        if admitted_now {
+            self.record(Op { action: "admitted", subject: Some(id), subject_name: Some(name), detail: Some(role_label(role)), ..Default::default() });
+        }
+        Ok(role)
     }
 
     /// Remove a member for good: it is banned (no member accepts it again), the project key is

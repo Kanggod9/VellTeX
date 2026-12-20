@@ -8,7 +8,7 @@
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import { yCollab, yUndoManagerKeymap, ySyncAnnotation } from "y-codemirror.next";
-import { EditorState, Prec, type Extension } from "@codemirror/state";
+import { EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -100,11 +100,16 @@ function fromB64(b: string): Uint8Array {
 export const samePath = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
 
 /** Of the files deleted here while VellTeX was closed that still await a decision (`pending`),
- *  the one a file name from the LaTeX log refers to, if any. */
+ *  the one a file name from the LaTeX log refers to, if any (including extensionless `\includegraphics`). */
 export function heldFile(file: string, pending: readonly string[]): string | null {
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/^(\.\/)+/, "").normalize("NFC").toLowerCase();
   const f = norm(file);
-  return pending.find((p) => norm(p) === f) ?? null;
+  const exact = pending.find((p) => norm(p) === f);
+  if (exact) return exact;
+  if (!/\.[^/]+$/.test(f)) {
+    return pending.find((p) => norm(p).replace(/\.(tex|ltx|sty|cls|bib|png|jpe?g|pdf|eps|svg|webp|gif|bmp|tiff?)$/, "") === f) ?? null;
+  }
+  return null;
 }
 
 const FROM_RUST = "velltex-rust";
@@ -156,7 +161,8 @@ interface Live {
 }
 
 let live: Live | null = null;
-let listening = false;
+let listenPromise: Promise<void> | null = null;
+let attachSeq = 0;
 /** The file open in the editor, announced to collaborators. */
 let currentFile: string | null = null;
 
@@ -165,6 +171,8 @@ export interface CollabHooks {
   filesWritten: (paths: string[]) => void;
   /** The shared document changed remotely. */
   remoteEdit: () => void;
+  /** A file was newly ingested into the shared Y.Doc (e.g. created or renamed on disk). */
+  fileShared?: (file: string) => void;
   /** This member became read-only, or could edit again. */
   readOnlyChanged: (readOnly: boolean) => void;
   /** The host removed this member and had this copy deleted: close the project without saving
@@ -189,45 +197,50 @@ function mergeActivity(cur: ActivityEntry[], add: ActivityEntry[]): ActivityEntr
   return [...m.values()].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
 }
 
-async function ensureListeners() {
-  if (listening) return;
-  listening = true;
-  await listen<{ root: string; update: string }>("collab-update", (e) => {
-    if (live && samePath(e.payload.root, live.root)) {
-      Y.applyUpdate(live.doc, fromB64(e.payload.update), FROM_RUST);
-      hooks?.remoteEdit();
-    }
-  });
-  await listen<{ root: string }>("collab-changed", (e) => {
-    if (live && samePath(e.payload.root, live.root)) refreshStatus().catch(() => {});
-  });
-  await listen<{ root: string; entries: ActivityEntry[] }>("collab-activity", (e) => {
-    if (!live || !samePath(e.payload.root, live.root)) return;
-    useCollab.setState({ activity: mergeActivity(useCollab.getState().activity, e.payload.entries) });
-  });
-  await listen<{ root: string; paths: string[] }>("collab-files", (e) => {
-    if (live && samePath(e.payload.root, live.root)) hooks?.filesWritten(e.payload.paths);
-  });
-  await listen<{ root: string; files: { file: string; shared: string }[] }>("collab-not-shared", (e) => {
-    if (live && samePath(e.payload.root, live.root)) hooks?.notShared(e.payload.files);
-  });
-  await listen<{ root: string; detail: string; done: boolean }>("collab-wiped", (e) => {
-    // Deleted: the projects page lists it no more.
-    if (e.payload.done) window.dispatchEvent(new Event("vt-projects-changed"));
-    if (e.payload.done || !live || !samePath(e.payload.root, live.root)) return;
-    const h = hooks;
-    detachCollab();
-    h?.wiped(e.payload.detail);
-  });
-  await listen<{ root: string; update: string }>("collab-awareness", (e) => {
-    if (live && samePath(e.payload.root, live.root)) {
-      try {
-        applyAwarenessUpdate(live.awareness, fromB64(e.payload.update), REMOTE);
-      } catch (err) {
-        console.error("collab awareness update rejected", err);
+function ensureListeners(): Promise<void> {
+  if (listenPromise) return listenPromise;
+  listenPromise = (async () => {
+    await listen<{ root: string; update: string }>("collab-update", (e) => {
+      if (live && samePath(e.payload.root, live.root)) {
+        Y.applyUpdate(live.doc, fromB64(e.payload.update), FROM_RUST);
+        hooks?.remoteEdit();
       }
-    }
+    });
+    await listen<{ root: string }>("collab-changed", (e) => {
+      if (live && samePath(e.payload.root, live.root)) refreshStatus().catch(() => {});
+    });
+    await listen<{ root: string; entries: ActivityEntry[] }>("collab-activity", (e) => {
+      if (!live || !samePath(e.payload.root, live.root)) return;
+      useCollab.setState({ activity: mergeActivity(useCollab.getState().activity, e.payload.entries) });
+    });
+    await listen<{ root: string; paths: string[] }>("collab-files", (e) => {
+      if (live && samePath(e.payload.root, live.root)) hooks?.filesWritten(e.payload.paths);
+    });
+    await listen<{ root: string; files: { file: string; shared: string }[] }>("collab-not-shared", (e) => {
+      if (live && samePath(e.payload.root, live.root)) hooks?.notShared(e.payload.files);
+    });
+    await listen<{ root: string; detail: string; done: boolean }>("collab-wiped", (e) => {
+      // Deleted: the projects page lists it no more.
+      if (e.payload.done) window.dispatchEvent(new Event("vt-projects-changed"));
+      if (e.payload.done || !live || !samePath(e.payload.root, live.root)) return;
+      const h = hooks;
+      detachCollab();
+      h?.wiped(e.payload.detail);
+    });
+    await listen<{ root: string; update: string }>("collab-awareness", (e) => {
+      if (live && samePath(e.payload.root, live.root)) {
+        try {
+          applyAwarenessUpdate(live.awareness, fromB64(e.payload.update), REMOTE);
+        } catch (err) {
+          console.error("collab awareness update rejected", err);
+        }
+      }
+    });
+  })().catch((e) => {
+    listenPromise = null;
+    throw e;
   });
+  return listenPromise;
 }
 
 /** Re-fetch the session status (after `collab-changed`, or after an action of ours). */
@@ -252,6 +265,12 @@ export function setStatus(st: CollabStatus | null) {
     if (!st.canSeeActivity) useCollab.setState({ activity: [] });
     else collabApi.activity(l.root).then((a) => { if (live === l) useCollab.setState({ activity: mergeActivity([], a) }); }).catch(() => {});
   }
+  // When the host hides the member list from read-only members, clear remote cursors immediately.
+  if (st.members === null) {
+    const remoteClients = [...l.awareness.getStates().keys()].filter((id) => id !== l.doc.clientID);
+    if (remoteClients.length) removeAwarenessStates(l.awareness, remoteClients, REMOTE);
+    useCollab.setState({ peers: [] });
+  }
 }
 
 /**
@@ -259,10 +278,12 @@ export function setStatus(st: CollabStatus | null) {
  * the project is shared.
  */
 export async function attachCollab(root: string, h: CollabHooks): Promise<boolean> {
+  const seq = ++attachSeq;
   await ensureListeners();
-  detachCollab();
+  if (seq !== attachSeq) return false;
+  detachCollab(false);
   const st = await collabApi.resume(root);
-  if (!st) return false;
+  if (seq !== attachSeq || !st) return false;
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
   const sendAwareness = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
@@ -276,11 +297,29 @@ export async function attachCollab(root: string, h: CollabHooks): Promise<boolea
   live = l;
   hooks = h;
   try {
-    Y.applyUpdate(doc, fromB64(await collabApi.state(root)), FROM_RUST);
+    const stateB64 = await collabApi.state(root);
+    if (seq !== attachSeq || live !== l) {
+      awareness.destroy();
+      doc.destroy();
+      return false;
+    }
+    Y.applyUpdate(doc, fromB64(stateB64), FROM_RUST);
   } catch (e) {
     if (live === l) detachCollab();
+    else {
+      awareness.destroy();
+      doc.destroy();
+    }
     throw e;
   }
+  l.files.observe((ev) => {
+    if (live !== l) return;
+    for (const [k, change] of ev.changes.keys) {
+      if (change.action === "add" && l.files.get(k) instanceof Y.Text) {
+        hooks?.fileShared?.(k);
+      }
+    }
+  });
   doc.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin === FROM_RUST) return;
     // Read-only members never send edits (Rust would refuse them anyway).
@@ -294,14 +333,15 @@ export async function attachCollab(root: string, h: CollabHooks): Promise<boolea
     const me = useCollab.getState().status?.myId;
     useCollab.setState({ peers: peersFromStates(awareness.getStates(), doc.clientID, me) });
   });
-  useCollab.setState({ status: st, peers: [] });
+  useCollab.setState({ status: st, peers: peersFromStates(awareness.getStates(), doc.clientID, st.myId) });
   awareness.setLocalState({ user: { name: st.myName, id: st.myId, ...memberColor(st.myId) }, file: currentFile });
   const activity = st.canSeeActivity ? await collabApi.activity(root).catch(() => []) : [];
-  if (live === l) useCollab.setState({ activity: mergeActivity([], activity) });
+  if (seq === attachSeq && live === l) useCollab.setState({ activity: mergeActivity([], activity) });
   return true;
 }
 
-export function detachCollab() {
+export function detachCollab(bumpSeq = true) {
+  if (bumpSeq) ++attachSeq;
   const l = live;
   if (l) {
     // Tell collaborators right away that our cursor is gone (rather than after their 30 s timeout).
@@ -313,6 +353,7 @@ export function detachCollab() {
   }
   live = null;
   hooks = null;
+  if (bumpSeq) currentFile = null;
   useCollab.setState({ status: null, activity: [], peers: [] });
 }
 
@@ -341,8 +382,12 @@ export function isCollabActive(root: string): boolean {
 /** The shared text of a file of the open project, if it is shared. */
 export function collabText(root: string, file: string): Y.Text | null {
   if (!live || !samePath(live.root, root)) return null;
-  const t = live.files.get(file);
-  return t instanceof Y.Text ? t : null;
+  const exact = live.files.get(file);
+  if (exact instanceof Y.Text) return exact;
+  for (const [k, v] of live.files.entries()) {
+    if (v instanceof Y.Text && samePath(k, file)) return v;
+  }
+  return null;
 }
 
 export function isCollabFile(root: string, file: string): boolean {
@@ -352,6 +397,10 @@ export function isCollabFile(root: string, file: string): boolean {
 function undoManager(file: string, text: Y.Text): Y.UndoManager {
   const l = live!;
   let u = l.undo.get(file);
+  if (u && !u.scope.includes(text)) {
+    u.destroy();
+    u = undefined;
+  }
   if (!u) {
     u = new Y.UndoManager(text);
     l.undo.set(file, u);
@@ -372,6 +421,8 @@ export const readOnlyExtension: Extension = [
  *  edits; collaborators' cursors and selections are shown). */
 export function collabExtension(file: string, text: Y.Text): Extension {
   return [
+    // Keep remote collaborator edits out of CodeMirror's local history (used by Vim `u`/`Ctrl-r`).
+    EditorState.transactionExtender.of((tr) => (tr.annotation(ySyncAnnotation) !== undefined ? { annotations: Transaction.addToHistory.of(false) } : null)),
     yCollab(text, live?.awareness ?? null, { undoManager: undoManager(file, text) }),
     Prec.highest(keymap.of(yUndoManagerKeymap)),
   ];

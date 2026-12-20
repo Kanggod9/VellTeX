@@ -389,9 +389,9 @@ impl Core {
         self.held.iter().cloned().collect()
     }
 
-    /// Shared files present on disk (to save as the manifest).
+    /// Shared files present on disk (or awaiting a deletion decision), to save as the manifest.
     pub fn manifest(&self) -> BTreeSet<String> {
-        self.on_disk.clone()
+        self.on_disk.union(&self.held).cloned().collect()
     }
 
     /// The user's decision about a held file: restore it from the document, or delete it for
@@ -400,6 +400,7 @@ impl Core {
         if !self.held.remove(path) {
             anyhow::bail!("{path} is not waiting for a decision");
         }
+        self.manifest_dirty = true;
         if restore {
             let mut fx = Effects::default();
             fx.need_blobs.extend(self.materialize(path));
@@ -438,8 +439,18 @@ impl Core {
         let update = txn.encode_update_v1();
         drop(txn);
         match got.read {
-            Some((key, text)) => self.note_read(&key, Some(text)),
-            None => self.note_read(rel, None),
+            Some((key, text)) => {
+                if self.held.remove(&key) || self.held.remove(rel) {
+                    self.manifest_dirty = true;
+                }
+                self.note_read(&key, Some(text));
+            }
+            None => {
+                if matches!(files::disk_spelling(&self.root, rel), Some((_, true))) && self.held.remove(rel) {
+                    self.manifest_dirty = true;
+                }
+                self.note_read(rel, None);
+            }
         }
         let mut fx = self.finish(Some(update));
         if !fx.changes.is_empty() {
@@ -565,6 +576,9 @@ impl Core {
             let from_disk = c.origin == ORIGIN_DISK || c.origin == ORIGIN_INIT || c.origin == ORIGIN_RESOLVE;
             if from_disk {
                 let exists = matches!(files::disk_spelling(&self.root, &c.path), Some((_, true)));
+                if exists && self.held.remove(&c.path) {
+                    self.manifest_dirty = true;
+                }
                 if exists != self.on_disk.contains(&c.path) {
                     self.manifest_dirty = true;
                     if exists {
@@ -692,7 +706,7 @@ impl Core {
     }
 
     /// The disk has `rel` under another spelling (a collaborator changed the letter case): give
-    /// the file the document's spelling.
+    /// the file (and any case-mismatched parent folders) the document's spelling.
     fn fix_spelling(&mut self, rel: &str) {
         let Some(actual) = self.other_spelling_on_disk(rel) else {
             self.renames.remove(rel);
@@ -700,7 +714,45 @@ impl Core {
         };
         let Some(want) = files::resolve(&self.root, rel) else { return };
         let old = crate::util::rel_path(&self.root, &actual);
-        if std::fs::rename(&actual, &want).is_ok() && matches!(files::disk_spelling(&self.root, rel), Some((_, true))) {
+        // Fix any parent directory segments whose letter case differs (e.g. `Figs/a.tex` -> `figs/a.tex`).
+        let old_segs: Vec<&str> = old.split('/').collect();
+        let want_segs: Vec<&str> = rel.split('/').collect();
+        let mut renamed_parent = false;
+        if old_segs.len() == want_segs.len() && old_segs.len() > 1 {
+            let mut prefix = self.root.clone();
+            for i in 0..old_segs.len() - 1 {
+                if old_segs[i] != want_segs[i] {
+                    let from_dir = prefix.join(old_segs[i]);
+                    let to_dir = prefix.join(want_segs[i]);
+                    if from_dir.is_dir() && std::fs::rename(&from_dir, &to_dir).is_ok() {
+                        renamed_parent = true;
+                    }
+                }
+                prefix.push(want_segs[i]);
+            }
+        }
+        // Re-check after parent folder renames; if the leaf (or Linux dir move) still differs, rename it.
+        if !matches!(files::disk_spelling(&self.root, rel), Some((_, true))) {
+            let cur_actual = if renamed_parent {
+                self.other_spelling_on_disk(rel).unwrap_or(actual.clone())
+            } else {
+                actual.clone()
+            };
+            if let Some(parent) = want.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::rename(&cur_actual, &want).is_ok() {
+                // Clean up now-empty old parent folders on case-sensitive file systems.
+                let mut p = cur_actual.parent();
+                while let Some(dir) = p {
+                    if dir == self.root || std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    p = dir.parent();
+                }
+            }
+        }
+        if matches!(files::disk_spelling(&self.root, rel), Some((_, true))) {
             self.renames.remove(rel);
             if self.on_disk.remove(&old) {
                 self.on_disk.insert(rel.to_string());
@@ -755,6 +807,9 @@ impl Core {
                 self.pending_writes.remove(&rel);
                 self.base.insert(rel.clone(), text.clone());
                 out.written.push(Written { path: rel, old: old.and_then(|b| String::from_utf8(b).ok()), new: text });
+            } else {
+                // Keep queued so the next flush retries after transient locks (e.g. pdflatex/AV).
+                self.pending_writes.insert(rel);
             }
         }
         out
@@ -1388,5 +1443,36 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ra);
         let _ = std::fs::remove_dir_all(&rv);
+    }
+
+    #[test]
+    fn held_files_survive_restart_and_clear_if_recreated() {
+        let r = tmp("held-restart");
+        std::fs::write(r.join("main.tex"), "hello\n").unwrap();
+        std::fs::write(r.join("drop.tex"), "goodbye\n").unwrap();
+        let mut c = Core::new(&r, None).unwrap();
+        c.use_trash = false;
+        c.import_folder(ORIGIN_INIT, None);
+        let (saved, manifest) = (c.full_state(), c.manifest());
+        drop(c);
+        // Delete drop.tex while closed, restart once (without deciding yet), then restart again.
+        std::fs::remove_file(r.join("drop.tex")).unwrap();
+        let mut c = Core::new(&r, Some(&saved)).unwrap();
+        c.use_trash = false;
+        c.import_folder(ORIGIN_DISK, Some(&manifest));
+        assert_eq!(c.held(), vec!["drop.tex".to_string()]);
+        let (saved2, manifest2) = (c.full_state(), c.manifest());
+        assert!(manifest2.contains("drop.tex"), "manifest must keep held files across restarts");
+        drop(c);
+        let mut c = Core::new(&r, Some(&saved2)).unwrap();
+        c.use_trash = false;
+        c.import_folder(ORIGIN_DISK, Some(&manifest2));
+        assert_eq!(c.held(), vec!["drop.tex".to_string()]);
+        assert!(!r.join("drop.tex").exists(), "held file must not silently resurrect on second restart");
+        // Recreating drop.tex on disk clears it from held so future remote edits sync normally.
+        std::fs::write(r.join("drop.tex"), "recreated\n").unwrap();
+        let _ = c.ingest_path("drop.tex");
+        assert!(c.held().is_empty(), "recreating a held file clears it from pending deletions");
+        let _ = std::fs::remove_dir_all(&r);
     }
 }

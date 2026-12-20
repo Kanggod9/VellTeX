@@ -3,6 +3,7 @@ import { Tag, RotateCcw, X } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg, type DiffLine, type HistoryEntry } from "../api";
 import { docs, flushDoc, replaceDocText } from "../docs";
+import { collabReadOnly, collabText, editShared, flushCollab, readOnlyMessage } from "../collab";
 import { rebuildIndex } from "../editor/projectIndex";
 import { fmtTime } from "./ui";
 import { currentLocale, t, tn } from "../i18n";
@@ -46,6 +47,10 @@ export default function HistoryView() {
 
   const restore = async () => {
     if (!project || !sel) return;
+    if (collabReadOnly()) {
+      toast(readOnlyMessage(), "error");
+      return;
+    }
     let text: string;
     try {
       text = await api.historyGet(project.path, sel.hash);
@@ -63,8 +68,14 @@ export default function HistoryView() {
           // the restore's own save (within 2 minutes) would overwrite that version in history.
           if (docs.has(target.file)) await flushDoc(project.path, target.file);
           await api.historyCheckpoint(project.path, target.file, t("Before restoring the version from {date}", { date: new Date(target.ts).toLocaleString(currentLocale()) })).catch(() => false);
-          await api.writeText(project.path, target.file, text);
-          if (docs.has(target.file)) replaceDocText(target.file, text);
+          const shared = collabText(project.path, target.file);
+          if (shared) {
+            editShared(project.path, target.file, [{ from: 0, to: shared.length, insert: text }]);
+            await flushCollab();
+          } else {
+            await api.writeText(project.path, target.file, text);
+            if (docs.has(target.file)) replaceDocText(target.file, text);
+          }
           const st = useStore.getState();
           useStore.setState({ showHistory: false });
           st.openFile(target.file);
