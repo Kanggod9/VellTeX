@@ -88,6 +88,7 @@ annotations), shared by every layer. `velltex agent tools` lists it.
 | check | `check_file` (spelling, grammar, LaTeX structure), `word_count`, `overleaf_check` |
 | history | `history_list`, `history_read`, `history_checkpoint` |
 | git | `git_status`, `git` (commit, pull, push, fetch, init) |
+| collab | `collab_status` (members, roles, who has which file open, activity), `collab_share`, `collab_invite`, `collab_join`, `collab_member` (roles, co-host permissions, remove), `collab_settings` (sync mode, what read-only members see), `collab_deletions`, `collab_stop` |
 | refs | `search_papers`, `add_citation` |
 | io | `export` (pdf, docx, zip, to any folder; replaces a file only with `overwrite`), `import` (files, docx, zip, folder), `show_folder` (opens it in the file manager) |
 | packages | `find_package`, `install_packages`, `setup_tex` (TeX Live / Pandoc status and one-click install) |
@@ -100,6 +101,18 @@ user before running them unless the user allowed them. A typical loop:
 get_state → read_file → edit_file → compile → (errors? get_diagnostics → edit_file → compile)
           → pdf_page_image to check the layout → history_checkpoint before big restructurings
 ```
+
+### Shared projects (live collaboration, 0.2.0)
+
+In a project shared with live collaboration, agents work like a collaborator at this computer:
+
+* `edit_file`, `write_file`, `insert_text` change the shared document, so collaborators see the edit within a
+  second, also for files open in a background tab or not open at all; `undo` takes back this computer's edits
+  (the user's and the agent's), never a collaborator's.
+* `get_state` → `collab` says your role, whether you may edit (`readOnly`) and which file each collaborator has
+  open; `collab_status` adds the member list and the activity record. Read-only members get a clear refusal
+  from every tool that would change the project.
+* Invite links give access to the project: `collab_invite` returns the link for the user to send privately.
 
 ## Agents without MCP: the CLI
 

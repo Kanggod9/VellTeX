@@ -377,6 +377,47 @@ export function collabExtension(file: string, text: Y.Text): Extension {
   ];
 }
 
+/**
+ * Apply text changes (offsets into the shared text, in any order) to a shared file directly, for
+ * edits that do not come through its editor (AI agents, files open in a background tab). They
+ * reach collaborators like typed edits and can be undone like them. Returns false if not shared.
+ */
+export function editShared(root: string, file: string, changes: readonly { from: number; to: number; insert: string }[]): boolean {
+  const t = collabText(root, file);
+  if (!t) return false;
+  if (collabReadOnly()) throw new Error(readOnlyMessage());
+  undoManager(file, t); // track these edits for undo even if the file was never open
+  const sorted = [...changes].sort((a, b) => b.from - a.from);
+  t.doc!.transact(() => {
+    for (const c of sorted) {
+      if (c.to > c.from) t.delete(c.from, c.to - c.from);
+      if (c.insert) t.insert(c.from, c.insert);
+    }
+  });
+  return true;
+}
+
+/** Undo (or redo) up to `steps` of this computer's edits to a shared file. Returns how many were
+ *  undone, or null if the file is not shared. */
+export function undoShared(root: string, file: string, redo: boolean, steps: number): number | null {
+  const t = collabText(root, file);
+  if (!t) return null;
+  if (collabReadOnly()) throw new Error(readOnlyMessage());
+  const u = undoManager(file, t);
+  let n = 0;
+  while (n < steps && (redo ? u.redoStack.length : u.undoStack.length) > 0) {
+    if (redo) u.redo();
+    else u.undo();
+    n++;
+  }
+  return n;
+}
+
+/** Why a read-only member's change is refused. */
+export function readOnlyMessage(): string {
+  return "This project is shared with you read-only: you can read, search and compile it, but not change it. Ask the host to make you an editor.";
+}
+
 /** Undo/redo for the toolbar buttons: own edits only, in shared files. Returns false if not shared. */
 export function collabUndo(root: string, file: string, redo = false): boolean {
   const t = collabText(root, file);

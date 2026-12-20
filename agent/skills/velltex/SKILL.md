@@ -27,6 +27,15 @@ VellTeX is a local LaTeX editor. Its tools act in the window the user is looking
 6. **Before large changes** (restructuring, many files), call `history_checkpoint` with a clear label so the user
    can return to that point from History.
 
+## Shared projects (live collaboration)
+
+* `get_state` → `collab` is set when the project is shared: your `role`, `readOnly`, and `others` (which file each
+  collaborator has open). Read-only? Read, search, compile and explain, but don't try to edit.
+* Collaborators see every edit live. Keep edits small and avoid rewriting a file another member has open;
+  `collab_status` shows members, roles and the activity record.
+* Sharing, invite links, member changes, sync mode, deletions and leaving (`collab_*`) only when the user asks.
+  Give invite links to the user; never send or post them yourself.
+
 ## Fixing common problems
 
 * `File 'x.sty' not found` → `find_package` with `x.sty`, then `install_packages`, then `compile`.

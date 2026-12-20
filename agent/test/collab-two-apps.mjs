@@ -102,6 +102,47 @@ try {
 
   await until("both folders agree", () => read(join(hostRoot, "main.tex")) === read(join(memberRoot, "main.tex")), 30_000)
     .then(() => check("both folders hold the same main.tex", true), () => check("both folders hold the same main.tex", false));
+
+  // The agent tools of live collaboration.
+  const json = (text) => JSON.parse(text);
+  const stA = json(agent(A, "collab_status", {}));
+  const stB = json(agent(B, "collab_status", {}));
+  check("collab_status: A is the host, B a member", stA.shared === true && stA.me?.role === "host" && stB.me?.role === "editor", `${stA.me?.role} / ${stB.me?.role}`);
+  const memberB = Array.isArray(stA.members) ? stA.members.find((m) => !m.me) : null;
+  check("collab_status lists the other member", !!memberB, JSON.stringify(stA.members));
+
+  // An agent edit to a shared file in a background tab goes into the shared document.
+  agent(A, "open_file", { file: "added.tex" });
+  agent(A, "edit_file", { file: "main.tex", edits: [{ oldText: "% Typed in window A.", newText: "% Typed in window A, then edited by an agent." }] });
+  s = await until("B gets A's agent edit", () => read(join(memberRoot, "main.tex")).includes("then edited by an agent"));
+  check("an agent edit to a background tab in A reaches B's folder", true, `${s} s`);
+  const un = json(agent(A, "undo", { file: "main.tex" }));
+  s = await until("B sees the undo", () => !read(join(memberRoot, "main.tex")).includes("then edited by an agent"));
+  check("undo of that edit reaches B too", un.undone === 1 && un.shared === true, `${s} s`);
+
+  s = await until("B's get_state shows A in added.tex", () => json(agent(B, "get_state")).collab?.others?.some((o) => o.openFile === "added.tex"));
+  check("get_state shows which file the collaborator has open", true, `${s} s`);
+  agent(B, "open_file", { file: "added.tex" });
+  s = await until("A's collab_status shows B in added.tex", () => json(agent(A, "collab_status", {})).members?.some((m) => !m.me && m.openFile === "added.tex"), 30_000);
+  check("collab_status shows which file each member has open", true, `${s} s`);
+
+  // Read-only members are refused clearly, and can edit again when made editors.
+  if (memberB) {
+    agent(A, "collab_member", { member: memberB.id, action: "set_role", role: "viewer" });
+    await until("B becomes read-only", () => json(agent(B, "collab_status", {})).readOnly === true);
+    let refused = "";
+    try {
+      agent(B, "write_file", { file: "viewer.tex", content: "x\n" });
+    } catch (e) {
+      refused = String(e.stderr ?? e.message);
+    }
+    check("a read-only member's write_file is refused", /read-only/.test(refused), refused.trim().slice(0, 120));
+    agent(A, "collab_member", { member: memberB.id, action: "set_role", role: "editor" });
+    await until("B can edit again", () => json(agent(B, "collab_status", {})).readOnly === false);
+    check("the member is an editor again", true);
+  }
+  const inv = json(agent(A, "collab_invite", { role: "viewer" }));
+  check("collab_invite makes an invite link", typeof inv.link === "string" && inv.link.startsWith("velltex-collab:"));
 } catch (e) {
   check("run", false, e.message);
 } finally {

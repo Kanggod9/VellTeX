@@ -8,7 +8,6 @@ import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, errMsg, type CompileResult, type FileNode, type LogEntry, type LogLevel } from "../../src/api";
-import { useStore } from "../../src/store";
 import { docs, currentText, isDirty, flushDoc, reloadDocFromDisk, waitPendingLoad } from "../../src/docs";
 import { getActiveView, getActiveViewFile, gotoLine, viewForFile } from "../../src/editor/commands";
 import { undo as cmUndo, redo as cmRedo } from "@codemirror/commands";
@@ -16,6 +15,11 @@ import { effectiveDialect } from "../../src/settings";
 import { LANGUAGES } from "../../src/i18n";
 import { OS } from "../../src/platform";
 import { useSetup } from "../../src/components/SetupDialog";
+import {
+  collabApi, collabText, collabReadOnly, editShared, undoShared, readOnlyMessage, flushCollab, useCollab, setStatus, detachCollab, activitySentence,
+  type CollabStatus, type MemberRole, type MemberStatus, type SyncMode, type RelayChoice,
+} from "../../src/collab";
+import { useStore, rebindCollab } from "../../src/store";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -121,9 +125,18 @@ function absPath(p: unknown, what: string): string {
 }
 
 async function textOf(file: string): Promise<string> {
+  // A shared file's current text is the shared document (with collaborators' edits), which a
+  // background tab's copy may lag behind.
+  const shared = collabText(project().path, file);
+  if (shared) return shared.toString();
   const open = currentText(file);
   if (open !== null) return open;
   return api.readText(project().path, file);
+}
+
+/** Refuse changes to the project when it is shared with this member read-only. */
+function writable() {
+  if (collabReadOnly()) throw new Error(readOnlyMessage());
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -181,10 +194,19 @@ function applyChangesToString(text: string, changes: { from: number; to: number;
  */
 async function applyChanges(file: string, changes: { from: number; to: number; insert: string }[], before: string): Promise<string> {
   const p = project();
+  writable();
   const after = applyChangesToString(before, changes);
+  const view = getActiveView();
+  if (collabText(p.path, file) && !(view && getActiveViewFile() === file)) {
+    // A shared file not in the editor: change the shared document itself; collaborators get the
+    // edit, VellTeX writes the file, and the tab (if any) shows it when it is next opened.
+    editShared(p.path, file, changes);
+    await flushCollab();
+    useStore.getState().scheduleAutoCompile();
+    return after;
+  }
   const d = docs.get(file);
   if (d) {
-    const view = getActiveView();
     const spec: ChangeSpec[] = changes.map((c) => ({ from: c.from, to: c.to, insert: c.insert }));
     if (view && getActiveViewFile() === file) {
       view.dispatch({ changes: spec, userEvent: "input.agent", scrollIntoView: false });
@@ -194,6 +216,8 @@ async function applyChanges(file: string, changes: { from: number; to: number; i
       d.text = after;
     }
     await flushDoc(p.path, file);
+    // A shared file is written by the collaboration backend: wait until it has the edit.
+    if (collabText(p.path, file)) await flushCollab();
     useStore.getState().markDirty();
   } else {
     const isNew = !(await exists(file));
@@ -297,6 +321,76 @@ function iso(ms: number | null | undefined) {
 
 // ------------------------------------------------------------------ tools
 
+// ------------------------------------------------------------------ live collaboration
+
+const SYNC_MODES: SyncMode[] = ["mesh", "coHosts", "hostOnly"];
+
+function connectionOf(r: RelayChoice): string {
+  return r === "public" ? "public relay (n0)" : r === "off" ? "direct only" : `own relay ${r.custom}`;
+}
+
+/** The open project's collaboration session, or an error saying how to start one. */
+function shared(): CollabStatus {
+  project();
+  const st = useCollab.getState().status;
+  if (!st) throw new Error("The open project is not shared. collab_share starts sharing it; collab_join joins someone else's project.");
+  return st;
+}
+
+/** The session as agents see it: who is who, who is online and which file each one has open. */
+function describeCollab(st: CollabStatus, brief = false) {
+  const peers = useCollab.getState().peers;
+  const fileOf = new Map(peers.map((x) => [x.id, x.file]));
+  const link = st.link.state === "offline" || st.link.state === "removed" ? `${st.link.state}: ${st.link.detail}` : st.link.state;
+  const others = peers.filter((x) => x.id !== st.myId).map((x) => ({ name: x.name, openFile: x.file }));
+  if (brief) {
+    return { role: st.myRole, readOnly: st.myRole === "viewer", link, membersOnline: st.peersOnline, others, pendingDeletions: st.pendingDeletions.length || undefined };
+  }
+  return {
+    shared: true,
+    project: st.projectName,
+    me: { name: st.myName, role: st.myRole, ...(st.myRole === "coHost" ? { permissions: st.myPerms } : {}) },
+    readOnly: st.myRole === "viewer",
+    host: st.hostName,
+    syncMode: st.mode,
+    connection: connectionOf(st.relay),
+    link,
+    membersOnline: st.peersOnline,
+    members: st.members
+      ? st.members.map((m) => ({
+          name: m.name,
+          id: m.shortId,
+          role: m.role,
+          online: m.id === st.myId ? true : m.online,
+          ...(m.id === st.myId ? { me: true, openFile: getActiveViewFile() } : fileOf.has(m.id) ? { openFile: fileOf.get(m.id) } : {}),
+          ...(m.role === "coHost" ? { permissions: m.perms } : {}),
+        }))
+      : "hidden from read-only members",
+    ...(st.pendingDeletions.length ? { pendingDeletions: st.pendingDeletions, note: "Files deleted here while VellTeX was closed still exist for collaborators: collab_deletions restores them or deletes them for everyone (ask the user)." } : {}),
+    ...(st.myRole === "host" || st.myPerms.roles ? { readOnlyMembersSee: st.viewerPerms } : {}),
+    encryption: st.keyExchange,
+  };
+}
+
+/** A member by name (case-insensitive), short id or id. */
+function findMember(st: CollabStatus, who: unknown): MemberStatus {
+  if (typeof who !== "string" || !who.trim()) throw new Error("member is required (a name or id from collab_status)");
+  if (!st.members) throw new Error("The member list is hidden from read-only members.");
+  const w = who.trim().toLowerCase();
+  const byId = st.members.find((m) => m.id.toLowerCase() === w || m.shortId.toLowerCase() === w);
+  if (byId) return byId;
+  const byName = st.members.filter((m) => m.name.toLowerCase() === w);
+  if (byName.length === 1) return byName[0];
+  if (byName.length > 1) throw new Error(`Several members are called ${who}: give the id instead (${byName.map((m) => m.shortId).join(", ")}).`);
+  throw new Error(`No member ${JSON.stringify(who)}; collab_status lists them.`);
+}
+
+/** Show a status returned by a collaboration command, and describe it. */
+function adopt(st: CollabStatus) {
+  setStatus(st);
+  return describeCollab(st);
+}
+
 export const handlers: Record<string, Handler> = {
   async get_state() {
     const s = useStore.getState();
@@ -352,6 +446,7 @@ export const handlers: Record<string, Handler> = {
             autoCompile: s.settings.compile.autoCompile,
           }
         : null,
+      collab: s.project && useCollab.getState().status ? describeCollab(useCollab.getState().status!, true) : null,
       ui: { sidePanel: s.sidePanel, rightView: s.rightView, layout: s.settings.layout.mode, dialogOpen: s.dialog?.kind ?? null },
     };
   },
@@ -648,6 +743,7 @@ export const handlers: Record<string, Handler> = {
 
   async rename_file({ from, to }) {
     const p = project();
+    writable();
     const a = rel(from, "from");
     const b = rel(to, "to");
     return withFileLock(a, async () => {
@@ -679,6 +775,7 @@ export const handlers: Record<string, Handler> = {
 
   async delete_file({ file }) {
     const p = project();
+    writable();
     const f = rel(file);
     if (f === p.meta.mainFile || p.meta.mainFile.startsWith(f + "/")) {
       throw new Error(`${f} contains the project's main file (${p.meta.mainFile}); change mainFile with project_settings first.`);
@@ -802,6 +899,8 @@ export const handlers: Record<string, Handler> = {
 
   async insert_text({ text, keepSelection }) {
     if (typeof text !== "string") throw new Error("text must be a string");
+    project();
+    writable();
     const f = getActiveViewFile();
     if (!getActiveView() || !f) throw new Error("No file is open in the editor. Use open_file first.");
     return withFileLock(f, async () => {
@@ -840,6 +939,25 @@ export const handlers: Record<string, Handler> = {
     const f = file !== undefined && file !== null && file !== "" ? rel(file) : getActiveViewFile();
     if (!f) throw new Error("No file is open in the editor; pass file.");
     if (BINARY.test(f)) throw new Error(`${f} is a binary file and has no undo history.`);
+    const root = project().path;
+    if (collabText(root, f)) {
+      // Shared file: undo this computer's edits (the user's and agents'), never collaborators'.
+      writable();
+      const n = Math.min(100, Math.max(1, Math.floor(Number(steps)) || 1));
+      return withFileLock(f, async () => {
+        const done = undoShared(root, f, !!redo, n) ?? 0;
+        if (done) {
+          await flushCollab();
+          useStore.getState().scheduleAutoCompile();
+        }
+        return {
+          file: f,
+          [redo ? "redone" : "undone"]: done,
+          shared: true,
+          ...(done < n ? { note: `Nothing ${done ? "more " : ""}to ${redo ? "redo" : "undo"} among this computer's edits to ${f}; collaborators' edits are theirs to undo.` } : {}),
+        };
+      });
+    }
     if (getActiveViewFile() !== f) {
       await textOf(f); // throws if it does not exist
       await useStore.getState().openFile(f);
@@ -1121,6 +1239,7 @@ export const handlers: Record<string, Handler> = {
     const st = useStore.getState();
     if (kind === "files") {
       const p = project();
+      writable();
       const dir = targetDir ? rel(targetDir, "targetDir") : "";
       const added = await api.importPaths(p.path, dir, paths);
       await st.refreshTree();
@@ -1128,6 +1247,7 @@ export const handlers: Record<string, Handler> = {
     }
     if (kind === "docx" && intoProject) {
       const p = project();
+      writable();
       const r = await api.docxImportInto(p.path, paths[0]);
       await st.refreshTree();
       return { file: r.file, converter: r.report.converter, warnings: r.report.warnings, note: `Add \\input{${r.file.replace(/\.tex$/, "")}} where it belongs.` };
@@ -1214,6 +1334,144 @@ export const handlers: Record<string, Handler> = {
     } else useSetup.getState().installPandoc();
     useStore.getState().setDialog({ kind: "setup", focus: kind });
     return { started: true, what, ...(what === "texlive" ? { scheme: scheme === "full" ? "full" : "small" } : {}), note: "The install runs in the background and its progress shows in the window; call setup_tex again to follow it." };
+  },
+
+  async collab_status({ activity }) {
+    project();
+    const st = useCollab.getState().status;
+    if (!st) return { shared: false, note: "The open project is not shared. collab_share starts sharing it (ask the user first); collab_join joins a project from an invite link." };
+    const n = activity === undefined || activity === null ? 10 : Math.min(200, Math.max(0, Math.floor(Number(activity)) || 0));
+    const entries = st.canSeeActivity ? useCollab.getState().activity.slice(-n) : [];
+    return {
+      ...describeCollab(st),
+      ...(n ? { activity: st.canSeeActivity ? entries.map((e) => ({ time: iso(e.ts), who: e.name, action: e.action, file: e.path ?? undefined, text: activitySentence(e) })) : "hidden from read-only members" } : {}),
+    };
+  },
+
+  async collab_share({ name, syncMode, connection, relayUrl }) {
+    const p = project();
+    if (useCollab.getState().status) throw new Error("This project is already shared; collab_status shows the session.");
+    const mode: SyncMode = syncMode ?? "mesh";
+    if (!SYNC_MODES.includes(mode)) throw new Error("syncMode must be mesh, coHosts or hostOnly");
+    let relay: RelayChoice;
+    if (connection === undefined || connection === null || connection === "public") relay = "public";
+    else if (connection === "direct") relay = "off";
+    else if (connection === "custom") {
+      if (typeof relayUrl !== "string" || !/^https?:\/\/\S+$/i.test(relayUrl.trim())) throw new Error("connection custom needs relayUrl (https://…)");
+      relay = { custom: relayUrl.trim() };
+    } else throw new Error("connection must be public, direct or custom");
+    const me = (typeof name === "string" && name.trim()) || (await collabApi.defaultName());
+    const st = useStore.getState();
+    await st.saveAll();
+    await collabApi.share(p.path, me, relay, mode);
+    await rebindCollab();
+    const now = useCollab.getState().status;
+    return { ...(now ? describeCollab(now) : { shared: true }), note: "Sharing started. collab_invite makes invite links." };
+  },
+
+  async collab_invite({ role, renew }) {
+    const p = project();
+    const st = shared();
+    if (renew) {
+      const after = adopt(await collabApi.renewInvites(p.path));
+      return { renewed: true, note: "Every earlier invite link stopped working; members already in the project stay.", ...after };
+    }
+    if (role !== "editor" && role !== "viewer") throw new Error("role must be editor or viewer");
+    if (st.myRole !== "host" && !st.myPerms.invite) throw new Error("Only the host and co-hosts allowed to invite can make invite links.");
+    const link = await collabApi.invite(p.path, role);
+    return {
+      role,
+      link,
+      note: "Anyone with this link can join the project as " + (role === "viewer" ? "a read-only member" : "an editor") + " until the links are renewed. Give it to the user to send privately; never post it anywhere.",
+    };
+  },
+
+  async collab_join({ invite, name }) {
+    if (typeof invite !== "string" || !invite.trim().startsWith("velltex-collab:")) throw new Error("invite must be a VellTeX invite link (velltex-collab:…)");
+    const me = (typeof name === "string" && name.trim()) || (await collabApi.defaultName());
+    const root = await collabApi.join(invite.trim(), me);
+    const opened = (await handlers.open_project({ path: root })) as Record<string, unknown>;
+    const st = useCollab.getState().status;
+    return { ...opened, ...(st ? { collab: describeCollab(st, true) } : {}) };
+  },
+
+  async collab_member({ member, action, role, permissions, deleteCopy }) {
+    const p = project();
+    const st = shared();
+    const m = findMember(st, member);
+    if (m.id === st.myId) throw new Error("That is this computer's own membership; collab_stop leaves the project.");
+    if (m.role === "host") throw new Error("The host's membership cannot be changed.");
+    if (action === "set_role") {
+      if (role !== "coHost" && role !== "editor" && role !== "viewer") throw new Error("role must be coHost, editor or viewer");
+      return adopt(await collabApi.setRole(p.path, m.id, role as Exclude<MemberRole, "host">));
+    }
+    if (action === "set_permissions") {
+      if (m.role !== "coHost") throw new Error(`${m.name} is not a co-host; set_role coHost first.`);
+      if (!permissions || typeof permissions !== "object") throw new Error("permissions must be an object like {\"invite\": true}");
+      const perms = { ...m.perms };
+      for (const k of ["invite", "remove", "roles"] as const) if (typeof permissions[k] === "boolean") perms[k] = permissions[k];
+      return adopt(await collabApi.setCoHostPerms(p.path, m.id, perms));
+    }
+    if (action === "remove") {
+      if (deleteCopy && st.myRole !== "host") throw new Error("Only the host can have a removed member's copy deleted.");
+      const after = adopt(await collabApi.removeMember(p.path, m.id, !!deleteCopy));
+      return { removed: m.name, ...(deleteCopy ? { copyDeleted: "their VellTeX deletes its copy of the project" } : {}), note: "The project's key changed: nothing sent from now on is readable to them. They can return only through a new invite link.", ...after };
+    }
+    throw new Error("action must be set_role, set_permissions or remove");
+  },
+
+  async collab_settings({ syncMode, readOnlyMembersSee }) {
+    const p = project();
+    let st = shared();
+    if (syncMode === undefined && readOnlyMembersSee === undefined) return describeCollab(st);
+    if (syncMode !== undefined) {
+      if (!SYNC_MODES.includes(syncMode)) throw new Error("syncMode must be mesh, coHosts or hostOnly");
+      st = await collabApi.setMode(p.path, syncMode);
+      setStatus(st);
+    }
+    if (readOnlyMembersSee !== undefined) {
+      if (!readOnlyMembersSee || typeof readOnlyMembersSee !== "object") throw new Error("readOnlyMembersSee must be an object like {\"activity\": true, \"members\": false}");
+      const perms = { ...st.viewerPerms };
+      for (const k of ["activity", "members"] as const) if (typeof readOnlyMembersSee[k] === "boolean") perms[k] = readOnlyMembersSee[k];
+      st = await collabApi.setViewerPerms(p.path, perms);
+      setStatus(st);
+    }
+    return describeCollab(st);
+  },
+
+  async collab_deletions({ action, files }) {
+    const p = project();
+    const st = shared();
+    if (action !== "restore" && action !== "delete") throw new Error("action must be restore or delete");
+    if (action === "delete" && st.myRole === "viewer") throw new Error("Read-only members can only restore these files.");
+    const pending = st.pendingDeletions;
+    if (!pending.length) return { done: [], note: "No deleted files are waiting for a decision." };
+    let list: string[] = pending;
+    if (files !== undefined && files !== null) {
+      if (!Array.isArray(files) || !files.length) throw new Error("files must list project-relative paths (or be left out for all of them)");
+      list = files.map((f: unknown) => rel(f, "files[]"));
+      const missing = list.filter((f) => !pending.includes(f));
+      if (missing.length) throw new Error(`Not waiting for a decision: ${missing.join(", ")}. Waiting: ${pending.join(", ")}`);
+    }
+    let last: CollabStatus = st;
+    for (const f of list) last = await collabApi.resolveDeletion(p.path, f, action);
+    setStatus(last);
+    await useStore.getState().refreshTree();
+    return { [action === "restore" ? "restored" : "deletedForEveryone"]: list, stillWaiting: last.pendingDeletions };
+  },
+
+  async collab_stop() {
+    const p = project();
+    const st = shared();
+    const host = st.myRole === "host";
+    await useStore.getState().saveAll();
+    await flushCollab().catch(() => {});
+    detachCollab();
+    await collabApi.stop(p.path, true);
+    await rebindCollab();
+    return host
+      ? { stopped: true, note: "Sharing stopped: everyone is disconnected and the invite links no longer work. Everyone keeps their copy of the files." }
+      : { left: true, note: "You left the shared project; the folder stays here as an ordinary project." };
   },
 
   async get_settings() {

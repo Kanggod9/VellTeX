@@ -8,6 +8,7 @@
     "check": "Spelling, grammar and LaTeX checks, word count, Overleaf compatibility.",
     "history": "VellTeX's local version history of every file.",
     "git": "Git status and commit/pull/push.",
+    "collab": "Live collaboration (0.2.0): share the project, invite links, members and roles, join a shared project.",
     "refs": "Find papers (Crossref, arXiv) and add their BibTeX.",
     "io": "Import and export: PDF, Word (.docx), Overleaf zip, files into the project.",
     "packages": "Find and install TeX packages.",
@@ -18,7 +19,7 @@
       "name": "get_state",
       "group": "core",
       "title": "Get VellTeX state",
-      "description": "What VellTeX is showing right now: app version, whether TeX is installed, the open project (folder, main file, engine), open tabs, the active file with the cursor line and the user's selected text, files with unsaved edits, and the last compile's status. Call this first; when the user says \"this\", \"here\" or \"the selection\", it is the active file and selection reported here.",
+      "description": "What VellTeX is showing right now: app version, whether TeX is installed, the open project (folder, main file, engine), open tabs, the active file with the cursor line and the user's selected text, files with unsaved edits, the last compile's status, and for a shared project (live collaboration) your role, whether you may edit, and which file each collaborator has open. Call this first; when the user says \"this\", \"here\" or \"the selection\", it is the active file and selection reported here.",
       "inputSchema": { "type": "object", "properties": {} },
       "annotations": { "readOnlyHint": true }
     },
@@ -360,7 +361,7 @@
       "name": "undo",
       "group": "editor",
       "title": "Undo or redo",
-      "description": "Undo (or with redo, redo) the last changes in a file's editor, like Ctrl+Z / Ctrl+Y, including the user's own typing and edits made by edit_file, write_file and insert_text while the file was open. Opens the file if needed. Changes made while the file was closed are not in the editor's undo history: restore those with history_list / history_read.",
+      "description": "Undo (or with redo, redo) the last changes in a file's editor, like Ctrl+Z / Ctrl+Y, including the user's own typing and edits made by edit_file, write_file and insert_text while the file was open. Opens the file if needed. Changes made while the file was closed are not in the editor's undo history: restore those with history_list / history_read. In a shared project only this computer's edits are undone, never collaborators'.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -539,6 +540,135 @@
       },
       "annotations": { "destructiveHint": true, "openWorldHint": true },
       "timeoutSecs": 300
+    },
+    {
+      "name": "collab_status",
+      "group": "collab",
+      "title": "Live collaboration status",
+      "description": "Whether the open project is shared (live collaboration), and if so: your name and role (host, coHost, editor, viewer = read-only), the host, sync mode, connection and whether it is online, every member with role, online state and the file they have open, files deleted while VellTeX was closed that wait for a decision, and the latest entries of the activity record. Check it before larger edits in a shared project: collaborators see every change live, so avoid rewriting a file someone else has open.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "activity": { "type": "integer", "minimum": 0, "maximum": 200, "description": "How many of the latest activity entries to include (default 10)." }
+        }
+      },
+      "annotations": { "readOnlyHint": true }
+    },
+    {
+      "name": "collab_share",
+      "group": "collab",
+      "title": "Share the project live",
+      "description": "Start live collaboration on the open project, like Share → Live collaboration: VellTeX becomes the host, and collab_invite then makes invite links. Computers connect directly, end-to-end encrypted; there is no account or VellTeX server. Ask the user first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Your name as collaborators see it (default: the computer's user name)." },
+          "syncMode": { "type": "string", "enum": ["mesh", "coHosts", "hostOnly"], "description": "mesh (default): everyone syncs with everyone, so work goes on while the host is offline; coHosts: through the host and co-hosts; hostOnly: through the host only." },
+          "connection": { "type": "string", "enum": ["public", "direct", "custom"], "description": "public (default): n0's public relay helps computers find each other; direct: only direct connections (same network, VPN or port forwarding); custom: your own relay (relayUrl)." },
+          "relayUrl": { "type": "string", "description": "connection custom: the relay's https:// URL." }
+        }
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "collab_invite",
+      "group": "collab",
+      "title": "Invite link",
+      "description": "Make an invite link to the shared project for an editor or a read-only member (host, and co-hosts allowed to invite), or with renew stop every earlier link from working. Anyone with a link can join: give it to the user to send privately, never post or send it anywhere yourself.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "role": { "type": "string", "enum": ["editor", "viewer"], "description": "editor, or viewer (read-only: can read, copy and compile, not edit)." },
+          "renew": { "type": "boolean", "description": "Renew the invite links instead: every link given out so far stops working (members already in stay)." }
+        }
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "collab_join",
+      "group": "collab",
+      "title": "Join a shared project",
+      "description": "Join someone's shared project from the invite link they sent the user (velltex-collab:…), like Join a shared project… on the start screen: VellTeX copies the project into a new folder in the projects folder, opens it, and keeps it in sync. Can take a while: it waits until the project has arrived.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "invite": { "type": "string", "description": "The invite link, velltex-collab:…" },
+          "name": { "type": "string", "description": "Your name as collaborators see it (default: the computer's user name)." }
+        },
+        "required": ["invite"]
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true },
+      "timeoutSecs": 600
+    },
+    {
+      "name": "collab_member",
+      "group": "collab",
+      "title": "Manage a member",
+      "description": "Change a member of the shared project (host, or co-hosts with that permission): set_role (coHost, editor or viewer = read-only), set_permissions of a co-host (invite, remove, roles), or remove them. Removing changes the project's key, so nothing sent afterwards is readable to them, and their VellTeX refuses the project from then on; with deleteCopy (host only) their VellTeX also deletes its copy. Ask the user first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "member": { "type": "string", "description": "The member's name or id (see collab_status)." },
+          "action": { "type": "string", "enum": ["set_role", "set_permissions", "remove"] },
+          "role": { "type": "string", "enum": ["coHost", "editor", "viewer"], "description": "set_role: the new role." },
+          "permissions": {
+            "type": "object",
+            "description": "set_permissions: what this co-host may do; leave out what stays.",
+            "properties": {
+              "invite": { "type": "boolean", "description": "Make invite links." },
+              "remove": { "type": "boolean", "description": "Remove members." },
+              "roles": { "type": "boolean", "description": "Change roles and what read-only members see." }
+            }
+          },
+          "deleteCopy": { "type": "boolean", "description": "remove (host only): their VellTeX deletes its copy of the project." }
+        },
+        "required": ["member", "action"]
+      },
+      "annotations": { "destructiveHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "collab_settings",
+      "group": "collab",
+      "title": "Shared project settings",
+      "description": "Read or change the shared project's sync mode and what read-only members may see (host, or co-hosts allowed to change roles).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "syncMode": { "type": "string", "enum": ["mesh", "coHosts", "hostOnly"], "description": "mesh: everyone with everyone; coHosts: through the host and co-hosts; hostOnly: through the host only." },
+          "readOnlyMembersSee": {
+            "type": "object",
+            "description": "What read-only members may see; leave out what stays.",
+            "properties": {
+              "activity": { "type": "boolean", "description": "The activity record." },
+              "members": { "type": "boolean", "description": "The member list." }
+            }
+          }
+        }
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "collab_deletions",
+      "group": "collab",
+      "title": "Files deleted while closed",
+      "description": "Decide about files of the shared project that were deleted on this computer while VellTeX was closed but still exist for collaborators (listed by collab_status): restore them here, or delete them for everyone (not for read-only members). Each decision goes into the activity record. Ask the user before deleting.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["restore", "delete"] },
+          "files": { "type": "array", "items": { "type": "string" }, "description": "Project-relative paths (default: all that are waiting)." }
+        },
+        "required": ["action"]
+      },
+      "annotations": { "destructiveHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "collab_stop",
+      "group": "collab",
+      "title": "Stop sharing or leave",
+      "description": "As the host: stop sharing the project, disconnecting everyone and ending every invite link (everyone keeps their copy). As a member: leave the shared project (the folder stays here as an ordinary project). Ask the user first.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "destructiveHint": true, "openWorldHint": true }
     },
     {
       "name": "search_papers",

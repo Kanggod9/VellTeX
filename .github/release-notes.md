@@ -1,14 +1,10 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.2.0
+### What's new in 0.2.1
 
-* **Live collaboration (preview).** Share a project with an invite link and edit it together in real time: every keystroke reaches the others in a fraction of a second, and each computer keeps its own copy of the folder and compiles its own PDF. Computers connect to each other directly, end-to-end encrypted with a post-quantum key exchange; there is no account and no VellTeX server. Open a project and click **Share**, or choose **Join a shared project…** on the start screen. See the [guide](https://github.com/Kanggod9/VellTeX#live-collaboration-preview).
-  * **Roles:** host, co-hosts (the host decides who may invite, remove or manage read-only members), editors and read-only members, with a member list showing who is online and which file each one has open, and an activity record.
-  * **Three sync modes:** everyone with everyone (work goes on while the host is offline), through the host and co-hosts, or through the host only. Connect through n0's public relay, your own relay, or directly only (same network, VPN or port forwarding).
-  * **Removing a member** changes the project's key, so nothing sent afterwards is readable to them, and their VellTeX refuses the project from then on; the host can also have their copy deleted. They can come back only through a new invite link, as a new member.
-  * **Offline work merges** when you reopen the project. Files deleted while VellTeX was closed wait for your decision: restore them, or delete them for everyone. Files saved by other programs are shared too.
-  * Everyone needs VellTeX 0.2.0: older versions can't join.
-* **Share dialog:** with two cloud folders from one provider (for example a work and a personal OneDrive), choose which one to copy the project to.
+* **AI agents can work in shared projects.** VellTeX's agent interface (MCP, CLI, HTTP) now covers live collaboration, with eight new tools: see whether a project is shared, the members, their roles, who is online and which file each one has open, and the activity record (`collab_status`); start sharing (`collab_share`); make or renew invite links for you to send (`collab_invite`); join from an invite link (`collab_join`); change roles and co-host permissions or remove a member (`collab_member`); change the sync mode and what read-only members see (`collab_settings`); decide about files deleted while VellTeX was closed (`collab_deletions`); and stop sharing or leave (`collab_stop`).
+* **Agent edits in shared projects reach your collaborators reliably.** An agent's edit to a shared file that is open in a background tab, or not open at all, now goes into the shared document like typing does. Undo takes back only this computer's edits, never a collaborator's, and read-only members get a clear refusal instead of a change that is thrown away. `get_state` tells the agent your role and which file each collaborator has open, so it can avoid rewriting a file someone is working in.
+* Works with VellTeX 0.2.0 on the other computers: collaborators don't need to update at the same time.
 
 ### Downloads
 
