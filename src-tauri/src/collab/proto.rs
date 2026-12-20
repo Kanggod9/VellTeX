@@ -17,6 +17,12 @@ pub const PROTOCOL_VERSION: u32 = 3;
 pub const ALPN: &[u8] = b"velltex/collab/3";
 /// Largest sealed frame accepted (a binary file is sent in one frame).
 pub const MAX_FRAME: usize = 120 * 1024 * 1024;
+/// Largest pre-authentication handshake frame (Hello/Welcome/Reject/Rosters).
+pub const MAX_HANDSHAKE_FRAME: usize = 2 * 1024 * 1024;
+/// Largest blob request frame (one 32-byte hash + envelope).
+pub const MAX_BLOB_REQ_FRAME: usize = 4 * 1024;
+/// Largest frame on the main control/sync stream.
+pub const MAX_STREAM_FRAME: usize = 32 * 1024 * 1024;
 const TICKET_PREFIX: &str = "velltex-collab:";
 
 /// Which relay servers an endpoint may use (chosen by the host per project; members follow it).
@@ -172,17 +178,31 @@ pub async fn write_frame(send: &mut SendStream, sealed: &[u8]) -> anyhow::Result
     Ok(())
 }
 
-/// Read one raw sealed frame.
-pub async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Vec<u8>> {
+/// Read one raw sealed frame up to `max_len`, growing the buffer only as bytes arrive so a peer
+/// cannot trigger a large allocation with a 4-byte length prefix alone.
+pub async fn read_frame_capped(recv: &mut RecvStream, max_len: usize) -> anyhow::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len).await?;
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
+    if len > max_len {
         anyhow::bail!("frame too large ({len} bytes)");
     }
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf).await?;
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    let mut chunk = [0u8; 16 * 1024];
+    while buf.len() < len {
+        let want = (len - buf.len()).min(chunk.len());
+        match recv.read(&mut chunk[..want]).await? {
+            Some(0) => continue,
+            Some(n) => buf.extend_from_slice(&chunk[..n]),
+            None => anyhow::bail!("unexpected end of stream while reading frame"),
+        }
+    }
     Ok(buf)
+}
+
+/// Read one raw sealed frame (up to `MAX_FRAME`).
+pub async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Vec<u8>> {
+    read_frame_capped(recv, MAX_FRAME).await
 }
 
 /// Decode an opened frame. Content messages must not arrive under the handshake key.

@@ -51,7 +51,7 @@ pub fn is_shared_path(rel: &str) -> bool {
             return false;
         }
         let last = i == segs.len() - 1;
-        if !last && SKIP_DIRS.contains(&lower.as_str()) {
+        if SKIP_DIRS.contains(&lower.as_str()) {
             return false;
         }
         if last {
@@ -118,7 +118,7 @@ pub fn disk_spelling(root: &Path, rel: &str) -> Option<(PathBuf, bool)> {
 pub fn scan(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let walker = walkdir::WalkDir::new(root).max_depth(16).follow_links(false).into_iter().filter_entry(|e| {
-        if e.depth() == 0 || !e.file_type().is_dir() {
+        if e.depth() == 0 {
             return true;
         }
         let n = e.file_name().to_string_lossy().to_lowercase();
@@ -208,7 +208,7 @@ mod tests {
         }
         for bad in [
             "", "/etc/passwd", "../x.tex", "a/../b.tex", "C:/x.tex", "a\\b.tex", "file.tex:stream", "con.tex", "a/NUL",
-            "a.tex.", " a.tex", ".velltex/project.json", ".git/config", "main.aux", "main.log", "main.synctex.gz",
+            "a.tex.", " a.tex", ".velltex", ".velltex/project.json", ".git", "sub/.git", ".git/config", "main.aux", "main.log", "main.synctex.gz",
             "x.vt-tmp", "~$doc.docx", "a//b.tex", "./a.tex", "a/./b.tex", "x?.tex",
         ] {
             assert!(!is_shared_path(bad), "{bad}");
@@ -244,7 +244,7 @@ mod tests {
     fn scan_skips_metadata_and_build_files() {
         let d = std::env::temp_dir().join(format!("vt-collab-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        for f in ["main.tex", "fig/a.png", ".velltex/project.json", ".git/HEAD", "main.aux", "node_modules/x.js"] {
+        for f in ["main.tex", "fig/a.png", ".velltex/project.json", ".git/HEAD", "sub/.git", "main.aux", "node_modules/x.js"] {
             let p = d.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, b"x").unwrap();

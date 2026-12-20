@@ -17,16 +17,19 @@ use iroh::EndpointAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_CONCURRENT_HANDSHAKES: usize = 64;
+const MAX_CONCURRENT_BLOBS_PER_PEER: usize = 4;
 
 /// Why a dial attempt ended.
 pub(super) enum Refusal {
     /// Removed (`removed`), ended, or an invalid invite: do not try again.
-    Permanent { reason: String, removed: bool },
+    Permanent { reason: String, removed: bool, wipe: bool },
     /// This peer does not sync with us now (mode, cannot admit): try later or others.
     NotServed(String),
     Failed(anyhow::Error),
@@ -46,7 +49,7 @@ fn no(reason: &str, permanent: bool) -> Admit {
 }
 
 fn permanent(reason: &str) -> Refusal {
-    Refusal::Permanent { reason: reason.to_string(), removed: false }
+    Refusal::Permanent { reason: reason.to_string(), removed: false, wipe: false }
 }
 
 const ENDED: &str = "The host stopped sharing this project.";
@@ -67,21 +70,30 @@ impl Session {
             proto::seal(&k, msg)
         };
         let sealed = sealed.ok_or_else(|| anyhow::anyhow!("no key to send this message"))?;
-        proto::write_frame(send, &sealed).await
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::write_frame(send, &sealed))
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out sending frame"))??;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ accepting
 
     pub(super) async fn accept_loop(self: Arc<Self>) {
         let mut stop = self.stop_tx.subscribe();
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
         loop {
             let incoming = tokio::select! {
                 _ = stop.changed() => break,
                 i = self.endpoint.accept() => i,
             };
             let Some(incoming) = incoming else { break };
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                eprintln!("collab: too many concurrent incoming handshakes; dropping connection");
+                continue;
+            };
             let s = self.clone();
             self.rt.spawn(async move {
+                let _permit = permit;
                 if let Err(e) = s.handle_incoming(incoming).await {
                     eprintln!("collab: incoming connection ended: {e:#}");
                 }
@@ -90,14 +102,14 @@ impl Session {
     }
 
     async fn handle_incoming(self: Arc<Self>, incoming: iroh::endpoint::Incoming) -> anyhow::Result<()> {
-        let conn = incoming.accept()?.await?;
+        let conn = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.accept()?).await??;
         if let Err(e) = crypto::require_pq(&conn) {
             conn.close(VarInt::from_u32(CLOSE_NOT_PQ), b"post-quantum key exchange required");
             return Err(e);
         }
         let id = conn.remote_id().to_string();
         let (mut send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi()).await??;
-        let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame(&mut recv)).await??;
+        let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame_capped(&mut recv, proto::MAX_HANDSHAKE_FRAME)).await??;
         // Without the project's handshake key nobody can produce a valid Hello.
         let Some(hello) = self.open_control(&frame) else {
             conn.close(VarInt::from_u32(CLOSE_BAD_KEY), b"invalid invite");
@@ -153,12 +165,17 @@ impl Session {
         }
         // Read-only and new members do not accept connections.
         let Some(mut latest) = self.latest_signed() else { return Ok(no("This member does not accept connections.", false)) };
-        if latest.roster.role(id).is_none() && !latest.roster.is_banned(id) && their_version > latest.roster.version {
-            // We may be behind (e.g. the dialer was admitted by a co-host): ask for what we lack.
-            self.send_direct(send, &Msg::RosterRequest { after: latest.roster.version }).await?;
-            if let Ok(Ok(frame)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame(recv)).await {
-                if let Some(Msg::Rosters(list)) = self.open_control(&frame) {
-                    let _ = self.accept_rosters(id, list);
+        if latest.roster.role(id).is_none() && !latest.roster.is_banned(id) && their_version >= latest.roster.version {
+            // We may be behind (e.g. the dialer was admitted by a co-host, possibly at the same
+            // version number on a winning fork): ask for what we lack, allowing one full-list retry.
+            let mut after = latest.roster.version.saturating_sub(1);
+            for _ in 0..2 {
+                self.send_direct(send, &Msg::RosterRequest { after }).await?;
+                let Ok(Ok(frame)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame_capped(recv, proto::MAX_HANDSHAKE_FRAME)).await else { break };
+                let Some(Msg::Rosters(list)) = self.open_control(&frame) else { break };
+                match self.accept_rosters(id, list) {
+                    Some(Msg::RosterRequest { after: next_after }) if next_after < after => after = next_after,
+                    _ => break,
                 }
             }
             match self.latest_signed() {
@@ -168,7 +185,13 @@ impl Session {
         }
         let r = &latest.roster;
         if r.ended {
-            return Ok(Admit::No { reason: ENDED.into(), permanent: true, removed: false, proof: vec![Msg::Rosters(vec![latest.clone()])] });
+            let proof = match r.role(id) {
+                Some(role) if role.can_edit() => vec![Msg::Rosters(vec![latest.clone()])],
+                Some(Role::Viewer) => vec![Msg::ViewerView(view_of(r))],
+                None => Vec::new(),
+                _ => Vec::new(),
+            };
+            return Ok(Admit::No { reason: ENDED.into(), permanent: true, removed: false, proof });
         }
         if r.is_banned(id) {
             return Ok(Admit::No { reason: REMOVED.into(), permanent: true, removed: true, proof: self.ban_proof(id, their_version) });
@@ -177,25 +200,28 @@ impl Session {
             Some(x) => x,
             None => match invite {
                 None => return Ok(no("Not a member of this project.", false)),
-                Some(secret) => match r.invite_role(&secret) {
-                    None => return Ok(no("This invite link is no longer valid. Ask for a new one.", true)),
-                    Some(new_role) => {
-                        if !r.role(&self.me).is_some_and(|m| m.perms().invite) {
-                            return Ok(no("This member cannot admit new members.", false));
-                        }
-                        // A link renewed while this computer was away must not let anyone in.
-                        if *self.list_check.lock() == ListCheck::Waiting {
-                            return Ok(no("This member is still checking the member list. Trying again in a moment.", false));
-                        }
-                        self.admit(id, name, new_role)?;
-                        if new_role == MemberRole::Viewer { Role::Viewer } else { Role::Editor }
+                Some(secret) => {
+                    if !r.role(&self.me).is_some_and(|m| m.perms().invite) {
+                        return Ok(no("This member cannot admit new members.", false));
                     }
-                },
+                    // A link renewed while this computer was away must not let anyone in or falsely
+                    // permanently reject a valid renewed link before the member list is checked.
+                    let lc = *self.list_check.lock();
+                    if lc == ListCheck::Waiting {
+                        return Ok(no("This member is still checking the member list. Trying again in a moment.", false));
+                    }
+                    if r.invite_role(&secret).is_none() {
+                        let authoritative = self.is_host() || lc == ListCheck::Confirmed;
+                        return Ok(no("This invite link is no longer valid. Ask for a new one.", authoritative));
+                    }
+                    let new_role = self.admit(id, name, &secret)?;
+                    if new_role == MemberRole::Viewer { Role::Viewer } else { Role::Editor }
+                }
             },
         };
         let latest = self.latest_signed().ok_or_else(|| anyhow::anyhow!("no member list"))?;
         if !latest.roster.serves(&self.me, id) {
-            let proof = if role == Role::Viewer {
+            let proof = if role == Role::Viewer && their_version == 0 {
                 vec![Msg::ViewerView(view_of(&latest.roster))]
             } else {
                 vec![Msg::Rosters(self.rosters_after(their_version.saturating_sub(1)))]
@@ -212,7 +238,10 @@ impl Session {
         let chain = self.rosters_after(0);
         for (i, w) in chain.windows(2).enumerate() {
             if w[1].roster.is_banned(id) && !w[0].roster.is_banned(id) {
-                if !w[0].roster.role(id).is_some_and(|r| r.can_edit()) {
+                // If `their_version > 0`, the peer still holds a Member chain (even if it was
+                // downgraded to Viewer in an intermediate version before being banned) and needs
+                // signed roster transitions to verify its removal and any WipeOrder.
+                if their_version == 0 && !w[0].roster.role(id).is_some_and(|r| r.can_edit()) {
                     let order = chain.last().and_then(|l| l.roster.wipe_order(id).cloned());
                     return order.map(Msg::Wipe).into_iter().collect();
                 }
@@ -274,6 +303,7 @@ impl Session {
     }
 
     async fn attempt(self: Arc<Self>, target: String) {
+        let started = Instant::now();
         let r = self.clone().dial_once(target.clone()).await;
         let now = Instant::now();
         let mut gone = None;
@@ -283,17 +313,22 @@ impl Session {
                 d.inflight = false;
                 match &r {
                     Ok(()) => {
-                        d.failures = 0;
-                        d.next = now + Duration::from_secs(1);
+                        if started.elapsed() >= Duration::from_secs(5) {
+                            d.failures = 0;
+                            d.next = now + Duration::from_secs(1);
+                        } else {
+                            d.failures = d.failures.saturating_add(1);
+                            d.next = now + Duration::from_secs(2u64.pow(d.failures.min(4)));
+                        }
                     }
                     Err(Refusal::NotServed(reason)) => {
                         // A new member knocks again soon (the door may open in a moment).
                         d.next = now + Duration::from_secs(if self.is_joining() { 3 } else { 60 });
                         *self.last_error.lock() = Some(reason.clone());
                     }
-                    Err(Refusal::Permanent { reason, removed }) => {
+                    Err(Refusal::Permanent { reason, removed, wipe }) => {
                         d.next = now + Duration::from_secs(3600);
-                        gone = Some((reason.clone(), *removed));
+                        gone = Some((reason.clone(), *removed, *wipe));
                     }
                     Err(Refusal::Failed(e)) => {
                         d.failures += 1;
@@ -304,8 +339,8 @@ impl Session {
             }
         }
         match gone {
-            Some((headline, true)) => self.removed(&headline, self.wipe_ordered.load(Ordering::SeqCst)),
-            Some((reason, false)) => self.set_gone(reason),
+            Some((headline, true, wipe)) => self.removed(&headline, wipe || self.wipe_ordered.load(Ordering::SeqCst)),
+            Some((reason, false, _)) => self.set_gone(reason),
             None => {}
         }
         self.update_link();
@@ -335,7 +370,10 @@ impl Session {
             conn.close(VarInt::from_u32(CLOSE_NOT_PQ), b"post-quantum key exchange required");
             return Err(fail(e));
         }
-        let (mut send, mut recv) = conn.open_bi().await.map_err(fail)?;
+        let (mut send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.open_bi())
+            .await
+            .map_err(|_| fail(anyhow::anyhow!("timed out opening stream")))?
+            .map_err(fail)?;
         let hello = Msg::Hello {
             version: PROTOCOL_VERSION,
             share_id: self.share_id,
@@ -349,7 +387,7 @@ impl Session {
         let mut proof: Vec<SignedRoster> = Vec::new();
         let mut welcome = None;
         for _ in 0..8 {
-            let frame = match tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame(&mut recv)).await {
+            let frame = match tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame_capped(&mut recv, proto::MAX_HANDSHAKE_FRAME)).await {
                 Ok(Ok(f)) => f,
                 Ok(Err(e)) => {
                     if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) = conn.close_reason() {
@@ -395,22 +433,37 @@ impl Session {
     /// the sharing), so one member cannot cut it off by saying so.
     fn permanent_refusal(&self, from: &str, reason: String, removed: bool, proof: &[SignedRoster]) -> Refusal {
         let Some(latest) = self.latest() else {
-            return if self.peer_role(from).is_some_and(|r| r.is_server()) { Refusal::Permanent { reason, removed } } else { Refusal::NotServed(reason) };
+            return if self.peer_role(from).is_some_and(|r| r.is_server()) {
+                Refusal::Permanent { reason, removed, wipe: self.wipe_ordered.load(Ordering::SeqCst) }
+            } else {
+                Refusal::NotServed(reason)
+            };
         };
-        let proven = proof.iter().any(|p| {
+        // The host can never be permanently refused/removed by any peer.
+        if self.me == latest.host {
+            return Refusal::NotServed(reason);
+        }
+        let i_am_server = latest.role(&self.me).is_some_and(|x| x.is_server());
+        let ended_proof = proof.iter().any(|p| {
             let r = &p.roster;
-            let authority = r.signer == latest.host || latest.role(&r.signer).is_some_and(|x| x.perms().remove);
+            p.verify_signature().is_ok() && r.share_id == self.share_id && r.host == latest.host && r.version > latest.version && r.ended && r.signer == r.host
+        });
+        if ended_proof {
+            return permanent(&format!("{ENDED} Your copy of the files stays on this computer."));
+        }
+        let ban_proof = proof.iter().find(|p| {
+            let r = &p.roster;
+            let authority = r.signer == latest.host || (!i_am_server && latest.role(&r.signer).is_some_and(|x| x.perms().remove));
             p.verify_signature().is_ok()
                 && r.share_id == self.share_id
                 && r.host == latest.host
-                && ((r.is_banned(&self.me) && authority) || (r.ended && r.signer == r.host))
+                && r.version > latest.version
+                && r.is_banned(&self.me)
+                && authority
         });
-        if proven {
-            if proof.iter().any(|p| p.roster.ended) {
-                permanent(&format!("{ENDED} Your copy of the files stays on this computer."))
-            } else {
-                Refusal::Permanent { reason: REMOVED.into(), removed: true }
-            }
+        if let Some(p) = ban_proof {
+            let wipe = p.roster.wipe_order(&self.me).is_some() || self.wipe_ordered.load(Ordering::SeqCst);
+            Refusal::Permanent { reason: REMOVED.into(), removed: true, wipe }
         } else {
             Refusal::NotServed(reason)
         }
@@ -430,26 +483,32 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     async fn run_peer(self: &Arc<Self>, conn: Connection, mut send: SendStream, mut recv: RecvStream, id: String, dialer: String, their_version: u64, their_epoch: u64) -> anyhow::Result<()> {
         let session_key = crypto::session_key(&conn, &self.share_id)?;
-        let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+        let (raw_tx, mut rx) = mpsc::channel::<Msg>(PEER_QUEUE_CAP);
+        let tx = PeerTx::new(raw_tx, conn.clone());
         let generation = self.generation.fetch_add(1, Ordering::SeqCst);
         {
             let mut peers = self.peers.lock();
-            // Both ended up dialing each other: keep the connection the lower id opened.
+            // Both ended up dialing each other simultaneously: keep the connection the lower id
+            // opened, but never let a stale/dead connection reject a fresh reconnect.
             if let Some(old) = peers.get(&id) {
-                if old.dialer != dialer && old.dialer < dialer {
+                if old.dialer != dialer
+                    && old.dialer < dialer
+                    && old.conn.close_reason().is_none()
+                    && old.connected_at.elapsed() < Duration::from_secs(10)
+                {
                     drop(peers);
                     conn.close(VarInt::from_u32(CLOSE_DUPLICATE), b"duplicate connection");
                     return Ok(());
                 }
             }
-            let peer = Peer { tx: tx.clone(), conn: conn.clone(), generation, dialer, key_epoch: their_epoch, session_key };
+            let peer = Peer { tx: tx.clone(), conn: conn.clone(), generation, dialer, connected_at: Instant::now(), key_epoch: their_epoch, session_key };
             if let Some(old) = peers.insert(id.clone(), peer) {
                 old.conn.close(VarInt::from_u32(CLOSE_DUPLICATE), b"duplicate connection");
             }
         }
         self.ever_connected.store(true, Ordering::SeqCst);
         let writer = {
-            let (s, pid) = (self.clone(), id.clone());
+            let (s, pid, c) = (self.clone(), id.clone(), conn.clone());
             self.rt.spawn(async move {
                 while let Some(m) = rx.recv().await {
                     // Held back until the member list is confirmed (`ListCheck`).
@@ -461,7 +520,10 @@ impl Session {
                         proto::seal(&k, &m)
                     };
                     let Some(bytes) = sealed else { continue };
-                    if proto::write_frame(&mut send, &bytes).await.is_err() {
+                    let write_ok = matches!(tokio::time::timeout(WRITE_TIMEOUT, proto::write_frame(&mut send, &bytes)).await, Ok(Ok(())));
+                    if !write_ok {
+                        // Close the connection so the reader loop exits instead of hanging as a zombie.
+                        c.close(VarInt::from_u32(CLOSE_NORMAL), b"write failed");
                         break;
                     }
                 }
@@ -470,13 +532,18 @@ impl Session {
         };
         let blob_server = {
             let (s, c, pid) = (self.clone(), conn.clone(), id.clone());
+            let blob_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_BLOBS_PER_PEER));
             self.rt.spawn(async move {
                 while let Ok((bs, br)) = c.accept_bi().await {
                     if !s.content_with(&pid) {
                         continue;
                     }
+                    let Ok(permit) = blob_permits.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let s2 = s.clone();
                     s.rt.spawn(async move {
+                        let _permit = permit;
                         let _ = s2.serve_blob(bs, br).await;
                     });
                 }
@@ -492,7 +559,7 @@ impl Session {
         let origin = format!("peer:{id}");
         let mut last_full_request: Option<Instant> = None;
         let result: anyhow::Result<()> = loop {
-            let frame = match proto::read_frame(&mut recv).await {
+            let frame = match proto::read_frame_capped(&mut recv, proto::MAX_STREAM_FRAME).await {
                 Ok(f) => f,
                 Err(e) => break if conn.close_reason().is_some() { Ok(()) } else { Err(e) },
             };
@@ -533,15 +600,16 @@ impl Session {
     }
 
     /// First messages on a new connection.
-    fn greet(self: &Arc<Self>, id: &str, tx: &mpsc::UnboundedSender<Msg>, their_version: u64) {
+    fn greet(self: &Arc<Self>, id: &str, tx: &PeerTx, their_version: u64) {
         let role = self.peer_role(id);
         if let Some(latest) = self.latest_signed() {
             match role {
-                Some(Role::Viewer) => {
+                Some(Role::Viewer) if their_version == 0 => {
                     let _ = tx.send(Msg::ViewerView(view_of(&latest.roster)));
                 }
                 Some(_) => {
-                    // From their newest version on, so a different version with the same number shows.
+                    // From their newest version on, so a different version with the same number
+                    // (or a demotion from Editor to Viewer) is sent signed.
                     let list = self.rosters_after(their_version.saturating_sub(1));
                     if !list.is_empty() {
                         let _ = tx.send(Msg::Rosters(list));
@@ -571,7 +639,7 @@ impl Session {
     }
 
     /// One message on a connection. `false` ends the connection.
-    fn handle(self: &Arc<Self>, id: &str, tx: &mpsc::UnboundedSender<Msg>, session_key: &[u8; 32], origin: &str, msg: Msg, last_full_request: &mut Option<Instant>) -> bool {
+    fn handle(self: &Arc<Self>, id: &str, tx: &PeerTx, session_key: &[u8; 32], origin: &str, msg: Msg, last_full_request: &mut Option<Instant>) -> bool {
         match msg {
             Msg::SyncStep1(sv) => {
                 let d = self.core.lock().diff(&sv);
@@ -592,6 +660,10 @@ impl Session {
                 self.apply_from(id, &u, origin);
             }
             Msg::Rosters(list) => {
+                // Read-only viewers cannot submit roster updates or probe the member list via Rosters.
+                if !self.peer_role(id).is_some_and(|r| r.can_edit()) {
+                    return true;
+                }
                 if let Some(reply) = self.accept_rosters(id, list) {
                     let full = matches!(reply, Msg::RosterRequest { after: 0 });
                     if !full || last_full_request.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
@@ -623,7 +695,7 @@ impl Session {
                 }
             }
             Msg::Awareness { origin: o, counter, data } => self.receive_awareness(id, o, counter, data),
-            Msg::AddrBook(list) => self.receive_addrs(list),
+            Msg::AddrBook(list) => self.receive_addrs(id, list),
             Msg::Leave => self.receive_leave(id),
             Msg::Reject { reason, permanent, removed } => {
                 // A read-only member is told by the host or a co-host that it was removed (it
@@ -672,7 +744,7 @@ impl Session {
         let s = self.clone();
         self.rt.spawn(async move {
             for attempt in 0..10u32 {
-                if s.stopped() || !s.core.lock().wants_blob(&hash, &path) {
+                if s.stopped() || s.is_wiping() || !s.core.lock().wants_blob(&hash, &path) {
                     break;
                 }
                 let conns: Vec<Connection> = {
@@ -685,6 +757,10 @@ impl Session {
                 };
                 for conn in conns {
                     if let Ok(Some(data)) = s.request_blob(&conn, hash).await {
+                        if s.stopped() || s.is_wiping() {
+                            s.inflight.lock().remove(&hash);
+                            return;
+                        }
                         let written = s.core.lock().store_blob(&hash, &data);
                         if !written.is_empty() {
                             s.events.files_written(&s.root, &written);
@@ -700,7 +776,7 @@ impl Session {
     }
 
     async fn request_blob(&self, conn: &Connection, hash: [u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
-        let (mut send, mut recv) = conn.open_bi().await?;
+        let (mut send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.open_bi()).await??;
         self.send_direct(&mut send, &Msg::BlobRequest { hash }).await?;
         send.finish()?;
         let frame = tokio::time::timeout(BLOB_TIMEOUT, proto::read_frame(&mut recv)).await??;
@@ -713,7 +789,7 @@ impl Session {
     }
 
     async fn serve_blob(self: Arc<Self>, mut send: SendStream, mut recv: RecvStream) -> anyhow::Result<()> {
-        let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame(&mut recv)).await??;
+        let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, proto::read_frame_capped(&mut recv, proto::MAX_BLOB_REQ_FRAME)).await??;
         let (epoch, plain) = self.keys.read().open(&frame)?;
         let Msg::BlobRequest { hash } = proto::decode(epoch, &plain)? else { anyhow::bail!("expected a file request") };
         let data = self.core.lock().blob(&hash);
@@ -721,7 +797,12 @@ impl Session {
             Some(data) => Msg::BlobData { hash, data },
             None => Msg::BlobMissing { hash },
         };
-        self.send_direct(&mut send, &reply).await?;
+        let sealed = {
+            let k = self.keys.read();
+            proto::seal(&k, &reply)
+        }
+        .ok_or_else(|| anyhow::anyhow!("no key to send blob"))?;
+        tokio::time::timeout(BLOB_TIMEOUT, proto::write_frame(&mut send, &sealed)).await??;
         send.finish()?;
         let _ = tokio::time::timeout(BLOB_TIMEOUT, send.stopped()).await;
         Ok(())

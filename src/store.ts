@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { defaultSettings, withDefaults, type Settings } from "./settings";
 import { docs, flushDoc, flushAll, isDirty, anyDirty, closeDoc, closeAllDocs, reloadDocFromDisk, currentText, replaceDocText } from "./docs";
-import { attachCollab, detachCollab, flushCollab, isCollabActive, isCollabFile, collabApi, useCollab, samePath, heldFile } from "./collab";
+import { attachCollab, collabApi, collabReadOnly, collabText, detachCollab, editShared, flushCollab, heldFile, isCollabActive, isCollabFile, samePath, useCollab } from "./collab";
 import { clearIndex, reindexFromDisk, treeHasAll } from "./editor/projectIndex";
 import { t } from "./i18n";
 
@@ -123,6 +123,23 @@ async function bindCollab(path: string): Promise<boolean> {
     remoteEdit: () => {
       if (get().project?.path === path) get().scheduleAutoCompile();
     },
+    fileShared: (file) => {
+      if (get().project?.path !== path) return;
+      const d = docs.get(file);
+      const yt = collabText(path, file);
+      if (!d || !yt || d.collabBound === yt) return;
+      // The tab was opened (e.g. right after New File / Rename) before Rust ingested it into Y.Doc.
+      // Preserve any local edits typed in the unbound state, then rebind the editor to Y.Text.
+      const local = d.state ? d.state.doc.toString() : d.text;
+      if (!collabReadOnly() && local !== yt.toString()) {
+        try {
+          editShared(path, file, [{ from: 0, to: yt.length, insert: local }]);
+        } catch {
+          // Read-only race: fall back to shared text.
+        }
+      }
+      replaceDocText(file, yt.toString());
+    },
     readOnlyChanged: (readOnly) => {
       if (get().project?.path !== path) return;
       if (readOnly) {
@@ -160,7 +177,7 @@ function discardProject(path: string) {
     setWindowTitle("VellTeX");
     set({
       project: null, view: "dashboard", openFiles: [], activeFile: null, tree: null, cloud: null,
-      showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
+      dialog: null, showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
       compile: { running: false, stage: "", result: null, pdfData: null, pdfPath: null, pdfVersion: 0, pending: false, lastStart: 0, preambleCache: "off", compiledDirtyTick: -1 },
     });
     await api.closeProject(path).catch(() => {});
@@ -184,10 +201,38 @@ export async function rebindCollab(): Promise<void> {
   const p = useStore.getState().project;
   if (!p) return;
   await useStore.getState().saveAll();
-  await bindCollab(p.path);
+  const snapshots = new Map<string, string>();
   for (const f of [...docs.keys()]) {
     const t = currentText(f);
+    if (t !== null) snapshots.set(f, t);
+  }
+  await bindCollab(p.path);
+  for (const f of [...docs.keys()]) {
+    const t = currentText(f) ?? snapshots.get(f) ?? null;
     if (t !== null) replaceDocText(f, t);
+  }
+}
+
+/** Stop sharing or leave a shared project cleanly, preserving background tabs' latest shared text
+ *  and always rebinding open editors even if stopping fails. */
+export async function stopCollabAndRebind(): Promise<void> {
+  const p = useStore.getState().project;
+  if (!p) return;
+  await useStore.getState().saveAll();
+  await flushCollab().catch(() => {});
+  const snapshots = new Map<string, string>();
+  for (const f of [...docs.keys()]) {
+    const t = currentText(f);
+    if (t !== null) snapshots.set(f, t);
+  }
+  detachCollab();
+  try {
+    await collabApi.stop(p.path, true);
+  } finally {
+    await bindCollab(p.path).catch(() => {});
+    for (const [f, text] of snapshots) {
+      if (docs.has(f)) replaceDocText(f, collabText(p.path, f)?.toString() ?? text);
+    }
   }
 }
 
@@ -327,7 +372,11 @@ export const useStore = create<Store>((set, get) => ({
         // The old editor is still interactive while the new folder is opening.
         if (prev) await get().saveAll();
       } catch (error) {
-        if (prev) await api.openProject(prev.path);
+        if (prev) {
+          await api.openProject(prev.path).catch(() => {});
+          await bindCollab(prev.path).catch(() => {});
+          rebuildCollabEditors();
+        }
         throw error;
       }
       window.clearTimeout(autoTimer);
@@ -369,7 +418,7 @@ export const useStore = create<Store>((set, get) => ({
     if (p) await leaveCollab(p.path);
     set({
       project: null, view: "dashboard", openFiles: [], activeFile: null, tree: null, cloud: null,
-      showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
+      dialog: null, showHistory: false, includeOnly: null, syncTarget: null, gotoTarget: null,
       compile: { running: false, stage: "", result: null, pdfData: null, pdfPath: null, pdfVersion: 0, pending: false, lastStart: 0, preambleCache: "off", compiledDirtyTick: -1 },
     });
     if (p) await api.closeProject(p.path);

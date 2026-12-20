@@ -45,6 +45,7 @@ use store::{Entry, Secrets, SessionConfig};
 /// The app's collaboration sessions (at most one per project folder).
 pub struct Manager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    op_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     events: RwLock<Arc<dyn Events>>,
     /// Move files deleted by collaborators to the trash (off in tests).
     pub use_trash: bool,
@@ -59,6 +60,7 @@ impl Default for Manager {
     fn default() -> Self {
         Manager {
             sessions: Mutex::new(HashMap::new()),
+            op_locks: Mutex::new(HashMap::new()),
             events: RwLock::new(Arc::new(NoEvents)),
             use_trash: true,
             removals: None,
@@ -109,10 +111,59 @@ impl Manager {
         self.running(root).ok_or_else(|| anyhow::anyhow!("This project is not shared, or not open."))
     }
 
+    fn op_lock(&self, root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.op_locks.lock().entry(key(root)).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
     /// Is this project shared or joined (running or not)? Compiles of shared projects never
     /// enable shell-escape: collaborators could otherwise run programs on this computer.
     pub fn is_shared(&self, root: &Path) -> bool {
         self.running(root).is_some() || SessionConfig::find(root).is_some()
+    }
+
+    /// Is this project currently open (or saved) as a read-only shared project?
+    pub fn is_read_only(&self, root: &Path) -> bool {
+        if let Some(s) = self.running(root) {
+            return s.core.lock().is_read_only();
+        }
+        SessionConfig::find(root).is_some_and(|cfg| {
+            cfg.gone.is_none() && store::load_rosters(&cfg.dir()).is_empty() && store::load_view(&cfg.dir()).is_some()
+        })
+    }
+
+    /// Move saved collaboration state and keychain secrets when a project folder is renamed or moved.
+    pub async fn relocate(&self, old_root: &Path, new_root: &Path) -> anyhow::Result<()> {
+        let lock = self.op_lock(old_root);
+        let _guard = lock.lock().await;
+        let running = self.sessions.lock().remove(&key(old_root));
+        if let Some(s) = running {
+            s.stop().await;
+        }
+        let Some(mut cfg) = SessionConfig::find(old_root) else { return Ok(()) };
+        let old_dir = cfg.dir();
+        let old_account = cfg.account();
+        let secrets = Secrets::load(&old_dir, &old_account)?;
+        cfg.root = new_root.to_string_lossy().to_string();
+        let new_dir = cfg.dir();
+        let new_account = cfg.account();
+        if old_dir != new_dir {
+            if new_dir.exists() {
+                let _ = std::fs::remove_dir_all(&new_dir);
+            }
+            if let Some(parent) = new_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::project::copy_tree(&old_dir, &new_dir, &[])?;
+        }
+        secrets.save(&new_dir, &new_account)?;
+        cfg.save()?;
+        if old_account != new_account {
+            Secrets::delete(&old_dir, &old_account);
+        }
+        if old_dir != new_dir {
+            let _ = std::fs::remove_dir_all(&old_dir);
+        }
+        Ok(())
     }
 
     pub fn status(&self, root: &Path) -> Option<Status> {
@@ -121,6 +172,8 @@ impl Manager {
 
     /// Start sharing a project as its host.
     pub async fn share(&self, root: &Path, my_name: &str, relay: RelayChoice, mode: SyncMode) -> anyhow::Result<Status> {
+        let lock = self.op_lock(root);
+        let _guard = lock.lock().await;
         if self.is_shared(root) {
             anyhow::bail!("This project is already shared or joined; stop that first.");
         }
@@ -297,6 +350,8 @@ impl Manager {
 
     /// Start the saved session of a project (when it is opened). `None` if it is not shared.
     pub async fn resume(&self, root: &Path) -> anyhow::Result<Option<Status>> {
+        let lock = self.op_lock(root);
+        let _guard = lock.lock().await;
         if let Some(s) = self.running(root) {
             return Ok(Some(s.status()));
         }
@@ -304,13 +359,18 @@ impl Manager {
         let secrets = Secrets::load(&cfg.dir(), &cfg.account())?;
         let s = Session::start(cfg, secrets, self.events(), self.opts()).await?;
         s.record(store::Op { action: "online", ..Default::default() });
-        self.sessions.lock().insert(key(root), s.clone());
+        let prev = self.sessions.lock().insert(key(root), s.clone());
+        if let Some(old) = prev {
+            old.stop().await;
+        }
         Ok(Some(s.status()))
     }
 
     /// Stop collaborating on this computer. With `forget`, the session is deleted: the host ends
     /// the sharing for everyone, a member leaves (the folder stays as a local copy).
     pub async fn stop(&self, root: &Path, forget_it: bool) -> anyhow::Result<()> {
+        let lock = self.op_lock(root);
+        let _guard = lock.lock().await;
         let s = self.sessions.lock().remove(&key(root));
         if let Some(s) = &s {
             if forget_it {

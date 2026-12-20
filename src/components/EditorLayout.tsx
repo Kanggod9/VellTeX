@@ -20,7 +20,8 @@ import GitPanel from "./GitPanel";
 import AiPanel from "./AiPanel";
 import PackagesPanel from "./PackagesPanel";
 import CitePanel from "./CitePanel";
-import { getActiveView, wrapCommand, insertSnippet, wrapEnvironment } from "../editor/commands";
+import { getActiveView, getActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment } from "../editor/commands";
+import { collabReadOnly, collabUndo } from "../collab";
 import { kbd } from "../platform";
 import { t, tn } from "../i18n";
 
@@ -65,17 +66,18 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
 
   if (!project) return null;
   const backToProjects = () => s.closeProject().catch(e => s.toast(errMsg(e), "error"));
-  const v = () => getActiveView();
+  const v = () => (getActiveViewFile() && !s.showHistory ? getActiveView() : null);
+  const readOnly = collabReadOnly();
   const setLayout = (m: "split" | "editor" | "pdf") => s.setSettings({ layout: { mode: m } });
 
   const fileMenu: MenuItem[] = [
-    { label: t("New file…"), onClick: () => window.dispatchEvent(new CustomEvent("vt-new-file")) },
-    { label: t("Upload files…"), onClick: async () => {
+    { label: t("New file…"), disabled: readOnly, onClick: () => window.dispatchEvent(new CustomEvent("vt-new-file")) },
+    { label: t("Upload files…"), disabled: readOnly, onClick: async () => {
       const files = await openDialog({ multiple: true, title: t("Add files to the project") });
       if (!files) return;
       try { await api.importPaths(project.path, "", (Array.isArray(files) ? files : [files]) as string[]); s.refreshTree(); } catch (e) { s.toast(errMsg(e), "error"); }
     } },
-    { label: t("Import Word document as a .tex file…"), onClick: async () => {
+    { label: t("Import Word document as a .tex file…"), disabled: readOnly, onClick: async () => {
       const f = await pickFile({ title: t("Import a Word document into this project"), filters: [{ name: t("Word document"), extensions: ["docx", "docm"] }] });
       if (!f) return;
       s.toast(t("Converting the Word document to LaTeX…"));
@@ -124,8 +126,8 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     { label: t("Back to projects"), onClick: backToProjects },
   ];
   const editMenu: MenuItem[] = [
-    { label: t("Undo"), keys: "Ctrl+Z", onClick: () => { const x = v(); if (x) undo(x); } },
-    { label: t("Redo"), keys: "Ctrl+Y", onClick: () => { const x = v(); if (x) redo(x); } },
+    { label: t("Undo"), keys: "Ctrl+Z", onClick: () => { const f = getActiveViewFile(); if (f && collabUndo(project.path, f)) return; const x = v(); if (x) undo(x); } },
+    { label: t("Redo"), keys: "Ctrl+Y", onClick: () => { const f = getActiveViewFile(); if (f && collabUndo(project.path, f, true)) return; const x = v(); if (x) redo(x); } },
     { divider: true },
     { label: t("Find / replace"), keys: "Ctrl+F", onClick: () => { const x = v(); if (x) openSearchPanel(x); } },
     { label: t("Search the project"), keys: "Ctrl+Shift+F", onClick: () => s.setSidePanel("search") },

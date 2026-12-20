@@ -4,7 +4,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Lightbulb, Sparkles, Download, Package, ExternalLink, X, Copy, Wand2, RotateCcw } from "lucide-react";
 import { useStore } from "../store";
-import { useCollab, heldFile } from "../collab";
+import { collabReadOnly, heldFile, readOnlyMessage, useCollab } from "../collab";
 import { api, errMsg, type LogEntry } from "../api";
 import { askAI, extractLatexBlock, SYSTEM_DEBUG } from "../aiClient";
 import { currentText } from "../docs";
@@ -78,6 +78,10 @@ export default function LogsPanel() {
   };
 
   const applyAiFix = async (e: LogEntry, answer: string) => {
+    if (collabReadOnly()) {
+      s.toast(readOnlyMessage(), "error");
+      return;
+    }
     const code = extractLatexBlock(answer);
     if (!code) return;
     const isPreamblePkg = code.split("\n").every((l) => /^\s*(?:\\usepackage(?:\[[^\]]*\])?\{[^}]+\}|%.*)?\s*$/.test(l)) && /\\usepackage/.test(code);

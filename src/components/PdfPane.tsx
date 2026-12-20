@@ -79,7 +79,7 @@ export default function PdfPane() {
             try {
               const d = await loadDoc(project, loc.file);
               if (seq !== dblSeq) return;
-              const srcText = d.state ? d.state.doc.toString() : d.text.replace(/\r\n?/g, "\n");
+              const srcText = (currentText(loc.file) ?? d.text).replace(/\r\n?/g, "\n");
               spot = findWordInSource(srcText, loc.line, word);
             } catch { /* the file cannot be read: jump to the line */ }
           }

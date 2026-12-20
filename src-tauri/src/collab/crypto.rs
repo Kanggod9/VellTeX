@@ -96,8 +96,15 @@ impl Keys {
     }
 
     pub fn insert(&mut self, epoch: u64, key: [u8; KEY_LEN]) {
+        if epoch == 0 {
+            return;
+        }
         self.keys.insert(epoch, key);
         self.prune();
+    }
+
+    pub fn remove(&mut self, epoch: u64) -> bool {
+        epoch != 0 && self.keys.remove(&epoch).is_some()
     }
 
     /// Content keys (epochs ≥ 1), for storing.
@@ -173,7 +180,11 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
 }
 
 #[cfg(test)]
@@ -209,7 +220,13 @@ mod tests {
         for e in 3..20 {
             k.insert(e, random());
         }
-        assert!(k.get(0).is_some() && k.get(1).is_none() && k.current() == 19);
+        // Epoch 0 is the immutable handshake key and cannot be overwritten or removed.
+        let hs = k.handshake();
+        k.insert(0, random());
+        assert_eq!(k.handshake(), hs);
+        assert!(!k.remove(0));
+        assert!(k.remove(19));
+        assert!(k.get(19).is_none());
     }
 
     #[test]

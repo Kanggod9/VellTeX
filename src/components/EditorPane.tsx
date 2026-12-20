@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg } from "../api";
-import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced } from "../docs";
+import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced, setActiveDocFile } from "../docs";
 import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../editor/setup";
 import { clearFlash } from "../editor/flash";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
@@ -85,12 +85,16 @@ export default function EditorPane({ dark }: { dark: boolean }) {
   const makeDocState = (file: string, text: string) => {
     const p = useStore.getState().project;
     const yt = p ? collabText(p.path, file) : null;
-    if (!yt) return makeState(text);
     const d = docs.get(file);
+    if (!yt) {
+      if (d) d.collabBound = undefined;
+      return makeState(text);
+    }
     const shared = yt.toString();
     if (d) {
       d.text = shared;
       d.savedText = shared;
+      d.collabBound = yt;
     }
     return EditorState.create({
       doc: shared,
@@ -118,6 +122,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       view.destroy();
       viewRef.current = null;
       setActiveView(null);
+      setActiveDocFile(null);
     };
   }, []);
 
@@ -130,6 +135,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     if (prev && docs.get(prev)) docs.get(prev)!.state = view.state;
     fileRef.current = null; // until the next document is actually in the view
     setActiveViewFile(null);
+    setActiveDocFile(null);
     if (!activeFile) {
       setLintFile(null);
       setLoading(false);
@@ -139,6 +145,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     if (BINARY_EXT.test(activeFile)) {
       setLintFile(null);
       setLoading(false);
+      view.setState(makeState(""));
       return;
     }
     let cancelled = false;
@@ -154,6 +161,7 @@ export default function EditorPane({ dark }: { dark: boolean }) {
         setLintFile(activeFile);
         view.setState(d.state);
         setActiveViewFile(activeFile);
+        setActiveDocFile(activeFile);
         reconfigureAll(view, useStore.getState().settings, darkRef.current);
         const g = useStore.getState().gotoTarget;
         if (g && g.file === activeFile) {
@@ -173,8 +181,9 @@ export default function EditorPane({ dark }: { dark: boolean }) {
     return () => { cancelled = true; };
   }, [activeFile, project?.path]);
 
-  // Tell collaborators which file is open here.
+  // Tell collaborators which file is open here (and clear on unmount).
   useEffect(() => { setAwarenessFile(activeFile ?? null); }, [activeFile, project?.path]);
+  useEffect(() => () => setAwarenessFile(null), []);
 
   // Jump requests for the already-open file (log entries, search hits, SyncTeX).
   const gotoTarget = s.gotoTarget;

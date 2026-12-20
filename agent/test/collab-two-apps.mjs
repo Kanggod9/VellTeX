@@ -31,7 +31,11 @@ function profile(name) {
   const p = join(dir, name);
   mkdirSync(join(p, "config"), { recursive: true });
   writeFileSync(join(p, "config", "settings.json"), JSON.stringify({ projectsRoot: join(dir, `${name}-projects`), language: "en" }));
-  return { VELLTEX_TEST_PROFILE: p, VELLTEX_AGENT_DIR: join(p, "agent") };
+  return {
+    VELLTEX_TEST_PROFILE: p,
+    VELLTEX_AGENT_DIR: join(p, "agent"),
+    ...(process.platform === "win32" ? { WEBVIEW2_USER_DATA_FOLDER: join(p, "webview2") } : {}),
+  };
 }
 const A = profile("A");
 const B = profile("B");
@@ -59,6 +63,8 @@ function agent(env, tool, args = {}) {
 async function until(what, fn, ms = 90_000) {
   const t0 = Date.now();
   for (;;) {
+    const dead = apps.find((c) => c.exitCode !== null || c.signalCode !== null);
+    if (dead) throw new Error(`app exited early (${dead.exitCode ?? dead.signalCode}) while waiting for: ${what}`);
     try {
       if (fn()) return ((Date.now() - t0) / 1000).toFixed(2);
     } catch {
@@ -81,8 +87,12 @@ try {
   for (const env of [A, B]) await until("the window is ready", () => (agent(env, "get_state"), true), 180_000);
   agent(A, "open_project", { path: hostRoot });
   agent(B, "open_project", { path: memberRoot });
-  // Give both windows a moment to bind the editor to the shared document.
-  await sleep(4000);
+  // Wait until both windows have resumed live collaboration and connected to each other.
+  await until("both windows are online in collab_status", () => {
+    const a = JSON.parse(agent(A, "collab_status", {}));
+    const b = JSON.parse(agent(B, "collab_status", {}));
+    return a.shared === true && b.shared === true && a.membersOnline >= 1 && b.membersOnline >= 1;
+  }, 60_000);
 
   agent(A, "open_file", { file: "main.tex", line: 1, column: 1 });
   agent(A, "insert_text", { text: "% Typed in window A.\n" });
@@ -149,11 +159,20 @@ try {
   // Close both windows (and make sure they are gone before the folder is deleted).
   await Promise.all(apps.map((c) => new Promise((resolve) => {
     if (c.exitCode !== null || c.signalCode !== null) return resolve();
-    const force = setTimeout(() => c.kill("SIGKILL"), 10_000);
+    if (process.platform === "win32" && c.pid) {
+      try { execFileSync("taskkill", ["/T", "/F", "/PID", String(c.pid)], { stdio: "ignore" }); } catch {}
+    }
+    const force = setTimeout(() => { try { c.kill("SIGKILL"); } catch {} resolve(); }, 10_000);
     c.on("exit", () => { clearTimeout(force); resolve(); });
-    c.kill();
+    try { c.kill(); } catch { clearTimeout(force); resolve(); }
   })));
   if (keep) console.log(`kept ${dir}`);
-  else rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  else {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (e) {
+      console.warn(`cleanup warning: ${e.message}`);
+    }
+  }
 }
 process.exit(failed ? 1 : 0);

@@ -14,6 +14,7 @@ import { AgentSettings } from "../../agent/webview/AgentUi";
 import { UpdateSettings } from "./Updates";
 import { useUpdates } from "../updates";
 import { LiveCollabCard, JoinDialog, DeletionsDialog } from "./LivePanel";
+import { collabReadOnly, readOnlyMessage } from "../collab";
 import { currentLocale, LANGUAGES, resolveLocale, t, tk, tn, tx } from "../i18n";
 
 export default function Dialogs() {
@@ -524,7 +525,8 @@ function TexSettings() {
 
 function ProjectSettings() {
   const s = useStore();
-  const p = s.project!;
+  const p = s.project;
+  if (!p) return null;
   const texFiles = index.texFiles.length ? index.texFiles : [p.meta.mainFile];
   const saveMeta = (patch: Partial<typeof p.meta>) => s.updateMeta(patch).catch((e) => s.toast(errMsg(e), "error"));
   return (
@@ -718,10 +720,11 @@ function CompatDialog({ onClose }: { onClose: () => void }) {
 
 function ShareDialog({ onClose }: { onClose: () => void }) {
   const s = useStore();
-  const p = s.project!;
+  const p = s.project;
   const clouds = s.env?.cloud ?? [];
   const cloudLabels = cloudFolderLabels(clouds);
   const [cloudPath, setCloudPath] = useState<string | null>(null);
+  if (!p) return null;
   const targetIdx = Math.max(0, clouds.findIndex((c) => c.path === cloudPath));
   const target = clouds[targetIdx];
   const targetLabel = cloudLabels[targetIdx];
@@ -817,6 +820,10 @@ function InsertTableDialog({ onClose }: { onClose: () => void }) {
       .replace(/~/g, "\\textasciitilde{}")
       .replace(/\^/g, "\\textasciicircum{}");
   const insert = () => {
+    if (collabReadOnly()) {
+      useStore.getState().toast(readOnlyMessage(), "error");
+      return onClose();
+    }
     const v = getActiveView();
     if (!v) return onClose();
     const safeCols = Math.max(1, Math.min(20, cols));
@@ -901,6 +908,10 @@ function InsertFigureDialog({ onClose }: { onClose: () => void }) {
   const options = file && !index.images.includes(file) ? [file, ...index.images] : index.images;
   const effectiveFile = file || options[0] || "";
   const upload = async () => {
+    if (collabReadOnly()) {
+      s.toast(readOnlyMessage(), "error");
+      return;
+    }
     const f = await openDialog({ filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "pdf", "eps", "svg"] }] });
     if (!f || !s.project) return;
     try {
@@ -914,6 +925,10 @@ function InsertFigureDialog({ onClose }: { onClose: () => void }) {
     } catch (e) { s.toast(errMsg(e), "error"); }
   };
   const insert = () => {
+    if (collabReadOnly()) {
+      s.toast(readOnlyMessage(), "error");
+      return onClose();
+    }
     const v = getActiveView();
     if (v && effectiveFile) {
       insertText(

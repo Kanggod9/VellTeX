@@ -3,6 +3,7 @@ import { CaseSensitive, Regex, WholeWord, Replace, FileText } from "lucide-react
 import { useStore } from "../store";
 import { api, errMsg, type SearchHit } from "../api";
 import { flushAll, docs, reloadDocFromDisk } from "../docs";
+import { collabReadOnly, collabText, editShared, flushCollab, readOnlyMessage } from "../collab";
 import { rebuildIndex } from "../editor/projectIndex";
 import { t, tn } from "../i18n";
 
@@ -58,11 +59,42 @@ export default function SearchPanel() {
               kind: "confirm", title: t("Replace in all files?"), okText: t("Replace all"),
               message: t("Replace every occurrence of “{find}” with “{replace}” in the project? Previous versions stay in History.", { find: q, replace: rep }),
               onOk: async () => {
+                if (collabReadOnly()) {
+                  toast(readOnlyMessage(), "error");
+                  return;
+                }
                 try {
                   await useStore.getState().saveAll();
-                  const n = await api.replaceProject(project!.path, q, rep, re, cs, ww);
-                  for (const f of [...docs.keys()]) {
-                    try { await reloadDocFromDisk(project!.path, f); } catch { /* continue remaining open files */ }
+                  let n = 0;
+                  const affected = [...new Set((hits ?? []).map((h) => h.file))];
+                  const allShared = affected.length > 0 && affected.every((f) => collabText(project!.path, f) !== null);
+                  if (allShared) {
+                    const flags = cs ? "g" : "gi";
+                    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                    const pat = re ? q : esc(q);
+                    const rx = new RegExp(ww ? `\\b(?:${pat})\\b` : pat, flags);
+                    for (const f of affected) {
+                      const yt = collabText(project!.path, f);
+                      if (!yt) continue;
+                      const before = yt.toString();
+                      const changes: { from: number; to: number; insert: string }[] = [];
+                      rx.lastIndex = 0;
+                      let m: RegExpExecArray | null;
+                      while ((m = rx.exec(before)) !== null) {
+                        const match = m[0];
+                        const insert = re ? match.replace(new RegExp(ww ? `\\b(?:${pat})\\b` : pat, cs ? "" : "i"), rep) : rep;
+                        changes.push({ from: m.index, to: m.index + match.length, insert });
+                        n++;
+                        if (match.length === 0) rx.lastIndex++;
+                      }
+                      if (changes.length) editShared(project!.path, f, changes);
+                    }
+                    await flushCollab();
+                  } else {
+                    n = await api.replaceProject(project!.path, q, rep, re, cs, ww);
+                    for (const f of [...docs.keys()]) {
+                      try { await reloadDocFromDisk(project!.path, f); } catch { /* continue remaining open files */ }
+                    }
                   }
                   const st = useStore.getState();
                   st.markDirty();

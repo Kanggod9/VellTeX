@@ -208,11 +208,11 @@ impl Roster {
     }
 
     pub fn role(&self, id: &str) -> Option<Role> {
-        if self.banned.iter().any(|b| b == id) {
-            return None;
-        }
         if id == self.host {
             return Some(Role::Host);
+        }
+        if self.banned.iter().any(|b| b == id) {
+            return None;
         }
         self.members.iter().find(|m| m.id == id).map(|m| match m.role {
             MemberRole::CoHost => Role::CoHost(m.perms),
@@ -318,11 +318,28 @@ impl SignedRoster {
         if n.share_id != prev.share_id || n.host != prev.host {
             anyhow::bail!("member list for another project");
         }
-        if n.version != prev.version + 1 || n.prev != prev_signed.digest() {
+        if prev.version.checked_add(1) != Some(n.version) || n.prev != prev_signed.digest() {
             anyhow::bail!("member list version {} does not follow {}", n.version, prev.version);
         }
         if prev.ended {
             anyhow::bail!("the host stopped sharing this project");
+        }
+        if n.is_banned(&n.host) {
+            anyhow::bail!("the host cannot be removed");
+        }
+        {
+            let mut seen_members = std::collections::HashSet::with_capacity(n.members.len());
+            for m in &n.members {
+                if m.id == n.host || !seen_members.insert(m.id.as_str()) {
+                    anyhow::bail!("duplicate or invalid member in member list");
+                }
+            }
+            let mut seen_banned = std::collections::HashSet::with_capacity(n.banned.len());
+            for b in &n.banned {
+                if !seen_banned.insert(b.as_str()) {
+                    anyhow::bail!("duplicate removed member in member list");
+                }
+            }
         }
         self.verify_signature()?;
         // Orders to delete a copy: kept for good, only for removed members, only from the host.
@@ -350,8 +367,12 @@ impl SignedRoster {
                 return deny("readmit a removed member");
             }
         }
-        if n.banned.len() > prev.banned.len() && !p.remove {
-            return deny("remove members");
+        for b in &n.banned {
+            if !prev.banned.contains(b)
+                && (!p.remove || b == &prev.host || prev.role(b).is_some_and(|r| r.is_server()) || n.members.iter().any(|m| m.id == *b))
+            {
+                return deny("remove members");
+            }
         }
         for m in &prev.members {
             match n.members.iter().find(|x| x.id == m.id) {
@@ -362,6 +383,9 @@ impl SignedRoster {
                     }
                 }
                 Some(x) => {
+                    if m.name != x.name || m.added != x.added {
+                        return deny("change member details");
+                    }
                     let cohost_change = (m.role == MemberRole::CoHost) != (x.role == MemberRole::CoHost)
                         || (m.role == MemberRole::CoHost && m.perms != x.perms);
                     if cohost_change {
@@ -390,7 +414,7 @@ impl SignedRoster {
             return deny("renew invites");
         }
         let key_changed = n.key_epoch != prev.key_epoch || n.key_hash != prev.key_hash;
-        if key_changed && (!p.remove || n.key_epoch != prev.key_epoch + 1) {
+        if key_changed && (!p.remove || prev.key_epoch.checked_add(1) != Some(n.key_epoch)) {
             return deny("change the project key");
         }
         Ok(())
@@ -590,5 +614,32 @@ mod tests {
         let by_cohost = next(&r1, |r| r.viewer_perms.activity = true).sign(&c);
         assert!(by_host.wins_over(&by_cohost));
         assert!(!by_cohost.wins_over(&by_host));
+    }
+
+    #[test]
+    fn cohost_cannot_ban_host_or_cohost_or_duplicate_members() {
+        let (h, c, c2, e) = keys();
+        let g = base(&h).sign(&h);
+        let r1 = next(&g, |r| {
+            add(r, &c, MemberRole::CoHost, CoHostPerms::ALL);
+            add(r, &c2, MemberRole::CoHost, CoHostPerms::default());
+            add(r, &e, MemberRole::Editor, CoHostPerms::default());
+        })
+        .sign(&h);
+        // Co-host trying to add host to banned (while leaving members intact) must fail.
+        let ban_host = next(&r1, |r| r.banned.push(h.public().to_string())).sign(&c);
+        assert!(ban_host.check_transition(&r1).is_err());
+        assert_eq!(ban_host.roster.role(&h.public().to_string()), Some(Role::Host));
+        // Co-host trying to ban another co-host must fail.
+        let ban_cohost = next(&r1, |r| r.banned.push(c2.public().to_string())).sign(&c);
+        assert!(ban_cohost.check_transition(&r1).is_err());
+        // Co-host banning an editor while leaving them in `members` must fail.
+        let half_ban = next(&r1, |r| r.banned.push(e.public().to_string())).sign(&c);
+        assert!(half_ban.check_transition(&r1).is_err());
+        // Duplicate member IDs or mutating an existing member's name must fail.
+        let dup = next(&r1, |r| add(r, &e, MemberRole::Editor, CoHostPerms::default())).sign(&c);
+        assert!(dup.check_transition(&r1).is_err());
+        let rename = next(&r1, |r| r.members.iter_mut().find(|m| m.id == e.public().to_string()).unwrap().name = "spoof".into()).sign(&c);
+        assert!(rename.check_transition(&r1).is_err());
     }
 }

@@ -313,3 +313,66 @@ test("agent update_settings validates language codes against system and LANGUAGE
   const ok2 = await handlers.update_settings({ patch: { language: "system" } });
   assert.equal(ok2.language, "system");
 });
+
+test("agent collab tools reject viewer git mutations, empty permission patches, and preserve renew+role invite link", async () => {
+  const collab = await load("/src/collab.ts");
+  const Y = await import("yjs");
+  const baseStatus = {
+    root: "C:\\Projects\\Paper",
+    shareId: "abc",
+    projectName: "Paper",
+    myName: "Host",
+    myId: "id-host",
+    myRole: "host",
+    myPerms: { invite: true, remove: true, roles: true },
+    hostId: "id-host",
+    hostName: "Host",
+    mode: "mesh",
+    relay: "public",
+    link: { state: "online" },
+    peersOnline: 1,
+    members: [
+      { id: "id-host", shortId: "id-host", name: "Host", role: "host", perms: { invite: true, remove: true, roles: true }, online: true, added: 0 },
+      { id: "id-co", shortId: "id-co", name: "Co", role: "coHost", perms: { invite: true, remove: false, roles: false }, online: true, added: 0 },
+    ],
+    viewerPerms: { activity: true, members: true },
+    canSeeActivity: true,
+    pendingDeletions: [],
+    keyExchange: "X25519MLKEM768",
+    keyEpoch: 1,
+    rosterVersion: 2,
+    port: null,
+  };
+  let status = { ...baseStatus };
+  const doc = new Y.Doc();
+  doc.getMap("files").set("main.tex", new Y.Text("hello"));
+  const stateB64 = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
+  mockIPC((cmd, args) => {
+    if (cmd.startsWith("plugin:event|")) return 0;
+    if (cmd === "collab_resume") return status;
+    if (cmd === "collab_state") return stateB64;
+    if (cmd === "collab_activity") return [];
+    if (cmd === "collab_awareness") return undefined;
+    if (cmd === "collab_renew_invites") return status;
+    if (cmd === "collab_invite") return `velltex-collab:fresh-${args.role}`;
+    if (cmd === "git_action") return "ok";
+    throw Error(`unexpected ${cmd}`);
+  });
+  await collab.attachCollab("C:\\Projects\\Paper", { filesWritten() {}, remoteEdit() {}, readOnlyChanged() {}, wiped() {}, notShared() {} });
+  try {
+    // collab_invite({ renew: true, role: "editor" }) returns the new invite link (not overwritten by status.link).
+    const inv = await handlers.collab_invite({ renew: true, role: "editor" });
+    assert.equal(inv.renewed, true);
+    assert.equal(inv.link, "velltex-collab:fresh-editor");
+    // Empty permission objects must be rejected instead of bumping the roster version.
+    await assert.rejects(() => handlers.collab_member({ member: "Co", action: "set_permissions", permissions: {} }), /at least one boolean/);
+    await assert.rejects(() => handlers.collab_settings({ readOnlyMembersSee: {} }), /at least one boolean/);
+    // Read-only viewer must be refused on mutating git actions.
+    status = { ...baseStatus, myRole: "viewer", myPerms: { invite: false, remove: false, roles: false } };
+    collab.setStatus(status);
+    await assert.rejects(() => handlers.git({ action: "commit", message: "x" }), /read-only/i);
+    await assert.rejects(() => handlers.git({ action: "init" }), /read-only/i);
+  } finally {
+    collab.detachCollab();
+  }
+});

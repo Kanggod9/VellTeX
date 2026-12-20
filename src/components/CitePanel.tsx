@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { api, errMsg, type Paper } from "../api";
 import { index, rebuildIndex } from "../editor/projectIndex";
 import { docs, currentText, flushDoc, replaceDocText } from "../docs";
+import { collabReadOnly, collabText, editShared, flushCollab, readOnlyMessage } from "../collab";
 import { getActiveView, getActiveViewFile, insertText } from "../editor/commands";
 import { t } from "../i18n";
 
@@ -44,6 +45,10 @@ export default function CitePanel() {
 
   const add = async (p: Paper, i: number) => {
     if (!project) return;
+    if (collabReadOnly()) {
+      toast(readOnlyMessage(), "error");
+      return;
+    }
     setAdding(i);
     try {
       let bib = await api.paperBibtex(p.doi, p.arxiv);
@@ -65,10 +70,15 @@ export default function CitePanel() {
       const doc = docs.get(target);
       const newText = (existing.trimEnd() + "\n\n" + bib.trim() + "\n").trimStart();
       const active = getActiveView();
+      const shared = collabText(project.path, target);
       if (getActiveViewFile() === target && active) {
         // The .bib is open in the editor: append through the editor so undo works and nothing is lost.
         active.dispatch({ changes: { from: active.state.doc.length, insert: "\n\n" + bib.trim() + "\n" } });
         await flushDoc(project.path, target);
+        if (shared) await flushCollab();
+      } else if (shared) {
+        editShared(project.path, target, [{ from: 0, to: shared.length, insert: newText }]);
+        await flushCollab();
       } else if (doc?.state) {
         doc.state = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: newText } }).state;
         await flushDoc(project.path, target);

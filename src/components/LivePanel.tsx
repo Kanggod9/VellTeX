@@ -1,12 +1,12 @@
 // Live collaboration UI: share a project, join one, manage members, see who is online and what everyone did.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Radio, Copy, RefreshCw, UserMinus, ShieldCheck, LogOut, Users, Eye, Trash2, Undo2, AlertTriangle } from "lucide-react";
-import { useStore, rebindCollab } from "../store";
+import { useStore, rebindCollab, stopCollabAndRebind } from "../store";
 import { errMsg } from "../api";
 import { Dialog } from "./ui";
 import { t, tn, tx } from "../i18n";
 import {
-  collabApi, useCollab, usePeerFiles, detachCollab, setStatus, relayLabel, roleLabel, modeLabel, activityText,
+  collabApi, useCollab, usePeerFiles, setStatus, relayLabel, roleLabel, modeLabel, activityText,
   type RelayChoice, type SyncMode, type CollabStatus, type ActivityEntry, type MemberStatus, type MemberRole, type CoHostPerms,
 } from "../collab";
 
@@ -80,9 +80,10 @@ function MemberRow({ st, m, file, busy, act }: {
   st: CollabStatus; m: MemberStatus; file: string | null | undefined; busy: boolean;
   act: (fn: () => Promise<CollabStatus>, done?: string) => void;
 }) {
-  const p = useStore((s) => s.project)!;
+  const p = useStore((s) => s.project);
   const [confirming, setConfirming] = useState(false);
   const [deleteCopy, setDeleteCopy] = useState(false);
+  if (!p) return null;
   const me = st.myPerms;
   const isHost = st.myRole === "host";
   const self = m.id === st.myId;
@@ -141,7 +142,7 @@ function MemberRow({ st, m, file, busy, act }: {
 /** The "Live collaboration" card of the Share dialog. */
 export function LiveCollabCard({ onClose }: { onClose: () => void }) {
   const s = useStore();
-  const p = s.project!;
+  const p = s.project;
   const { status, activity } = useCollab();
   const peerFiles = usePeerFiles();
   const [name, setName] = useDefaultName();
@@ -151,6 +152,7 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [inviting, setInviting] = useState<"editor" | "viewer" | null>(null);
   const [lastInvite, setLastInvite] = useState<{ role: "editor" | "viewer"; link: string } | null>(null);
+  if (!p) return null;
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -203,10 +205,7 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
         : t("You are disconnected from your collaborators and leave the member list. The folder stays on this computer as an ordinary project."),
       onOk: async () => {
         try {
-          await s.saveAll();
-          detachCollab();
-          await collabApi.stop(p.path, true);
-          await rebindCollab();
+          await stopCollabAndRebind();
           s.toast(host ? t("Sharing stopped.") : t("You left the shared project."), "info");
         } catch (e) {
           s.toast(errMsg(e), "error");
@@ -287,10 +286,10 @@ export function LiveCollabCard({ onClose }: { onClose: () => void }) {
         <div className="col" style={{ gap: 6, marginTop: 10 }}>
           <div className="small">{tx("{title} — anyone with a link can join, so send it privately.", { title: <b>{t("Invite links")}</b> })}</div>
           <div className="row" style={{ flexWrap: "wrap" }}>
-            <button className="btn small" disabled={!!inviting} onClick={() => invite("editor")}>
+            <button className="btn small" disabled={busy || !!inviting} onClick={() => invite("editor")}>
               {inviting === "editor" ? <span className="spinner" /> : <Copy size={13} />} {t("Copy editor invite")}
             </button>
-            <button className="btn small" disabled={!!inviting} onClick={() => invite("viewer")}>
+            <button className="btn small" disabled={busy || !!inviting} onClick={() => invite("viewer")}>
               {inviting === "viewer" ? <span className="spinner" /> : <Eye size={13} />} {t("Copy read-only invite")}
             </button>
             <button className="btn ghost small" disabled={busy || !!inviting} title={t("Invite links made so far stop working; members stay members")}
@@ -356,27 +355,31 @@ export function DeletionsDialog({ onClose }: { onClose: () => void }) {
   const p = s.project;
   const status = useCollab((c) => c.status);
   const [busy, setBusy] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const files = status?.pendingDeletions ?? [];
   const viewer = status?.myRole === "viewer";
 
   const resolve = async (list: string[], action: "restore" | "delete") => {
     if (!p) return;
     setBusy(list.length > 1 ? "*" : list[0]);
+    let st: CollabStatus | null = null;
     try {
-      let st: CollabStatus | null = null;
       for (const f of list) st = await collabApi.resolveDeletion(p.path, f, action);
-      if (st) setStatus(st);
-      if (st && !st.pendingDeletions.length) onClose();
     } catch (e) {
       s.toast(errMsg(e), "error");
     } finally {
-      setBusy(null);
+      if (st) setStatus(st);
+      if (mounted.current) {
+        setBusy(null);
+        if (st && !st.pendingDeletions.length) onClose();
+      }
     }
   };
 
   return (
-    <Dialog title={t("Files deleted while VellTeX was closed")} onClose={onClose} size="medium" footer={<>
-      <button className="btn" onClick={onClose}>{t("Decide later")}</button>
+    <Dialog title={t("Files deleted while VellTeX was closed")} onClose={() => { if (!busy) onClose(); }} size="medium" footer={<>
+      <button className="btn" disabled={!!busy} onClick={onClose}>{t("Decide later")}</button>
       {files.length > 1 && <button className="btn" disabled={!!busy} onClick={() => resolve(files, "restore")}>{t("Restore all")}</button>}
       {files.length > 1 && !viewer && <button className="btn danger" disabled={!!busy} onClick={() => resolve(files, "delete")}>{t("Delete all for everyone")}</button>}
     </>}>
@@ -409,23 +412,27 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
   const [ticket, setTicket] = useState("");
   const [name, setName] = useDefaultName();
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const join = async () => {
     setBusy(true);
     try {
       const root = await collabApi.join(ticket.trim(), name.trim() || "Guest");
-      onClose();
+      if (mounted.current) onClose();
       await s.openProject(root);
-      if (useCollab.getState().status?.myRole === "viewer") s.toast(t("Joined as read-only: you can read, copy and compile the project, but not edit it."), "success");
-      else s.toast(t("Joined. Edits now sync live with your collaborators."), "success");
+      if (useStore.getState().project?.path === root) {
+        if (useCollab.getState().status?.myRole === "viewer") s.toast(t("Joined as read-only: you can read, copy and compile the project, but not edit it."), "success");
+        else s.toast(t("Joined. Edits now sync live with your collaborators."), "success");
+      }
     } catch (e) {
       s.toast(errMsg(e), "error");
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   return (
-    <Dialog title={t("Join a shared project")} onClose={onClose} size="medium" footer={<>
-      <button className="btn" onClick={onClose}>{t("Cancel")}</button>
+    <Dialog title={t("Join a shared project")} onClose={() => { if (!busy) onClose(); }} size="medium" footer={<>
+      <button className="btn" disabled={busy} onClick={onClose}>{t("Cancel")}</button>
       <button className="btn primary" disabled={busy || !ticket.trim().startsWith("velltex-collab:") || !name.trim()} onClick={join}>{busy ? t("Joining… (waiting for the project)") : t("Join")}</button>
     </>}>
       <div className="col" style={{ gap: 10 }}>
