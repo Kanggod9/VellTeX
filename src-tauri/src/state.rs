@@ -6,15 +6,25 @@ use crate::watcher::WatchState;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 use tokio::sync::watch;
+
+#[derive(Default)]
+struct DistroProbes {
+    first: Arc<OnceLock<()>>,
+    started: u64,
+    published: u64,
+}
 
 pub struct AppState {
     pub settings: SettingsStore,
     pub distro: RwLock<Option<TexDistro>>,
     pub distro_checked: RwLock<bool>,
     pub distro_gen: std::sync::atomic::AtomicU64,
+    /// Share the first tool probe between the startup worker, dashboard and compiler.
+    /// Each settings generation has its own gate so a stale probe cannot block a new one.
+    distro_probe: Mutex<DistroProbes>,
     /// project key -> cancel sender of the running compile
     pub compiles: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     pub compile_seq: std::sync::atomic::AtomicU64,
@@ -48,6 +58,7 @@ impl AppState {
             distro: RwLock::new(None),
             distro_checked: RwLock::new(false),
             distro_gen: std::sync::atomic::AtomicU64::new(1),
+            distro_probe: Mutex::default(),
             compiles: Mutex::new(HashMap::new()),
             compile_seq: std::sync::atomic::AtomicU64::new(1),
             compile_locks: Mutex::new(HashMap::new()),
@@ -116,32 +127,77 @@ impl AppState {
     }
 
     pub fn invalidate_distro(&self) {
-        self.distro_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        *self.distro_checked.write() = false;
+        {
+            let mut probe = self.distro_probe.lock();
+            self.distro_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.distro_checked.write() = false;
+            probe.first = Arc::default();
+        }
         self.invalidate_pkg_cache();
     }
 
     /// The detected TeX distribution (detected lazily, cached).
     pub fn distro(&self) -> Option<TexDistro> {
-        if !*self.distro_checked.read() {
-            return self.refresh_distro();
+        self.distro_with(|| self.detect_distro())
+    }
+
+    fn distro_with(&self, mut detect: impl FnMut() -> Option<TexDistro>) -> Option<TexDistro> {
+        loop {
+            // Read both fields in publication order. If the settings changed
+            // while we waited, join the new gate instead of using the old bin.
+            {
+                let distro = self.distro.read();
+                if *self.distro_checked.read() {
+                    return distro.clone();
+                }
+            }
+            let (probe, gen) = {
+                let probe = self.distro_probe.lock();
+                (probe.first.clone(), self.distro_gen.load(std::sync::atomic::Ordering::SeqCst))
+            };
+            // Only wait on the gate, never hold the cache or settings locks during a probe.
+            probe.get_or_init(|| {
+                if !*self.distro_checked.read() {
+                    self.probe_distro(gen, &mut detect);
+                }
+            });
         }
-        self.distro.read().clone()
+    }
+
+    fn detect_distro(&self) -> Option<TexDistro> {
+        let o = self.settings.str_at("/tex/binDir").filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+        crate::tex::distro::detect(o.as_deref())
     }
 
     pub fn refresh_distro(&self) -> Option<TexDistro> {
+        // An explicit refresh must always run a fresh detection.
         let gen = self.distro_gen.load(std::sync::atomic::Ordering::SeqCst);
+        self.probe_distro(gen, || self.detect_distro())
+    }
+
+    fn probe_distro(&self, gen: u64, detect: impl FnOnce() -> Option<TexDistro>) -> Option<TexDistro> {
+        let ticket = {
+            let mut probes = self.distro_probe.lock();
+            probes.started += 1;
+            probes.started
+        };
         self.invalidate_pkg_cache();
-        let o = self.settings.str_at("/tex/binDir").filter(|s| !s.trim().is_empty()).map(PathBuf::from);
-        let d = crate::tex::distro::detect(o.as_deref());
+        let d = detect();
+        let mut probes = self.distro_probe.lock();
         let mut dg = self.distro.write();
         let mut cg = self.distro_checked.write();
-        if self.distro_gen.load(std::sync::atomic::Ordering::SeqCst) == gen {
+        if self.distro_gen.load(std::sync::atomic::Ordering::SeqCst) == gen && ticket > probes.published {
+            probes.published = ticket;
+            // A package listing may have used an earlier result while this
+            // probe ran. Retire it before publishing the replacement.
+            if *cg {
+                self.invalidate_pkg_cache();
+            }
             *dg = d.clone();
             *cg = true;
             d
         } else {
-            // Invalidated while detection was in flight; do not overwrite with stale state.
+            // Settings changed or a newer refresh finished while we were detecting.
             dg.clone()
         }
     }
@@ -161,6 +217,134 @@ impl Default for AppState {
 mod tests {
     use super::*;
     use crate::tex::packages::PackageInfo;
+
+    fn fixture(name: &str) -> TexDistro {
+        TexDistro {
+            kind: "texlive".into(), name: name.into(), version_line: String::new(),
+            bin_dir: PathBuf::new(), root: None, bundled: false, tools: Default::default(),
+            texmf_local: None, system_packaged: false,
+        }
+    }
+
+    #[test]
+    fn concurrent_first_detection_runs_once_even_when_tex_is_missing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let st = AppState::new();
+        let start = std::sync::Barrier::new(8);
+        let calls = AtomicUsize::new(0);
+        for expected in [Some("one"), None, Some("two")] {
+            st.invalidate_distro();
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        let found = st.distro_with(|| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            expected.map(fixture)
+                        });
+                        assert_eq!(found.as_ref().map(|d| d.name.as_str()), expected);
+                    });
+                }
+            });
+            assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
+            let cached = st.distro_with(|| panic!("unexpected detection"));
+            assert_eq!(cached.as_ref().map(|d| d.name.as_str()), expected);
+        }
+    }
+
+    #[test]
+    fn changed_bin_does_not_queue_behind_or_publish_a_stale_probe() {
+        use std::sync::mpsc::channel;
+        let st = AppState::new();
+        let (started, wait) = channel();
+        let (finish, hold) = channel();
+        let state = &st;
+        std::thread::scope(|scope| {
+            let old = scope.spawn(move || state.distro_with(|| {
+                started.send(()).unwrap();
+                hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Some(fixture("stale"))
+            }));
+            wait.recv().unwrap();
+            st.invalidate_distro();
+            assert_eq!(st.distro_with(|| Some(fixture("current"))).unwrap().name, "current");
+            finish.send(()).unwrap();
+            assert_eq!(old.join().unwrap().unwrap().name, "current");
+        });
+        let gen = st.distro_gen.load(std::sync::atomic::Ordering::SeqCst);
+        st.probe_distro(gen, || Some(fixture("explicit")));
+        assert_eq!(st.distro_with(|| panic!("unexpected detection")).unwrap().name, "explicit");
+    }
+
+    #[test]
+    fn late_startup_probe_cannot_replace_a_completed_refresh() {
+        for refreshed in [Some("newer"), None] {
+            let st = AppState::new();
+            let gen = st.distro_gen.load(std::sync::atomic::Ordering::SeqCst);
+            let result = st.distro_with(|| {
+                st.probe_distro(gen, || refreshed.map(fixture));
+                Some(fixture("older"))
+            });
+            assert_eq!(result.as_ref().map(|d| d.name.as_str()), refreshed);
+            let cached = st.distro_with(|| panic!("refresh was lost"));
+            assert_eq!(cached.as_ref().map(|d| d.name.as_str()), refreshed);
+        }
+    }
+
+    #[test]
+    fn lone_probe_retries_when_its_settings_changed_during_detection() {
+        let st = AppState::new();
+        let mut count = 0;
+        let current = st.distro_with(|| {
+            count += 1;
+            if count == 1 {
+                st.invalidate_distro();
+                Some(fixture("stale"))
+            } else {
+                Some(fixture("current"))
+            }
+        });
+        assert_eq!(count, 2);
+        assert_eq!(current.unwrap().name, "current");
+    }
+
+    #[test]
+    fn refresh_drops_package_lists_from_an_overlapping_lazy_probe() {
+        use std::sync::mpsc::channel;
+        let st = AppState::new();
+        let state = &st;
+        let (started, wait) = channel();
+        let (finish, hold) = channel();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || state.distro_with(|| {
+                started.send(()).unwrap();
+                hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Some(fixture("first"))
+            }));
+            wait.recv().unwrap();
+            let gen = st.distro_gen.load(std::sync::atomic::Ordering::SeqCst);
+            let mut listing = 0;
+            let refreshed = st.probe_distro(gen, || {
+                // pkg_installed takes the generation before it joins the first probe.
+                listing = st.pkg_cache_gen();
+                finish.send(()).unwrap();
+                let d = st.distro_with(|| panic!("duplicated the first probe")).unwrap();
+                assert_eq!(d.name, "first");
+                st.set_pkg_cache_if_current(listing, vec![PackageInfo {
+                    name: "first-only".into(), description: String::new(), installed: true,
+                }]);
+                assert!(st.pkg_cache.lock().is_some());
+                Some(fixture("refreshed"))
+            });
+            first.join().unwrap();
+            assert_eq!(refreshed.unwrap().name, "refreshed");
+            assert!(st.pkg_cache.lock().is_none());
+            // A list which finished later must not repopulate the old cache either.
+            st.set_pkg_cache_if_current(listing, Vec::new());
+            assert!(st.pkg_cache.lock().is_none());
+        });
+    }
 
     #[test]
     fn pkg_cache_generation_drops_stale_writes() {

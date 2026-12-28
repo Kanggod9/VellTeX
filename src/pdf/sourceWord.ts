@@ -65,17 +65,19 @@ const isCjk = (c: string) => /[\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uAC00-\uD
 /** The text that `src[start, end)` typesets, with a map back to source offsets. */
 export function latexToPlain(src: string, start = 0, end = src.length): Plain {
   const out: Plain = { text: "", from: [], to: [] };
+  // Looking back into a growing concatenation can copy the whole prefix at every space.
+  let last = "";
   const emit = (s: string, a: number, b: number) => {
-    for (const ch of s) {
-      out.text += ch;
-      for (let k = 0; k < ch.length; k++) {
-        out.from.push(a);
-        out.to.push(b);
-      }
+    if (!s.length) return;
+    out.text += s;
+    last = s[s.length - 1];
+    for (let k = 0; k < s.length; k++) {
+      out.from.push(a);
+      out.to.push(b);
     }
   };
   const space = (a: number, b: number) => {
-    if (!out.text.endsWith(" ")) emit(" ", a, b);
+    if (last !== " ") emit(" ", a, b);
   };
   const skipOpt = (i: number) => {
     let k = i;
@@ -179,7 +181,9 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
           i = after;
           continue;
         }
-        if (!starred && SYMBOLS[name] !== undefined) {
+        // A user macro can be named \constructor or \toString. Inherited
+        // properties are neither typeset symbols nor argument counts.
+        if (!starred && Object.prototype.hasOwnProperty.call(SYMBOLS, name)) {
           const afterSym = src[j] === "{" && src[j + 1] === "}" ? j + 2 : j;
           emit(SYMBOLS[name], i, afterSym);
           i = afterSym;
@@ -214,7 +218,7 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
             continue;
           }
         }
-        if (SKIP_LEADING_ARGS[name]) {
+        if (Object.prototype.hasOwnProperty.call(SKIP_LEADING_ARGS, name)) {
           let k = jAfter;
           k = skipOpt(k);
           for (let s = 0; s < SKIP_LEADING_ARGS[name]; s++) k = skipBrace(k);
@@ -263,8 +267,7 @@ export function latexToPlain(src: string, start = 0, end = src.length): Plain {
     }
     if (c === "~" || /\s/.test(c)) {
       // Single newlines between adjacent CJK characters do not insert spaces in xeCJK/luatexja.
-      const prevChar = out.text.length ? out.text[out.text.length - 1] : "";
-      if (c === "\n" && prevChar && isCjk(prevChar) && i + 1 < end && isCjk(src[i + 1])) {
+      if (c === "\n" && last && isCjk(last) && i + 1 < end && isCjk(src[i + 1])) {
         i++;
         continue;
       }
@@ -332,7 +335,7 @@ function contextScore(pdf: string[], src: string[]): number {
 
 function lineStarts(src: string): number[] {
   const starts = [0];
-  for (let i = 0; i < src.length; i++) if (src[i] === "\n") starts.push(i + 1);
+  for (let i = src.indexOf("\n"); i !== -1; i = src.indexOf("\n", i + 1)) starts.push(i + 1);
   return starts;
 }
 

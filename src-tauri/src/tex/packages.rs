@@ -114,19 +114,10 @@ fn run(distro: &TexDistro, exe: &Path, args: &[&str], cwd: Option<&Path>) -> any
         }
         buf
     });
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() >= PKG_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            drop(t_out);
-            drop(t_err);
-            anyhow::bail!("{} timed out after {}s", exe.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), PKG_TIMEOUT.as_secs());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+    let Some(status) = crate::util::wait_for_child(&mut child, PKG_TIMEOUT)? else {
+        drop(t_out);
+        drop(t_err);
+        anyhow::bail!("{} timed out after {}s", exe.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), PKG_TIMEOUT.as_secs());
     };
     let s = format!(
         "{}{}",

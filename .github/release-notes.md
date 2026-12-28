@@ -1,11 +1,13 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.2.2
+### What's new in 0.2.3
 
-* **Hardened live collaboration security & protocol reliability:** blocks `.git`/`.velltex` regular-file injection, prevents co-hosts from banning the host/other co-hosts or demoting members with unsigned `ViewerView` messages, blocks roster rollback and multi-step fork ping-pong loops, fixes concurrent key-rotation desyncs, enforces strict per-frame incremental limits and timeouts against OOM/zombie connections, and blocks read-only viewer member-list probing, activity forgery, awareness spoofing, and address-book poisoning.
-* **No lost edits in shared projects:** newly created or renamed shared files immediately bind to `Y.Doc` without discarding early typing, background shared tabs preserve collaborators' edits across saves and when stopping/leaving collaboration, Edit → Undo/Redo and Vim `u`/`Ctrl-r` no longer revert collaborators' edits, and background `.bib` citations, History restores, and Search Replace All sync cleanly through the shared document.
-* **Project lifecycle, read-only enforcement & offline-deletion reliability:** trashing a shared project stops and forgets its session cleanly, renaming or moving a shared project migrates its collaboration state and keychain secrets, read-only viewer access is enforced across both the UI and backend commands (including Git, file operations, and AI fixes), offline-deleted files awaiting a decision stay persisted across restarts, failed atomic writes retry automatically, symlinked/macOS project folders watch reliably, and closing/wiping a project clears open dialogs without crashing.
-* **Polished MCP collaboration tools:** `collab_invite` with `renew: true` and `role` now returns the new invite link, `insert_text` flushes shared edits before returning, `git` blocks read-only mutations, and `collab_member`/`collab_settings` reject empty permission patches. Works with VellTeX 0.2.0 and 0.2.1 on other computers.
+* **Editing large projects.** VellTeX reuses unchanged text and file tree rows as you type. It reads closed files in batches when indexing labels and citations, and keeps newer edits when an older read finishes late.
+* **More reliable pdfLaTeX builds.** A cached preamble could add a blank first page before a figure or table. This update fixes that layout issue and checks the saved format, compiler and project inputs before reuse. VellTeX rebuilds older preamble caches once.
+* **Failed builds.** VellTeX now reports compiler and DVI conversion failures even when the log has no error message. It keeps a complete preview available for inspection and rejects PDFs with a missing header or end marker.
+* **PDF search and SyncTeX.** Search reuses highlights, and repeated jumps between source and PDF use an index. Navigation also handles included files and more Windows filenames correctly.
+* **Live collaboration.** File requests now queue when a peer is busy and resume when a connection is available. Edits in shared background tabs stay in sync.
+* **History and agent tools.** VellTeX finds recent snapshots faster and does less work when an agent reads part of a long file or applies several edits together.
 
 ### Downloads
 

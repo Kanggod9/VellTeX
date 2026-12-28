@@ -14,7 +14,7 @@
 use super::distro::{tex_env, TexDistro, TEX_ENV_REMOVALS};
 use vt_texlog::{parse_bibtex_log, parse_latex_log, LogEntry, LogLevel};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
@@ -327,11 +327,15 @@ fn aux_hash(bd: &Path) -> String {
     h.finalize().to_hex().to_string()
 }
 
-fn hash_file_into(h: &mut blake3::Hasher, p: &Path) {
+fn read_and_hash(h: &mut blake3::Hasher, p: &Path) -> Option<Vec<u8>> {
     h.update(p.to_string_lossy().as_bytes());
-    if let Ok(b) = std::fs::read(p) {
-        h.update(&b);
-    }
+    let b = std::fs::read(p).ok()?;
+    h.update(&b);
+    Some(b)
+}
+
+fn hash_file_into(h: &mut blake3::Hasher, p: &Path) {
+    let _ = read_and_hash(h, p);
 }
 
 /// Collect all .aux files reachable from the main aux via \@input.
@@ -437,7 +441,23 @@ fn bib_plan(bd: &Path, job: &str, tex_cwd: &Path, root: &Path, requested: &str) 
 }
 
 fn read_lossy(p: &Path) -> Option<String> {
-    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).to_string())
+    std::fs::read(p).ok().map(decode_lossy)
+}
+
+fn decode_lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn preamble_input(h: &mut blake3::Hasher, path: &Path) -> Option<String> {
+    // Follow dependencies in the same bytes we hashed. Preserve the second
+    // read attempt when the first one failed (e.g. a transient file lock).
+    let bytes = read_and_hash(h, path).or_else(|| {
+        // read_and_hash has already included the path.
+        let retry = std::fs::read(path).ok()?;
+        h.update(&retry);
+        Some(retry)
+    })?;
+    Some(decode_lossy(bytes))
 }
 
 /// Location of `\begin{document}` (byte offset) outside comments.
@@ -451,6 +471,40 @@ pub fn preamble_end(text: &str) -> Option<usize> {
         offset += line.len();
     }
     None
+}
+
+// Keep the exact preamble bytes for cache identity. In particular, different
+// letters in a Latin-1 source can decode to the same replacement character.
+// The body is not part of the signature and can be much larger than the header.
+fn read_preamble(mut source: impl std::io::BufRead) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    loop {
+        let start = bytes.len();
+        if source.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(None);
+        }
+        let line = &bytes[start..];
+        if !line.contains(&b'\\') {
+            continue;
+        }
+        let end = match std::str::from_utf8(line) {
+            Ok(s) => preamble_end(s),
+            Err(_) => {
+                // Delimiters, escapes and comments are ASCII. Retain the original
+                // byte offsets even on a mixed-encoding line with the delimiter.
+                let ascii: String = line.iter().map(|&b| if b.is_ascii() { char::from(b) } else { '?' }).collect();
+                preamble_end(&ascii)
+            }
+        };
+        if let Some(end) = end {
+            bytes.truncate(start + end);
+            return Ok(Some(bytes));
+        }
+    }
+}
+
+fn main_preamble(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    read_preamble(std::io::BufReader::new(std::fs::File::open(path)?))
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -474,6 +528,61 @@ struct FmtState {
     sig: String,
     status: String, // "ok" | "bad"
     name: String,
+    #[serde(default)]
+    inputs: Option<FmtInputs>,
+}
+
+// Keep the signature and name readable by older VellTeX versions. A format
+// without this information predates the page-state repair and needs one rebuild.
+#[derive(Serialize, Deserialize)]
+struct FmtInputs {
+    revision: u32,
+    engine: PathBuf,
+    bytes: u64,
+    digest: Option<String>,
+    // Additional project files actually opened by TeX, e.g. macro-expanded
+    // inputs not covered by the static preamble signature.
+    extra: BTreeMap<String, String>,
+}
+
+const FMT_REVISION: u32 = 1;
+
+fn project_input_hash(root: &Path, rel: &str) -> Option<String> {
+    let path = crate::util::resolve_in(root, rel).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    file_hash(&path)
+}
+
+fn file_hash(path: &Path) -> Option<String> {
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(std::fs::File::open(path).ok()?).ok()?;
+    Some(hash.finalize().to_hex().to_string())
+}
+
+impl FmtState {
+    fn current(&self, root: &Path, bd: &Path, engine: &Path, sig: &str) -> bool {
+        let Some(inputs) = &self.inputs else { return false };
+        if self.sig != sig || inputs.revision != FMT_REVISION || inputs.engine != engine {
+            return false;
+        }
+        if self.status == "ok" {
+            if self.name != format!("vtpre-{sig}") {
+                return false;
+            }
+            let path = bd.join(format!("{}.fmt", self.name));
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() == inputs.bytes) {
+                return false;
+            }
+            // A damaged or overwritten format may still be loadable, including
+            // when the file size and timestamp have been preserved.
+            if inputs.digest.is_none() || file_hash(&path) != inputs.digest {
+                return false;
+            }
+        }
+        inputs.extra.iter().all(|(rel, hash)| project_input_hash(root, rel).as_ref() == Some(hash))
+    }
 }
 
 fn fmt_state_path(bd: &Path) -> PathBuf {
@@ -487,19 +596,23 @@ fn read_fmt_state(bd: &Path) -> FmtState {
         .unwrap_or_default()
 }
 
-fn write_fmt_state(bd: &Path, st: &FmtState) {
-    if let Ok(s) = serde_json::to_string(st) {
-        let _ = std::fs::write(fmt_state_path(bd), s);
-    }
+fn write_fmt_state(bd: &Path, st: &FmtState) -> anyhow::Result<()> {
+    crate::util::write_atomic(&fmt_state_path(bd), &serde_json::to_vec(st)?)
 }
 
 /// Signature of everything that is baked into a precompiled preamble.
-fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, project_root: &Path, preamble: &str, opts: &CompileOptions) -> String {
+fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, project_root: &Path, preamble: impl AsRef<[u8]>, opts: &CompileOptions) -> String {
+    scan_preamble(distro, main_abs, tex_cwd, project_root, preamble.as_ref(), opts).0
+}
+
+fn scan_preamble(
+    distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, project_root: &Path, preamble: &[u8], opts: &CompileOptions,
+) -> (String, HashSet<String>) {
     let mut h = blake3::Hasher::new();
     h.update(distro.version_line.as_bytes());
     h.update(opts.engine.as_bytes());
     h.update(main_abs.to_string_lossy().as_bytes());
-    h.update(preamble.as_bytes());
+    h.update(preamble);
     h.update(if opts.shell_escape { b"se1" } else { b"se0" });
     // Local packages/classes/config files in `tex_cwd` and `project_root` can change the preamble's meaning.
     let mut scan_dirs = vec![tex_cwd];
@@ -522,19 +635,26 @@ fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, proje
     }
     local_files.sort();
     local_files.dedup();
-    for f in local_files {
-        hash_file_into(&mut h, &f);
+    for f in &local_files {
+        if crate::util::is_within_dir(project_root, f, false) && f.is_file() {
+            hash_file_into(&mut h, f);
+        }
     }
     // Recursively follow \input/\include/\subfile and local \usepackage/\documentclass{subdir/...}.
     static INPUT_RE: once_cell::sync::Lazy<regex::Regex> =
         once_cell::sync::Lazy::new(|| regex::Regex::new(r"\\(?:input|include|subfile)\{([^}]+)\}").unwrap());
     static PKG_RE: once_cell::sync::Lazy<regex::Regex> =
         once_cell::sync::Lazy::new(|| regex::Regex::new(r"\\(?:usepackage|RequirePackage|documentclass)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap());
-    let mut visited = std::collections::HashSet::new();
-    let mut stack = vec![preamble.to_string()];
+    let mut visited = HashSet::new();
+    let mut stack = vec![String::from_utf8_lossy(preamble).into_owned()];
     while let Some(src) = stack.pop() {
         if visited.len() >= 64 {
             break;
+        }
+        // Stripping comments removes only a suffix of each line. A file without
+        // either pattern cannot add dependencies. Its bytes are already hashed.
+        if !INPUT_RE.is_match(&src) && !PKG_RE.is_match(&src) {
+            continue;
         }
         for line in src.lines() {
             let code = strip_comment(line);
@@ -546,8 +666,7 @@ fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, proje
                     if cand.is_file() && crate::util::is_within_dir(project_root, &cand, false) {
                         let key = crate::util::normalize_for_compare(&cand);
                         if visited.insert(key) {
-                            hash_file_into(&mut h, &cand);
-                            if let Some(child_text) = read_lossy(&cand) {
+                            if let Some(child_text) = preamble_input(&mut h, &cand) {
                                 stack.push(child_text);
                             }
                         }
@@ -567,8 +686,7 @@ fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, proje
                             if cand.is_file() && crate::util::is_within_dir(project_root, &cand, false) {
                                 let key = crate::util::normalize_for_compare(&cand);
                                 if visited.insert(key) {
-                                    hash_file_into(&mut h, &cand);
-                                    if let Some(child_text) = read_lossy(&cand) {
+                                    if let Some(child_text) = preamble_input(&mut h, &cand) {
                                         stack.push(child_text);
                                     }
                                 }
@@ -579,7 +697,8 @@ fn preamble_signature(distro: &TexDistro, main_abs: &Path, tex_cwd: &Path, proje
             }
         }
     }
-    h.finalize().to_hex()[..16].to_string()
+    visited.extend(local_files.iter().map(|p| crate::util::normalize_for_compare(p)));
+    (h.finalize().to_hex()[..16].to_string(), visited)
 }
 
 /// Preamble contents that are known not to survive format dumping (comments stripped).
@@ -612,10 +731,117 @@ pub struct FmtJob {
     pub shell_escape: bool,
 }
 
+impl FmtJob {
+    // Editors, collaborators and file watchers can all write between the
+    // foreground compile and this job. Never label a newer preamble with an
+    // older signature, including when the user later undoes the edit.
+    fn check_inputs(&self) -> anyhow::Result<HashSet<String>> {
+        let main = self.tex_cwd.join(&self.main_name);
+        anyhow::ensure!(crate::util::is_within_dir(&self.project_root, &main, false), "main file moved");
+        let preamble = main_preamble(&main)?.ok_or_else(|| anyhow::anyhow!("preamble changed"))?;
+        let opts = CompileOptions { shell_escape: self.shell_escape, ..Default::default() };
+        let (sig, known) = scan_preamble(&self.distro, &main, &self.tex_cwd, &self.project_root, &preamble, &opts);
+        anyhow::ensure!(self.sig == sig, "preamble changed");
+        Ok(known)
+    }
+
+    fn recorded_inputs(&self, fls: &str, mut known: HashSet<String>) -> anyhow::Result<BTreeMap<String, String>> {
+        let mut extra = BTreeMap::new();
+        known.insert(crate::util::normalize_for_compare(&self.tex_cwd.join(&self.main_name)));
+        for file in fls.lines().filter_map(|line| line.strip_prefix("INPUT ")) {
+            // A recorder file is generated from untrusted TeX. It must never
+            // authorize a read outside the project, even after a link changes.
+            let mut path = self.tex_cwd.join(file).components().collect::<PathBuf>();
+            // A nested main file may read ../shared.tex. Resolve the parent
+            // only under the project. Never follow links while collapsing ..
+            // and never canonicalize arbitrary absolute paths from the recorder.
+            if path.components().any(|c| c == std::path::Component::ParentDir) {
+                let Some(p) = self.project_parent_input(&path) else { continue };
+                path = p;
+            }
+            if !crate::util::is_within_dir(&self.project_root, &path, false)
+                || !known.insert(crate::util::normalize_for_compare(&path))
+            {
+                continue;
+            }
+            let rel = crate::util::rel_path(&self.project_root, &path);
+            let hash = project_input_hash(&self.project_root, &rel).ok_or_else(|| anyhow::anyhow!("preamble dependency changed"))?;
+            extra.insert(rel, hash);
+        }
+        Ok(extra)
+    }
+
+    fn project_parent_input(&self, path: &Path) -> Option<PathBuf> {
+        use std::path::Component;
+        let mut out = self.project_root.clone();
+        for part in path.strip_prefix(&self.project_root).ok()?.components() {
+            match part {
+                Component::Normal(name) => out.push(name),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !crate::util::is_within_dir(&self.project_root, &out, false)
+                        || !std::fs::symlink_metadata(&out).ok()?.is_dir()
+                    {
+                        return None;
+                    }
+                    out.pop();
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+}
+
+fn stale_format_file(file: &str, current: &str) -> bool {
+    let Some((stem, ext)) = file.rsplit_once('.') else { return false };
+    let Some(sig) = stem.strip_prefix("vtpre-") else { return false };
+    stem != current && sig.len() == 16 && sig.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(ext, "fmt" | "fls" | "log")
+}
+
+/// A LaTeX class can leave writes and colour specials on the still-empty
+/// first page. To finish that page at \dump, pdfTeX appends an empty line,
+/// fill glue and a forced penalty (-2^30). LaTeX normally stores that whole
+/// artificial page in \@holdpg. It then reappears at the first float, and
+/// the real first page also loses its previous depth.
+///
+/// Intercept only that final penalty during format generation. Preserve the
+/// pre-existing nodes without the synthetic line, its topskip and fill. At
+/// load time restore the exact output routine (including its group), page
+/// state and pending material before mylatexformat starts reading the file.
+/// The command is constant. The source name remains a separate argument.
+const PREAMBLE_BOOTSTRAP: &str = concat!(
+    r"\makeatletter",
+    r"\let\VellTeX@dump\dump",
+    r"\def\dump{",
+        r"\let\dump\VellTeX@dump",
+        r"\ifvmode\ifdim\pagegoal=\maxdimen\ifvoid\@holdpg",
+            r"\edef\VellTeX@output{\the\output}",
+            r"\ifx\VellTeX@output\@empty\else",
+                r"\edef\VellTeX@restore{",
+                    r"\ifnum\lastnodetype=13 \penalty\the\lastpenalty\relax\fi",
+                    r"\prevdepth=\the\prevdepth\relax}",
+                r"\output{",
+                    r"\ifnum\outputpenalty=-1073741824 ",
+                        r"\global\deadcycles=0 ",
+                        r"\global\setbox\@holdpg=\vbox{\unvbox255\unskip\setbox0=\lastbox\unskip}",
+                    r"\else\VellTeX@output\fi}",
+                r"\everyjob\expandafter{\expandafter\VellTeX@resume\the\everyjob}",
+            r"\fi",
+        r"\fi\fi\fi",
+        r"\dump}",
+    r"\def\VellTeX@resume{",
+        r"\expandafter\output\VellTeX@output",
+        r"\ifvbox\@holdpg\unvbox\@holdpg\fi",
+        r"\VellTeX@restore}",
+    r"\makeatother\input mylatexformat.ltx",
+);
+
 /// Build the precompiled preamble format with mylatexformat. Runs in the background.
 pub async fn build_preamble_format(job: FmtJob) -> anyhow::Result<u64> {
     let t = Instant::now();
     let exe = job.distro.require("pdflatex")?;
+    job.check_inputs()?;
     let name = format!("vtpre-{}", job.sig);
     let mut env = tex_env(&job.distro);
     let sep = if cfg!(windows) { ";" } else { ":" };
@@ -633,24 +859,60 @@ pub async fn build_preamble_format(job: FmtJob) -> anyhow::Result<u64> {
     if job.shell_escape {
         args.push("-shell-escape".into());
     }
+    let recorder = job.bd.join(format!("{name}.fls"));
+    let fmt = job.bd.join(format!("{name}.fmt"));
+    let old_fmt = file_stamp(&fmt);
+    let old_recorder = file_stamp(&recorder);
+    if job.distro.kind == "texlive" {
+        args.push("-recorder".into());
+    }
     args.extend([
         "&pdflatex".into(),
-        "mylatexformat.ltx".into(),
+        PREAMBLE_BOOTSTRAP.into(),
         job.main_name.clone(),
     ]);
+    // A changed recorded dependency can keep the same static signature. If
+    // this build is interrupted, no old record may point to the new bytes.
+    if read_fmt_state(&job.bd).sig == job.sig {
+        write_fmt_state(&job.bd, &FmtState::default())?;
+    }
     let (_tx, mut rx) = watch::channel(false);
+    let started = SystemTime::now();
     let out = run_tool(&exe, &args, &job.tex_cwd, &env, &mut rx, Instant::now() + Duration::from_secs(180)).await?;
-    let fmt = job.bd.join(format!("{name}.fmt"));
-    let ok = out.code == Some(0) && fmt.is_file();
+    anyhow::ensure!(!out.timed_out && !out.cancelled, "preamble format build interrupted");
+    let known = job.check_inputs()?;
+    let bytes = std::fs::symlink_metadata(&fmt).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    let ok = out.code == Some(0) && bytes != 0;
+    let digest = if ok {
+        anyhow::ensure!(file_stamp(&fmt) != old_fmt, "format was not rewritten");
+        Some(file_hash(&fmt).ok_or_else(|| anyhow::anyhow!("unreadable preamble format"))?)
+    } else {
+        None
+    };
+    let extra = if job.distro.kind == "texlive" && file_stamp(&recorder).is_some() && file_stamp(&recorder) != old_recorder {
+        anyhow::ensure!(std::fs::symlink_metadata(&recorder)?.is_file(), "invalid preamble recorder");
+        let fls = read_lossy(&recorder).ok_or_else(|| anyhow::anyhow!("missing preamble recorder"))?;
+        job.recorded_inputs(&fls, known)?
+    } else {
+        anyhow::ensure!(!ok || job.distro.kind != "texlive", "preamble recorder was not rewritten");
+        BTreeMap::new()
+    };
+    // Recorder-only dependencies were unknown before TeX read them. A concurrent
+    // edit must not associate the old contents with a hash of the newer file.
+    for rel in extra.keys() {
+        let path = crate::util::resolve_in(&job.project_root, rel)?;
+        anyhow::ensure!(std::fs::metadata(path)?.modified()? <= started, "preamble dependency modified during format build");
+    }
+    let inputs = Some(FmtInputs { revision: FMT_REVISION, engine: exe, bytes, digest, extra });
     write_fmt_state(
         &job.bd,
-        &FmtState { sig: job.sig.clone(), status: if ok { "ok".into() } else { "bad".into() }, name: name.clone() },
-    );
+        &FmtState { sig: job.sig.clone(), status: if ok { "ok".into() } else { "bad".into() }, name: name.clone(), inputs },
+    )?;
     // Remove stale formats from older preambles.
     if let Ok(rd) = std::fs::read_dir(&job.bd) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("vtpre-") && !n.starts_with(&name) && n != "vtpre-state.json" {
+            if stale_format_file(&n, &name) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -712,13 +974,9 @@ pub async fn compile(
 
     // Snapshot existing PDF and DVI metadata so a fast-failing compile cannot pass off stale output as fresh.
     let pdf_path = bd.join(format!("{job}.pdf"));
-    let pdf_before: Option<(SystemTime, u64)> = std::fs::metadata(&pdf_path)
-        .ok()
-        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    let pdf_before = file_stamp(&pdf_path);
     let dvi_path = bd.join(format!("{job}.dvi"));
-    let dvi_before: Option<(SystemTime, u64)> = std::fs::metadata(&dvi_path)
-        .ok()
-        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    let dvi_before = file_stamp(&dvi_path);
     if opts.bib_tool == "auto" {
         // Remove any stale `.bcf` from an earlier biblatex build so removing biblatex won't keep invoking biber.
         let _ = std::fs::remove_file(bd.join(format!("{job}.bcf")));
@@ -731,7 +989,7 @@ pub async fn compile(
     };
 
     // ---- precompiled preamble decision ------------------------------------------------------------
-    let main_text = read_lossy(&main_abs).unwrap_or_default();
+    let mut preamble_lines = 0;
     let has_include_only = safe_include_only.is_some();
     let mut preamble_cache = "off".to_string();
     let mut fmt_name: Option<String> = None;
@@ -739,17 +997,22 @@ pub async fn compile(
     if opts.fast_preamble && !opts.draft && !has_include_only {
         if engine_name != "pdflatex" {
             preamble_cache = "unsupported".into();
-        } else if let Some(end) = preamble_end(&main_text) {
-            let preamble = &main_text[..end];
-            if preamble_dump_unsafe(preamble) || (distro.kind != "texlive" && distro.kind != "miktex") {
+        } else if let Ok(Some(bytes)) = main_preamble(&main_abs) {
+            let preamble = String::from_utf8_lossy(&bytes);
+            if preamble_dump_unsafe(&preamble) || (distro.kind != "texlive" && distro.kind != "miktex") {
                 preamble_cache = "unsupported".into();
             } else {
-                let sig = preamble_signature(distro, &main_abs, &tex_cwd, project_root, preamble, opts);
+                preamble_lines = preamble.lines().count() as u32;
+                // An unknown engine is compiled using the pdfLaTeX fallback.
+                // The background job must hash the same effective engine.
+                let effective = CompileOptions { shell_escape: opts.shell_escape, ..Default::default() };
+                let sig = preamble_signature(distro, &main_abs, &tex_cwd, project_root, &bytes, &effective);
                 let st = read_fmt_state(&bd);
-                if st.sig == sig && st.status == "ok" && bd.join(format!("{}.fmt", st.name)).is_file() {
+                let current = st.current(project_root, &bd, &engine, &sig);
+                if current && st.status == "ok" {
                     preamble_cache = "used".into();
                     fmt_name = Some(st.name);
-                } else if st.sig == sig && st.status == "bad" {
+                } else if current && st.status == "bad" {
                     preamble_cache = "incompatible".into();
                 } else {
                     preamble_cache = "pending".into();
@@ -807,6 +1070,8 @@ pub async fn compile(
     };
 
     let mut use_fmt = fmt_name.clone();
+    let mut check_plain_retry = false;
+    let log_path = bd.join(format!("{job}.log"));
     let mut fmt_env = env.clone();
     fmt_env.push(("TEXFORMATS".into(), format!("{}{sep}", bd.display()).into()));
 
@@ -821,6 +1086,7 @@ pub async fn compile(
         let before = prev_aux;
         progress(Progress { stage: format!("{engine_name} (pass {pass_no})"), pass: pass_no });
         let args = engine_args(&use_fmt);
+        let log_before = file_stamp(&log_path);
         let out = run_tool(&engine, &args, &tex_cwd, if use_fmt.is_some() { &fmt_env } else { &env }, &mut cancel, deadline).await?;
         passes.push(PassInfo {
             tool: engine_name.clone(),
@@ -835,32 +1101,56 @@ pub async fn compile(
                 &bd, &job, &tex_cwd, project_root, t0, pdf_before, passes, Vec::new(), last_raw_log, bib_log, console_tail, preamble_cache, opts, &engine_name,
             ));
         }
-        let raw = read_lossy(&bd.join(format!("{job}.log"))).unwrap_or_default();
+        // A truncated or unreadable format can abort TeX before it even opens
+        // the job log. An old "Output written" line is not evidence of success.
+        let early_failure = out.code != Some(0)
+            && !out.output.contains("Transcript written on ")
+            && !is_file_fresh(&log_path, log_before, "");
+        let raw = if early_failure { String::new() } else { read_lossy(&log_path).unwrap_or_default() };
         summary = parse_latex_log(&raw, &tex_cwd);
         last_raw_log = raw;
+        if early_failure {
+            summary.fatal = true;
+            summary.errors += 1;
+            summary.entries.push(LogEntry::new(LogLevel::Error, format!("{engine_name} exited before writing the log.")));
+        } else if out.code != Some(0) && summary.errors == 0 {
+            // A crash can leave a fresh log without a TeX diagnostic. Allow the
+            // normal plain retry, but never build a format from a failed run.
+            summary.fatal = true;
+        }
 
         // A cached preamble that misbehaves: fall back to a normal pass and remember it.
         if use_fmt.is_some() {
-            let preamble_lines = main_text[..preamble_end(&main_text).unwrap_or(0)].lines().count() as u32;
             let has_preamble_err = summary.entries.iter().any(|e| {
                 matches!(e.level, LogLevel::Error)
                     && e.file.as_deref().map(|f| f.ends_with(&main_name)).unwrap_or(false)
                     && e.line.map(|l| l <= preamble_lines).unwrap_or(false)
             });
-            let suspicious = (last_raw_log.contains("mylatexformat") && summary.errors > 0)
+            let suspicious = early_failure || (last_raw_log.contains("mylatexformat") && summary.errors > 0)
                 || has_preamble_err
                 || (summary.fatal && summary.entries.iter().all(|e| !matches!(e.level, LogLevel::Error) || e.line.is_none()));
             if suspicious {
-                if let Some(sig) = &fmt_sig {
-                    write_fmt_state(&bd, &FmtState { sig: sig.clone(), status: "bad".into(), name: String::new() });
+                if !early_failure {
+                    // Only a pass which ran could have damaged the aux file.
+                    let _ = std::fs::remove_file(bd.join(format!("{job}.aux")));
                 }
-                // Remove potentially corrupted `.aux` written by the failed cached-preamble pass.
-                let _ = std::fs::remove_file(bd.join(format!("{job}.aux")));
                 use_fmt = None;
-                preamble_cache = "incompatible".into();
+                check_plain_retry = !early_failure;
+                preamble_cache = if early_failure { "pending" } else { "incompatible" }.into();
                 pass_no -= 1;
                 prev_aux = before;
                 continue;
+            }
+        } else if check_plain_retry {
+            // A body typo can appear with and without the format. Only retire
+            // the format if the same input succeeded without it.
+            check_plain_retry = false;
+            if out.code == Some(0) && summary.errors == 0 && !summary.fatal {
+                let mut st = read_fmt_state(&bd);
+                if fmt_sig.as_ref() == Some(&st.sig) {
+                    st.status = "bad".into();
+                    let _ = write_fmt_state(&bd, &st);
+                }
             }
         }
 
@@ -1031,7 +1321,6 @@ pub async fn compile(
 
     // Schedule a precompiled-preamble build when the preamble is clean and not cached yet.
     if preamble_cache == "pending" {
-        let preamble_lines = main_text[..preamble_end(&main_text).unwrap_or(0)].lines().count() as u32;
         let preamble_errors = summary.entries.iter().any(|e| {
             matches!(e.level, LogLevel::Error)
                 && (e.line.map(|l| l <= preamble_lines).unwrap_or(true) && e.file.as_deref().map(|f| f.ends_with(&main_name)).unwrap_or(true))
@@ -1093,6 +1382,24 @@ fn normalize_rel_join(prefix: &str, rel: &str) -> String {
     segs.join("/")
 }
 
+// A killed engine can leave a non-empty PDF, even one mentioned in the log.
+// Check only the header and final block of TeX output, not every page.
+fn pdf_has_markers(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0; 5];
+    file.read_exact(&mut header)?;
+    if &header != b"%PDF-" {
+        return Ok(false);
+    }
+    let mut tail = [0; 1024];
+    let len = file.metadata()?.len();
+    let n = len.min(tail.len() as u64) as usize;
+    file.seek(SeekFrom::Start(len - n as u64))?;
+    file.read_exact(&mut tail[..n])?;
+    Ok(tail[..n].trim_ascii_end().ends_with(b"%%EOF"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish(
     status: &str,
@@ -1123,6 +1430,26 @@ fn finish(
             }
         }
     }
+    // Only the final engine pass counts. A failed cached pass can be
+    // superseded by a successful plain retry. DVI conversion must also succeed.
+    let last_engine = passes.iter().rev().find(|p| p.tool == engine);
+    let converter = passes.last().filter(|p| p.tool == "dvipdfmx");
+    let failed = last_engine.into_iter().chain(converter).find(|p| p.exit_code != Some(0));
+    let pdf_path = bd.join(format!("{job}.pdf"));
+    let evidence = if engine != "latex" && failed.is_none() { raw_log.as_str() } else { "" };
+    let fresh = status == "done" && is_file_fresh(&pdf_path, pdf_before, evidence);
+    let pdf_ok = fresh && pdf_has_markers(&pdf_path).unwrap_or(false);
+    if status == "done" && !entries.iter().any(|e| e.level == LogLevel::Error) {
+        if let Some(pass) = failed {
+            let message = match pass.exit_code {
+                Some(code) => format!("{} exited with code {code}.", pass.tool),
+                None => format!("{} terminated without an exit code.", pass.tool),
+            };
+            entries.push(LogEntry::new(LogLevel::Error, message));
+        } else if fresh && !pdf_ok {
+            entries.push(LogEntry::new(LogLevel::Error, "The output PDF is incomplete or unreadable."));
+        }
+    }
     // Deduplicate entries BEFORE tallying errors/warnings/typesetting counts.
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
     entries.retain(|e| {
@@ -1133,26 +1460,10 @@ fn finish(
     let warnings = entries.iter().filter(|e| matches!(e.level, LogLevel::Warning)).count();
     let typesetting = entries.iter().filter(|e| matches!(e.level, LogLevel::Typesetting)).count();
 
-    let pdf_path = bd.join(format!("{job}.pdf"));
     let synctex = [bd.join(format!("{job}.synctex.gz")), bd.join(format!("{job}.synctex"))]
         .into_iter()
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().to_string());
-    let pdf_ok = std::fs::metadata(&pdf_path)
-        .ok()
-        .map(|m| {
-            if m.len() == 0 {
-                return false;
-            }
-            match (pdf_before, m.modified().ok()) {
-                (Some((old_t, old_len)), Some(new_t)) => {
-                    new_t != old_t || m.len() != old_len || (engine != "latex" && raw_log.contains("Output written on "))
-                }
-                (None, _) => true,
-                (Some(_), None) => raw_log.contains("Output written on "),
-            }
-        })
-        .unwrap_or(false);
     let status = match status {
         "done" => {
             if !pdf_ok {
@@ -1255,6 +1566,11 @@ pub(crate) fn validate_include_only(list: &[String]) -> anyhow::Result<Vec<Strin
     Ok(out)
 }
 
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 fn is_file_fresh(path: &Path, before: Option<(SystemTime, u64)>, raw_log: &str) -> bool {
     std::fs::metadata(path)
         .ok()
@@ -1276,6 +1592,311 @@ fn is_file_fresh(path: &Path, before: Option<(SystemTime, u64)>, raw_log: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COMPLETE: &[u8] = b"%PDF-1.5\n...\n%%EOF\r\n";
+
+    fn finish_fixture(
+        status: &str,
+        steps: &[(&str, Option<i32>)],
+        bytes: &[u8],
+        unchanged: bool,
+        entries: Vec<LogEntry>,
+    ) -> CompileResult {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bd = std::env::temp_dir().join(format!("vt-output-{}-{}-{seq}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&bd).unwrap();
+        let file = bd.join("main.pdf");
+        std::fs::write(&file, bytes).unwrap();
+        let before = if unchanged { Some(file_stamp(&file).unwrap()) } else { None };
+        let passes = steps.iter().map(|&(tool, exit_code)| PassInfo {
+            tool: tool.into(), label: tool.into(), ms: 1, exit_code,
+        }).collect();
+        let result = finish(
+            status, &bd, "main", &bd, &bd, Instant::now(), before, passes, entries,
+            "Output written on main.pdf (1 page).".into(), None, String::new(), "off".into(),
+            &CompileOptions::default(), steps[0].0,
+        );
+        if let Some(view) = &result.pdf {
+            assert!(Path::new(view).starts_with(bd.join("_view")));
+            assert_eq!(std::fs::read(view).unwrap(), bytes);
+        } else {
+            assert!(!bd.join("_view").exists());
+        }
+        std::fs::remove_dir_all(bd).unwrap();
+        result
+    }
+
+    #[test]
+    fn incomplete_pdf_never_reaches_the_viewer_even_with_a_success_log() {
+        for bytes in [b"%PD".as_slice(), b"%PDF-1.7\n...", b"junk\n%%EOF\n", b"%PDF-1.7\n%%EOF\npartial"] {
+            for exit in [Some(0), Some(29), None] {
+                let r = finish_fixture("done", &[("pdflatex", exit)], bytes, false, vec![]);
+                assert_eq!(r.status, "failure");
+                assert!(r.pdf.is_none());
+                assert_eq!(r.errors, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_final_engine_or_converter_is_an_error_with_a_complete_preview() {
+        let latex = ("latex", Some(0));
+        for steps in [
+            vec![("pdflatex", Some(29))],
+            vec![("xelatex", None)],
+            vec![("lualatex", Some(0)), ("lualatex", Some(1))],
+            vec![latex, ("dvipdfmx", Some(1))],
+            vec![("latex", Some(1)), ("dvipdfmx", Some(0))],
+        ] {
+            let r = finish_fixture("done", &steps, COMPLETE, false, vec![]);
+            assert_eq!(r.status, "error");
+            assert_eq!(r.errors, 1);
+            assert!(r.pdf.is_some());
+            let stale = finish_fixture("done", &steps, COMPLETE, true, vec![]);
+            assert_eq!(stale.status, "failure");
+            assert!(stale.pdf.is_none());
+        }
+        let diagnostic = LogEntry::new(LogLevel::Error, "Undefined control sequence.");
+        let r = finish_fixture("done", &[("pdflatex", Some(1))], COMPLETE, false, vec![diagnostic.clone()]);
+        assert_eq!(r.entries, vec![diagnostic]);
+        assert_eq!(r.status, "error");
+        assert!(r.pdf.is_some());
+    }
+
+    #[test]
+    fn recovered_preamble_and_cancelled_compiles_keep_their_final_status() {
+        let mut large = b"%PDF-1.5\n".to_vec();
+        large.resize(8192, b'x');
+        large.extend_from_slice(b"\n%%EOF\n");
+        let steps = [("pdflatex", Some(1)), ("pdflatex", Some(0))];
+        let r = finish_fixture("done", &steps, &large, false, vec![]);
+        assert_eq!(r.status, "success");
+        assert_eq!(r.errors, 0);
+        assert!(r.pdf.is_some());
+        for status in ["cancelled", "timeout"] {
+            let r = finish_fixture(status, &[("pdflatex", None)], COMPLETE, false, vec![]);
+            assert_eq!(r.status, status);
+            assert_eq!(r.errors, 0);
+            assert!(r.pdf.is_none());
+        }
+    }
+
+    fn test_distro() -> TexDistro {
+        TexDistro {
+            kind: "texlive".into(),
+            name: "Fixture".into(),
+            version_line: "test".into(),
+            bin_dir: PathBuf::new(),
+            root: None,
+            bundled: false,
+            tools: Default::default(),
+            texmf_local: None,
+            system_packaged: false,
+        }
+    }
+
+    #[test]
+    fn preamble_signature_preserves_raw_bytes_order_cycles_and_invalidation() {
+        let root = std::env::temp_dir().join(format!("vt-preamble-{}-{}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("parts")).unwrap();
+        let main = root.join("main.tex");
+        let preamble = "\\input{parts/base}\n% \\input{ignored}\n\\usepackage{parts/local}\n";
+        let files = [
+            ("class.cfg", &b"local config"[..]),
+            ("parts/base.tex", &b"\xff\n\\input{parts/inner}\n"[..]),
+            ("parts/local.sty", &b"\\input{parts/base}"[..]),
+            ("parts/inner.tex", &b"\\input{parts/base}"[..]),
+        ];
+        let mut expected = blake3::Hasher::new();
+        expected.update(b"testpdflatex");
+        expected.update(main.to_string_lossy().as_bytes());
+        expected.update(preamble.as_bytes());
+        expected.update(b"se0");
+        for (name, data) in files {
+            let path = root.join(name);
+            std::fs::write(&path, data).unwrap();
+            expected.update(path.to_string_lossy().as_bytes());
+            expected.update(data);
+        }
+        let signature = || preamble_signature(&test_distro(), &main, &root, &root, preamble, &CompileOptions::default());
+        let first = signature();
+        assert_eq!(first, expected.finalize().to_hex()[..16]);
+        std::fs::write(root.join("ignored.tex"), "ignored").unwrap();
+        assert_eq!(signature(), first);
+        std::fs::write(root.join("parts/inner.tex"), "\\input{parts/next}").unwrap();
+        assert_ne!(signature(), first);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preamble_reader_keeps_offsets_and_stops_before_the_body() {
+        for prefix in [
+            "", "line\n", "中文 \r\n% \\begin{document}\r\n", "é\\% ", "x \\\\% \\begin{document}\n",
+            "\\newcommand{\\test}{β}%\r\n\\pagestyle{plain} ",
+        ] {
+            let input = format!("{prefix}\\begin{{document}} here\nbody\n");
+            assert_eq!(preamble_end(&input), Some(prefix.len()));
+            for n in [1, 9, 8192] {
+                let r = std::io::BufReader::with_capacity(n, input.as_bytes());
+                assert_eq!(read_preamble(r).unwrap().unwrap(), prefix.as_bytes());
+            }
+        }
+        let mut bytes = &b"%\xfe\\begin{document}\r\n\xe9\\%\\begin{document}\xff\r\nbody"[..];
+        assert_eq!(read_preamble(&mut bytes).unwrap().unwrap(), b"%\xfe\\begin{document}\r\n\xe9\\%");
+        assert_eq!(bytes, b"body");
+        assert!(read_preamble(&b"% \\begin{document}\nmissing"[..]).unwrap().is_none());
+        assert!(read_preamble(&b""[..]).unwrap().is_none());
+        // An arbitrarily large body after the header must not be scanned.
+        let mut text = b"abc\n\\begin{document}\n".to_vec();
+        text.resize(1 << 20, b'x');
+        let mut large = std::io::Cursor::new(text);
+        let reader = std::io::BufReader::with_capacity(64, &mut large);
+        assert_eq!(read_preamble(reader).unwrap().unwrap(), b"abc\n");
+        assert_eq!(large.position(), 64);
+    }
+
+    #[test]
+    fn queued_format_rejects_changed_legacy_source_even_when_lossy_text_matches() {
+        let root = std::env::temp_dir().join(format!("vt-encoding-{}-{}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let main = root.join("main.tex");
+        let first = b"\\def\\title{caf\xe9}\n\\begin{document}\nBody";
+        let second = b"\\def\\title{caf\xe8}\n\\begin{document}\nBody";
+        assert_eq!(String::from_utf8_lossy(first), String::from_utf8_lossy(second));
+        std::fs::write(&main, first).unwrap();
+        let distro = test_distro();
+        let signature = |distro: &TexDistro| {
+            let raw = main_preamble(&main).unwrap().unwrap();
+            preamble_signature(distro, &main, &root, &root, raw, &CompileOptions::default())
+        };
+        let sig = signature(&distro);
+        let job = FmtJob {
+            distro, project_root: root.clone(), tex_cwd: root.clone(), bd: root.join("out"),
+            main_name: "main.tex".into(), sig, shell_escape: false,
+        };
+        assert!(job.check_inputs().is_ok());
+        std::fs::write(&main, second).unwrap();
+        assert_ne!(signature(&job.distro), job.sig);
+        assert!(job.check_inputs().is_err());
+        std::fs::write(&main, [first.as_slice(), b"\n\xe8"].concat()).unwrap();
+        assert_eq!(signature(&job.distro), job.sig);
+        assert!(job.check_inputs().is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_format_can_follow_body_edits_but_not_changed_inputs() {
+        let root = std::env::temp_dir().join(format!("vt-fmt-job-{}-{}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let cwd = root.join("nested");
+        std::fs::create_dir(&cwd).unwrap();
+        let main = cwd.join("paper.tex");
+        let pre = "\\documentclass{article}\n\\input{defs}\n";
+        std::fs::write(&main, format!("{pre}\\begin{{document}}\nOriginal")).unwrap();
+        std::fs::write(root.join("defs.tex"), "A").unwrap();
+        let distro = test_distro();
+        let sig = preamble_signature(&distro, &main, &cwd, &root, pre, &CompileOptions::default());
+        let job = FmtJob {
+            distro, project_root: root.clone(), tex_cwd: cwd, bd: root.join("out"),
+            main_name: "paper.tex".into(), sig, shell_escape: false,
+        };
+        assert!(job.check_inputs().is_ok());
+        std::fs::write(&main, format!("{pre}\\begin{{document}}\nRevised")).unwrap();
+        assert!(job.check_inputs().is_ok());
+        std::fs::write(root.join("defs.tex"), "B").unwrap();
+        assert!(job.check_inputs().is_err());
+        std::fs::write(root.join("defs.tex"), "A").unwrap();
+        std::fs::write(&main, format!("{pre}\\relax\n\\begin{{document}}\nRevised")).unwrap();
+        assert!(job.check_inputs().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorded_preamble_inputs_cover_expanded_names_and_reject_invalid_state() {
+        let root = std::env::temp_dir().join(format!("vt-fls-{}-{}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let bd = root.join("out");
+        std::fs::create_dir(&bd).unwrap();
+        let file = root.join("macro name.tex");
+        std::fs::write(&file, "before").unwrap();
+        let job = FmtJob {
+            distro: test_distro(), project_root: root.clone(), tex_cwd: root.clone(), bd: bd.clone(),
+            main_name: "main.tex".into(), sig: "0123456789abcdef".into(), shell_escape: false,
+        };
+        let fls = "PWD .\r\nINPUT ./main.tex\r\nINPUT defs.tex\nINPUT ./macro name.tex\r\nINPUT macro name.tex\nINPUT ../other.tex\nOUTPUT log\n";
+        let known = HashSet::from([crate::util::normalize_for_compare(&root.join("defs.tex"))]);
+        let extra = job.recorded_inputs(fls, known).unwrap();
+        assert_eq!(extra.keys().collect::<Vec<_>>(), ["macro name.tex"]);
+        let nested = FmtJob { tex_cwd: bd.clone(), ..job.clone() };
+        let parent = nested.recorded_inputs("INPUT ../macro name.tex\nINPUT ../../other.tex\n", HashSet::new()).unwrap();
+        assert_eq!(parent, extra);
+        let engine = Path::new("pdflatex");
+        let name = format!("vtpre-{}", job.sig);
+        let fmt = bd.join(format!("{name}.fmt"));
+        std::fs::write(&fmt, "format").unwrap();
+        let mut st = FmtState { sig: job.sig.clone(), status: "ok".into(), name, inputs: None };
+        let valid = |state: &FmtState| state.current(&root, &bd, engine, &job.sig);
+        assert!(!valid(&st)); // Unversioned format with the legacy dump behavior.
+        st.inputs = Some(FmtInputs { revision: FMT_REVISION, engine: engine.into(), bytes: 6, digest: file_hash(&fmt), extra });
+        write_fmt_state(&bd, &st).unwrap();
+        assert!(valid(&read_fmt_state(&bd)));
+        assert!(!st.current(&root, &bd, Path::new("other-bin"), &job.sig));
+        assert!(!st.current(&root, &bd, engine, "old"));
+        std::fs::write(&file, "edited").unwrap();
+        assert!(!valid(&st));
+        std::fs::write(&file, "before").unwrap();
+        assert!(valid(&st));
+        std::fs::write(&fmt, "damage").unwrap();
+        assert!(!valid(&st));
+        std::fs::write(&fmt, "short").unwrap();
+        assert!(!valid(&st));
+        std::fs::write(&fmt, "format").unwrap();
+        st.name.insert_str(0, "../out/");
+        assert!(!valid(&st));
+        assert!(project_input_hash(&root, "../outside").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn format_cleanup_does_not_remove_similarly_named_build_outputs() {
+        let keep = "vtpre-0123456789abcdef";
+        for name in ["vtpre-state.json", "vtpre-report.pdf", "vtpre-report.log", "vtpre-0123456789abcdef.fmt", "vtpre-fedcba9876543210.aux"] {
+            assert!(!stale_format_file(name, keep));
+        }
+        for ext in ["fmt", "log", "fls"] {
+            assert!(stale_format_file(&format!("vtpre-fedcba9876543210.{ext}"), keep));
+        }
+    }
+
+    #[test]
+    #[ignore = "preamble signature timing on generated inputs"]
+    fn profile_preamble_signature() {
+        let root = std::env::temp_dir().join(format!("vt-signature-{}-{}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let main = root.join("main.tex");
+        let mut preamble = String::new();
+        let block = "\\newcommand{\\example}{An example of a local macro definition}\n".repeat(512);
+        for i in 0..48 {
+            preamble.push_str(&format!("\\input{{part{i}}}\n"));
+            std::fs::write(root.join(format!("part{i}.tex")), &block).unwrap();
+        }
+        let distro = test_distro();
+        let opts = CompileOptions::default();
+        let signature = || preamble_signature(&distro, &main, &root, &root, &preamble, &opts);
+        let expected = signature();
+        let mut times = Vec::new();
+        for _ in 0..15 {
+            let now = Instant::now();
+            assert_eq!(signature(), expected);
+            times.push(now.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!("48 included preamble files (ms): {times:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn finds_begin_document_outside_comments() {
         let t = "\\documentclass{article}\n% \\begin{document}\n\\usepackage{x}\n\\begin{document}\nHi\n";

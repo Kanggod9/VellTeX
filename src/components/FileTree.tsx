@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   ChevronRight, ChevronDown, FileText, Folder, FolderOpen, Image as ImageIcon, FilePlus, FolderPlus, Upload,
   BookOpen, FileCode, Star, Pencil, Trash2, RefreshCw, MoreVertical,
@@ -11,7 +12,7 @@ import { parseOutline, type OutlineItem } from "../editor/latex";
 import { currentText, docs, flushDoc, onDocLoaded, onDocReplaced } from "../docs";
 import { getActiveView, gotoLine } from "../editor/commands";
 import { trash } from "../platform";
-import { t, tn } from "../i18n";
+import { t, tn, useLocale } from "../i18n";
 
 function iconFor(n: FileNode, open: boolean) {
   if (n.isDir) return open ? <FolderOpen size={15} color="var(--warn)" /> : <Folder size={15} color="var(--warn)" />;
@@ -45,8 +46,14 @@ export function FilesPanel() {
   );
 }
 
-export function FileTree() {
-  const { project, tree, activeFile, openFile, refreshTree, toast, setDialog } = useStore();
+export const FileTree = memo(function FileTree() {
+  useLocale();
+  // Typing updates the editor store on every transaction. The tree has its own inputs.
+  const { project, tree, activeFile, openFile, refreshTree, toast, setDialog } = useStore(useShallow((s) => ({
+    project: s.project, tree: s.tree, activeFile: s.activeFile, openFile: s.openFile,
+    refreshTree: s.refreshTree, toast: s.toast, setDialog: s.setDialog,
+  })));
+  const renameSubmitted = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [renaming, setRenaming] = useState<string | null>(null);
   const [creating, setCreatingRaw] = useState<{ dir: string; kind: "file" | "folder" } | null>(null);
@@ -71,19 +78,16 @@ export function FileTree() {
     return () => window.removeEventListener("vt-new-file", fn);
   }, [selectedDir]);
 
-  if (!project) return null;
-  const P = project.path;
-  const main = project.meta.mainFile;
+  const P = project?.path ?? "";
+  const main = project?.meta.mainFile ?? "";
 
   /** Save open documents at or below `p` before the path is renamed, moved or deleted, so a later
    *  save can never recreate the file at its old path. */
-  const flushUnder = async (p: string) => {
+  const flushUnder = useCallback(async (p: string) => {
     for (const f of [...docs.keys()]) if (f === p || f.startsWith(p + "/")) await flushDoc(P, f);
-  };
+  }, [P]);
 
-  const renameSubmitted = useRef(false);
-
-  const performRenameOrMove = async (from: string, to: string) => {
+  const performRenameOrMove = useCallback(async (from: string, to: string) => {
     const st = useStore.getState();
     const affected = st.openFiles.filter((f) => f === from || f.startsWith(from + "/"));
     const wasActive = st.activeFile && (st.activeFile === from || st.activeFile.startsWith(from + "/"))
@@ -106,7 +110,7 @@ export function FileTree() {
     // Reopen every remapped tab (not just the active one), ending with the previously active tab.
     for (const f of affected) await useStore.getState().openFile(to + f.slice(from.length));
     if (wasActive) await useStore.getState().openFile(to + wasActive.slice(from.length));
-  };
+  }, [P, main, refreshTree, flushUnder]);
 
   const doRename = async (from: string, name: string) => {
     if (renameSubmitted.current) return;
@@ -139,16 +143,16 @@ export function FileTree() {
     } catch (e) { toast(errMsg(e), "error"); }
   };
 
-  const move = async (from: string, toDir: string) => {
+  const move = useCallback(async (from: string, toDir: string) => {
     const name = from.split("/").pop()!;
     const to = (toDir ? toDir + "/" : "") + name;
     if (to === from || to.startsWith(from + "/")) return;
     try {
       await performRenameOrMove(from, to);
     } catch (e) { toast(errMsg(e), "error"); }
-  };
+  }, [performRenameOrMove, toast]);
 
-  const uploadDropped = async (dir: string, files: FileList) => {
+  const uploadDropped = useCallback(async (dir: string, files: FileList) => {
     for (const f of Array.from(files)) {
       const buf = new Uint8Array(await f.arrayBuffer());
       const path = (dir ? dir + "/" : "") + f.name;
@@ -156,7 +160,25 @@ export function FileTree() {
     }
     await refreshTree();
     toast(tn("Added {n} file.", "Added {n} files.", files.length), "success");
-  };
+  }, [P, refreshTree, toast]);
+
+  // Selecting a different file only changes the active state of two rows.
+  // Keep shared handlers stable without closing over the current selection.
+  const actions = useMemo<TreeActions>(() => ({
+    move, uploadDropped, setDropTarget,
+    showMenu: (node, anchor) => setMenu({ node, anchor }),
+    select: (n, isOpen) => {
+      if (n.isDir) {
+        setExpanded((x) => ({ ...x, [n.path]: !isOpen }));
+        setSelectedDir(n.path);
+      } else {
+        openFile(n.path);
+        setSelectedDir(n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : "");
+      }
+    },
+  }), [move, uploadDropped, openFile]);
+
+  if (!project) return null;
 
   const nodeMenu = (n: FileNode): MenuItem[] => [
     ...(!n.isDir ? [{ label: t("Open"), onClick: () => openFile(n.path) }] : []),
@@ -189,29 +211,8 @@ export function FileTree() {
       const isOpen = expanded[n.path] ?? false;
       return (
         <div key={n.path}>
-          <div
-            className={`tree-row ${activeFile === n.path ? "active" : ""} ${dropTarget === n.path ? "drop" : ""}`}
-            style={{ paddingLeft: 6 + depth * 14 }}
-            draggable={renaming !== n.path}
-            onDragStart={(e) => e.dataTransfer.setData("text/vt-path", n.path)}
-            onDragOver={(e) => { if (n.isDir) { e.preventDefault(); setDropTarget(n.path); } }}
-            onDragLeave={() => setDropTarget(null)}
-            onDrop={(e) => {
-              e.preventDefault(); e.stopPropagation(); setDropTarget(null);
-              if (!n.isDir) return;
-              const from = e.dataTransfer.getData("text/vt-path");
-              if (from) move(from, n.path);
-              else if (e.dataTransfer.files.length) uploadDropped(n.path, e.dataTransfer.files);
-            }}
-            onClick={() => {
-              if (n.isDir) { setExpanded((x) => ({ ...x, [n.path]: !isOpen })); setSelectedDir(n.path); }
-              else { openFile(n.path); setSelectedDir(n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : ""); }
-            }}
-            onContextMenu={(e) => { e.preventDefault(); setMenu({ anchor: new DOMRect(e.clientX, e.clientY, 0, 0), node: n }); }}
-            title={n.path}
-          >
-            {n.isDir ? (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span style={{ width: 14 }} />}
-            {iconFor(n, isOpen)}
+          <TreeRow n={n} depth={depth} active={activeFile === n.path} drop={dropTarget === n.path}
+            isOpen={isOpen} isMain={n.path === main} actions={actions}>
             {renaming === n.path ? (
               <input
                 className="input"
@@ -224,14 +225,8 @@ export function FileTree() {
                   if (e.key === "Escape") { renameSubmitted.current = true; setRenaming(null); }
                 }}
               />
-            ) : (
-              <span className="name">{n.name}</span>
-            )}
-            {n.path === main && <Star size={12} color="var(--warn)" fill="var(--warn)" />}
-            <span className="row-actions">
-              <button className="btn ghost icon small" style={{ width: 20, height: 20 }} onClick={(e) => { e.stopPropagation(); setMenu({ anchor: (e.currentTarget as HTMLElement).getBoundingClientRect(), node: n }); }}><MoreVertical size={13} /></button>
-            </span>
-          </div>
+            ) : null}
+          </TreeRow>
           {n.isDir && isOpen && (
             <>
               {creating && creating.dir === n.path && <CreateRow depth={depth + 1} kind={creating.kind} onDone={doCreate} />}
@@ -271,7 +266,49 @@ export function FileTree() {
       {menu && <Menu items={nodeMenu(menu.node)} anchor={menu.anchor} onClose={() => setMenu(null)} />}
     </>
   );
+});
+
+interface TreeActions {
+  move: (from: string, toDir: string) => void;
+  uploadDropped: (dir: string, files: FileList) => void;
+  setDropTarget: (path: string | null) => void;
+  showMenu: (node: FileNode, anchor: DOMRect) => void;
+  select: (node: FileNode, isOpen: boolean) => void;
 }
+
+const TreeRow = memo(function TreeRow({ n, depth, active, drop, isOpen, isMain, actions, children }: {
+  n: FileNode; depth: number; active: boolean; drop: boolean; isOpen: boolean; isMain: boolean;
+  actions: TreeActions; children: React.ReactElement | null;
+}) {
+  return (
+    <div
+      className={`tree-row ${active ? "active" : ""} ${drop ? "drop" : ""}`}
+      style={{ paddingLeft: 6 + depth * 14 }}
+      draggable={children === null}
+      onDragStart={(e) => e.dataTransfer.setData("text/vt-path", n.path)}
+      onDragOver={(e) => { if (n.isDir) { e.preventDefault(); actions.setDropTarget(n.path); } }}
+      onDragLeave={() => actions.setDropTarget(null)}
+      onDrop={(e) => {
+        e.preventDefault(); e.stopPropagation(); actions.setDropTarget(null);
+        if (!n.isDir) return;
+        const from = e.dataTransfer.getData("text/vt-path");
+        if (from) actions.move(from, n.path);
+        else if (e.dataTransfer.files.length) actions.uploadDropped(n.path, e.dataTransfer.files);
+      }}
+      onClick={() => actions.select(n, isOpen)}
+      onContextMenu={(e) => { e.preventDefault(); actions.showMenu(n, new DOMRect(e.clientX, e.clientY, 0, 0)); }}
+      title={n.path}
+    >
+      {n.isDir ? (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span style={{ width: 14 }} />}
+      {iconFor(n, isOpen)}
+      {children ?? <span className="name">{n.name}</span>}
+      {isMain && <Star size={12} color="var(--warn)" fill="var(--warn)" />}
+      <span className="row-actions">
+        <button className="btn ghost icon small" style={{ width: 20, height: 20 }} onClick={(e) => { e.stopPropagation(); actions.showMenu(n, e.currentTarget.getBoundingClientRect()); }}><MoreVertical size={13} /></button>
+      </span>
+    </div>
+  );
+});
 
 function CreateRow({ depth, kind, onDone }: { depth: number; kind: "file" | "folder"; onDone: (name: string) => void }) {
   const submitted = useRef(false);
@@ -329,11 +366,21 @@ export function Outline() {
   }, []);
 
   const current = useMemo(() => {
-    let c = -1;
-    items.forEach((it, i) => { if (it.line <= cursorLine) c = i; });
-    return c;
+    // parseOutline emits headings in source order.
+    let lo = 0, hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (items[mid].line <= cursorLine) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
   }, [items, cursorLine]);
 
+  return <OutlineRows items={items} current={current} />;
+}
+
+const OutlineRows = memo(function OutlineRows({ items, current }: { items: OutlineItem[]; current: number }) {
+  useLocale();
   const minLevel = items.reduce((m, i) => Math.min(m, i.level), 9);
   return (
     <>
@@ -355,4 +402,4 @@ export function Outline() {
       </div>
     </>
   );
-}
+});

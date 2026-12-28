@@ -16,7 +16,9 @@ use flate2::read::GzDecoder;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A rectangle on a PDF page in big points (1/72 in), origin at the page's top-left corner, y
 /// growing downward; `(x, y)` is the rectangle's top-left corner.
@@ -88,10 +90,25 @@ struct Page {
     top_boxes: Vec<u32>,
 }
 
+impl Page {
+    /// Intersect the matching runs (in record order) with this page. Runs may
+    /// cross a page boundary, even when the same line produced both pages.
+    fn matching_records<'a>(&self, runs: &'a [Range<u32>]) -> impl Iterator<Item = usize> + 'a {
+        let start = self.start;
+        let end = self.end;
+        let first = runs.partition_point(|r| r.end as usize <= start);
+        runs[first..]
+            .iter()
+            .take_while(move |r| (r.start as usize) < end)
+            .flat_map(move |r| start.max(r.start as usize)..end.min(r.end as usize))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Input {
     path: String,
     key: String,
+    generated: bool,
 }
 
 /// A parsed and indexed SyncTeX file.
@@ -103,6 +120,9 @@ pub struct SyncTex {
     /// `first_child[p]` -> first child record index (or `NO_PARENT`), chained via `next_sibling`.
     first_child: Vec<u32>,
     next_sibling: Vec<u32>,
+    /// Adjacent records usually share a source location. Store two record indices
+    /// per run, ordered by (input tag, line, start), only when forward sync is used.
+    forward_runs: OnceLock<Box<[Range<u32>]>>,
     /// Multiply a synctex value by this to get big points.
     scale: f64,
     x_off: f64,
@@ -234,6 +254,34 @@ struct Preamble {
     y_off_sp: f64,
 }
 
+// Some Windows engines write Input records in the active ANSI code page.
+// Never reinterpret valid UTF-8 or guess characters already replaced by '?'.
+// Only accept a decoding that reproduces the exact original bytes.
+#[cfg(windows)]
+fn windows_input(bytes: &[u8], code_page: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, MB_ERR_INVALID_CHARS, WC_NO_BEST_FIT_CHARS};
+    if bytes.len() > 4 * 32767 + 32 || bytes.is_empty() {
+        return None;
+    }
+    let len = bytes.len() as i32;
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: both slices contain len elements, and the explicit source length
+    // avoids relying on a terminating NUL in the input record.
+    let n = unsafe { MultiByteToWideChar(code_page, MB_ERR_INVALID_CHARS, bytes.as_ptr(), len, wide.as_mut_ptr(), len) };
+    if n <= 0 {
+        return None;
+    }
+    let mut round_trip = vec![0u8; bytes.len()];
+    // SAFETY: n UTF-16 units were just initialized and the output is len bytes.
+    let written = unsafe {
+        WideCharToMultiByte(code_page, WC_NO_BEST_FIT_CHARS, wide.as_ptr(), n, round_trip.as_mut_ptr(), len, std::ptr::null(), std::ptr::null_mut())
+    };
+    if written != len || round_trip != bytes {
+        return None;
+    }
+    String::from_utf16(&wide[..n as usize]).ok()
+}
+
 impl SyncTex {
     /// Loads a `.synctex.gz` or `.synctex` file. Relative `Input:` paths resolve against
     /// `base_dir` (the directory TeX ran in, i.e. the project root).
@@ -272,6 +320,7 @@ impl SyncTex {
             recs: Vec::with_capacity(data.len() / 24),
             first_child: Vec::new(),
             next_sibling: Vec::new(),
+            forward_runs: OnceLock::new(),
             scale: 1.0 / SP_PER_BP,
             x_off: 0.0,
             y_off: 0.0,
@@ -370,8 +419,12 @@ impl SyncTex {
             let Ok(text) = std::str::from_utf8(line) else {
                 // Input paths may be in a legacy encoding.
                 if line.starts_with(b"Input:") {
-                    let lossy = String::from_utf8_lossy(line).into_owned();
-                    st.add_input(&lossy);
+                    #[cfg(windows)]
+                    if let Some(decoded) = windows_input(line, windows_sys::Win32::Globalization::CP_ACP) {
+                        st.add_input(&decoded);
+                        continue;
+                    }
+                    st.add_input(&String::from_utf8_lossy(line));
                 }
                 continue;
             };
@@ -483,7 +536,14 @@ impl SyncTex {
         }
         let abs = pathutil::absolutize(path, &self.base_dir);
         let key = pathutil::key(&abs);
-        self.inputs.insert(tag, Input { path: abs, key });
+        // Auxiliary files written by LaTeX itself are never useful jump targets.
+        let generated = abs.rsplit('.').next().is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "toc" | "lof" | "lot" | "aux" | "bbl" | "ind" | "gls" | "glo" | "nls" | "out" | "nav" | "snm" | "loa" | "lol"
+            )
+        });
+        self.inputs.insert(tag, Input { path: abs, key, generated });
     }
 
     /// Number of pages recorded.
@@ -575,6 +635,74 @@ impl SyncTex {
         }
     }
 
+    /// Find the nearest usable source line across all tags of one input. Return
+    /// *all* runs at that line, in the original order, including other matching tags.
+    fn source_runs(
+        &self,
+        tags: &[u32],
+        line: u32,
+        usable: impl Fn(usize) -> bool,
+    ) -> Option<(u32, Vec<Range<u32>>)> {
+        let rec = |run: &Range<u32>| &self.recs[run.start as usize];
+        let index = self.forward_runs.get_or_init(|| {
+            let mut runs = Vec::new();
+            let mut start = 0;
+            for group in self.recs.chunk_by(|a, b| a.tag == b.tag && a.line == b.line) {
+                let end = start + group.len() as u32;
+                if group[0].line != 0 {
+                    runs.push(start..end);
+                }
+                start = end;
+            }
+            runs.sort_unstable_by_key(|run| (rec(run).tag, rec(run).line, run.start));
+            runs.into_boxed_slice()
+        });
+        let by_tag = |tag: u32| {
+            let start = index.partition_point(|r| rec(r).tag < tag);
+            let end = index.partition_point(|r| rec(r).tag <= tag);
+            &index[start..end]
+        };
+        let candidate = |r: &&Range<u32>| (r.start as usize..r.end as usize).any(&usable);
+        let mut next: Option<u32> = None;
+        let mut prev: Option<u32> = None;
+        for &tag in tags {
+            let runs = by_tag(tag);
+            let cut = runs.partition_point(|r| rec(r).line < line);
+            if let Some(r) = runs[cut..].iter().find(candidate) {
+                let n = rec(r).line;
+                next = Some(next.map_or(n, |old| old.min(n)));
+                if n == line {
+                    break;
+                }
+            } else if next.is_none() {
+                if let Some(r) = runs[..cut].iter().rev().find(candidate) {
+                    let n = rec(r).line;
+                    prev = Some(prev.map_or(n, |old| old.max(n)));
+                }
+            }
+        }
+        let target = next.or(prev)?;
+        let mut matches = Vec::new();
+        for &tag in tags {
+            let runs = by_tag(tag);
+            let start = runs.partition_point(|r| rec(r).line < target);
+            let end = runs.partition_point(|r| rec(r).line <= target);
+            matches.extend_from_slice(&runs[start..end]);
+        }
+        if tags.len() > 1 {
+            matches.sort_unstable_by_key(|r| r.start);
+        }
+        Some((target, matches))
+    }
+
+    fn matching_pages(&self, runs: &[Range<u32>]) -> &[Page] {
+        let first = runs[0].start as usize;
+        let end = runs[runs.len() - 1].end as usize;
+        let start = self.pages.partition_point(|p| p.end <= first);
+        let stop = self.pages.partition_point(|p| p.start < end);
+        &self.pages[start..stop]
+    }
+
     /// Forward search: rectangles for `line` of `file` on the first page that has matches.
     /// Uses the exact line if it produced output, else the nearest following line, else the
     /// nearest preceding line of the same file.
@@ -584,59 +712,31 @@ impl SyncTex {
             return Vec::new();
         }
         let has_tag = |t: u32| tags.contains(&t);
-        // pick the target line among records that can produce a rectangle
-        let pick = |usable: &dyn Fn(usize) -> bool| -> Option<u32> {
-            let mut exact = false;
-            let mut next: Option<u32> = None;
-            let mut prev: Option<u32> = None;
-            for (i, r) in self.recs.iter().enumerate() {
-                if r.line == 0 || !has_tag(r.tag) || !usable(i) {
-                    continue;
-                }
-                if r.line == line {
-                    exact = true;
-                    break;
-                } else if r.line > line {
-                    next = Some(next.map_or(r.line, |n| n.min(r.line)));
-                } else {
-                    prev = Some(prev.map_or(r.line, |p| p.max(r.line)));
-                }
-            }
-            if exact {
-                Some(line)
-            } else {
-                next.or(prev)
-            }
-        };
         // Character records ('x') are used only when nothing else matches: LuaTeX sometimes
         // tags them with an unrelated line.
         for allow_char in [false, true] {
-            let usable = |i: usize| {
+            let source = |i: usize| {
                 let r = &self.recs[i];
                 if !allow_char && r.kind == Kind::Char {
-                    return false;
+                    return None;
                 }
+                // A stale shipout tag can refer to a different chapter than the box contents.
                 if r.kind.is_hbox() {
-                    if let Some(t) = self.majority_child_tag(i) {
+                    if let Some(t) = self.child_tag(i, None) {
                         if t != r.tag {
-                            return false;
+                            return None;
                         }
                     }
                 }
-                match self.rect_source(i) {
-                    Some(s) => {
-                        let sr = &self.recs[s];
-                        sr.w != 0 || sr.ht != 0 || sr.dp != 0
-                    }
-                    None => false,
-                }
+                let s = self.rect_source(i)?;
+                let sr = &self.recs[s];
+                (sr.w != 0 || sr.ht != 0 || sr.dp != 0).then_some(s)
             };
-            let Some(target) = pick(&usable) else {
+            let Some((target, runs)) = self.source_runs(&tags, line, |i| source(i).is_some()) else {
                 continue;
             };
             let mut shipout_fallback: Option<Vec<PdfRect>> = None;
-            for page in &self.pages {
-                let range = page.start..page.end.min(self.recs.len());
+            for page in self.matching_pages(&runs) {
                 // A page whose top-level box is tagged with the target line was merely *shipped out*
                 // by it (e.g. `\chapter` flushing the previous chapter's last page). Prefer a later
                 // page where the line actually produced content.
@@ -646,29 +746,14 @@ impl SyncTex {
                 });
                 // rect source → whether the box itself carries the target line
                 let mut srcs: Vec<(usize, bool)> = Vec::new();
-                for i in range.clone() {
-                    let r = &self.recs[i];
-                    if r.line == target && has_tag(r.tag) && (allow_char || r.kind != Kind::Char) {
-                        // A box tagged with this line whose contents come from another file got a
-                        // stale tag at \shipout (e.g. the previous chapter's last page tagged with
-                        // the next \chapter line) — skip it.
-                        if r.kind.is_hbox() {
-                            if let Some(t) = self.majority_child_tag(i) {
-                                if t != r.tag {
-                                    continue;
-                                }
-                            }
-                        }
-                        if let Some(s) = self.rect_source(i) {
+                for i in page.matching_records(&runs) {
+                    if let Some(s) = source(i) {
+                        // Consecutive point records usually share the same enclosing box.
+                        if i == s || srcs.last().is_none_or(|&(prev, _)| prev != s) {
                             srcs.push((s, s == i));
                         }
                     }
                 }
-                // Zero-size records only mark a position; ignore pages that have nothing else.
-                srcs.retain(|&(s, _)| {
-                    let r = &self.recs[s];
-                    r.w != 0 || r.ht != 0 || r.dp != 0
-                });
                 if !srcs.is_empty() {
                     srcs.sort_unstable_by_key(|&(s, own)| (s, !own));
                     srcs.dedup_by_key(|&mut (s, _)| s);
@@ -698,13 +783,11 @@ impl SyncTex {
         }
         // last resort: vertical boxes
         let vboxes = |i: usize| self.recs[i].kind.is_vbox();
-        if let Some(target) = pick(&vboxes) {
-            for page in &self.pages {
-                let rects: Vec<PdfRect> = (page.start..page.end.min(self.recs.len()))
-                    .filter(|&i| {
-                        let r = &self.recs[i];
-                        r.kind.is_vbox() && r.line == target && has_tag(r.tag)
-                    })
+        if let Some((_, runs)) = self.source_runs(&tags, line, vboxes) {
+            for page in self.matching_pages(&runs) {
+                let rects: Vec<PdfRect> = page
+                    .matching_records(&runs)
+                    .filter(|&i| vboxes(i))
                     .map(|i| self.rect_of(&self.recs[i], page.number))
                     .collect();
                 if !rects.is_empty() {
@@ -766,36 +849,100 @@ impl SyncTex {
         })
     }
 
-    /// Inverse search: the source location for point `(x, y)` (big points, top-left origin) on
-    /// `page`. Uses the smallest horizontal box containing the point (refined to the closest
-    /// record inside it), else the nearest record on the page.
-    /// The file (tag) most of a box's direct non-box records come from, if it has any.
-    fn majority_child_tag(&self, b: usize) -> Option<u32> {
-        let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    /// A paragraph can start in an included file and be ended by the parent.
+    /// XeTeX may then give the parent's final kern and glue more votes than
+    /// every word on the line. Only disambiguate a flat, left-to-right run
+    /// with a known prefix, an optional parent suffix and an exact end fill.
+    fn included_prefix_tag(&self, b: usize, x: f64) -> Option<u32> {
+        let line = &self.recs[b];
+        let right = line.h.checked_add(line.w)?;
+        if line.kind != Kind::HBox || self.inputs.get(&line.tag)?.generated
+            || x < f64::from(line.h) || x > f64::from(right)
+        {
+            return None;
+        }
+        let mut children = self.children_of(b).map(|i| &self.recs[i]);
+        let mut prev = line.h;
+        let mut prefix = None;
+        let mut suffix = false;
+        while let Some(r) = children.next() {
+            if r.v != line.v || r.h < prev || r.h > right || r.line == 0 {
+                return None;
+            }
+            match r.kind {
+                Kind::VoidH if r.h == line.h && r.ht == 0 && r.dp == 0 => {}
+                Kind::Char => {} // Character tags can be stale, including at the start of a line.
+                Kind::Glue if r.tag != line.tag && !suffix => {
+                    if self.inputs.get(&r.tag)?.generated || prefix.is_some_and(|(t, _)| t != r.tag) {
+                        return None;
+                    }
+                    prefix = Some((r.tag, r.h));
+                }
+                Kind::Glue if r.tag == line.tag && prefix.is_some() => suffix = true,
+                Kind::Kern if r.h == right && r.w > 0 && r.tag == line.tag && r.line == line.line => {
+                    let end = children.next()?;
+                    let (tag, until) = prefix?;
+                    if end.kind != Kind::Glue || end.tag != line.tag || end.line != line.line
+                        || end.h != right || end.v != line.v || children.next().is_some()
+                    {
+                        return None;
+                    }
+                    let fill_start = right.checked_sub(r.w)?;
+                    if !suffix {
+                        return (fill_start == until && prev == until).then_some(tag);
+                    }
+                    if fill_start < prev || fill_start == until {
+                        return None;
+                    }
+                    return Some(if x <= f64::from(until) { tag } else { line.tag });
+                }
+                _ => return None,
+            }
+            prev = r.h;
+        }
+        None
+    }
+
+    /// Prefer the majority tag except for an unambiguous included prefix
+    /// at the inverse search point. Forward search also counts unknown tags.
+    fn child_tag(&self, b: usize, inverse_x: Option<f64>) -> Option<u32> {
+        // Almost every line is from a single input. Count that tag without a hash
+        // table allocation or another lookup of the same input for each child.
+        let mut first: Option<(u32, usize)> = None;
+        let mut others = HashMap::new();
         for i in self.children_of(b) {
             let r = &self.recs[i];
-            if !matches!(r.kind, Kind::HBox | Kind::VBox | Kind::VoidH | Kind::VoidV)
-                && r.line != 0
-                && !self.is_generated(r.tag)
-            {
-                *counts.entry(r.tag).or_default() += 1;
+            if r.line == 0 || r.kind.is_hbox() || r.kind.is_vbox() {
+                continue;
+            }
+            if let Some((tag, count)) = first.as_mut() {
+                if *tag == r.tag {
+                    *count += 1;
+                    continue;
+                }
+            }
+            if self.inputs.get(&r.tag).map_or(inverse_x.is_some(), |input| input.generated) {
+                continue;
+            }
+            if first.is_none() {
+                first = Some((r.tag, 1));
+            } else {
+                *others.entry(r.tag).or_default() += 1;
             }
         }
-        counts.into_iter().max_by_key(|(t, n)| (*n, std::cmp::Reverse(*t))).map(|(t, _)| t)
+        if let Some(x) = inverse_x.filter(|_| others.len() == 1) {
+            if let Some(tag) = self.included_prefix_tag(b, x) {
+                return Some(tag);
+            }
+        }
+        first.into_iter().chain(others)
+            .max_by_key(|(t, n)| (*n, std::cmp::Reverse(*t)))
+            .map(|(t, _)| t)
     }
 
     /// Auxiliary files written by LaTeX itself (.toc/.lof/.lot/.aux/.bbl…): never a useful jump target.
     fn is_generated(&self, tag: u32) -> bool {
-        self.inputs
-            .get(&tag)
-            .and_then(|i| i.path.rsplit('.').next())
-            .map(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "toc" | "lof" | "lot" | "aux" | "bbl" | "ind" | "gls" | "glo" | "nls" | "out" | "nav" | "snm" | "loa" | "lol"
-                )
-            })
-            .unwrap_or(false)
+        self.inputs.get(&tag).is_some_and(|input| input.generated)
     }
 
     /// Debug dump of the box records on a page (bp, top-left origin): kind, tag, line, rect, parent.
@@ -824,6 +971,9 @@ impl SyncTex {
         s
     }
 
+    /// Inverse search: the source location for point `(x, y)` (big points, top-left origin) on
+    /// `page`. Uses the smallest horizontal box containing the point (refined to the closest
+    /// record inside it), else the nearest record on the page.
     pub fn inverse(&self, page: u32, x: f64, y: f64) -> Option<SourceLocation> {
         if !x.is_finite() || !y.is_finite() || self.scale <= 0.0 {
             return None;
@@ -920,16 +1070,10 @@ impl SyncTex {
             // Refine with the closest direct non-box child record that carries a line number.
             // Records from the same file as the line box are preferred; records inserted by a later
             // \shipout (tagged e.g. with the next chapter's \chapter line) are only a last resort.
-            // Box tags themselves can be stale, so use the file most of the box's records come from.
-            let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-            for i in self.children_of(b) {
-                let r = &self.recs[i];
-                if !is_box(r.kind) && r.line != 0 && self.inputs.contains_key(&r.tag) && !self.is_generated(r.tag) {
-                    *counts.entry(r.tag).or_default() += 1;
-                }
-            }
-            let box_tag = counts.iter().max_by_key(|(t, n)| (**n, std::cmp::Reverse(**t))).map(|(t, _)| *t).unwrap_or(self.recs[b].tag);
-            let same_file_child = !counts.is_empty();
+            // Prefer the file under the point for a split line, otherwise the majority tag.
+            let tag = self.child_tag(b, Some(px));
+            let box_tag = tag.unwrap_or(self.recs[b].tag);
+            let same_file_child = tag.is_some();
             let mut child: Option<(usize, f64)> = None;
             for i in self.children_of(b) {
                 let r = &self.recs[i];
@@ -1114,6 +1258,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_input_decodes_only_round_trippable_legacy_bytes() {
+        assert_eq!(windows_input(b"Input:3:./caf\xe9.tex", 1252).as_deref(), Some("Input:3:./café.tex"));
+        assert_eq!(windows_input(b"Input:4:./\xd6\xd0\xce\xc4.tex", 936).as_deref(), Some("Input:4:./中文.tex"));
+        assert_eq!(windows_input(b"Input:5:./??.tex", 1252).as_deref(), Some("Input:5:./??.tex"));
+        assert!(windows_input(b"Input:6:./\x81", 932).is_none());
+        assert!(windows_input(&vec![0x80; 140000], 1252).is_none());
+        let b = base();
+        let sample = sample(&b).replace("main.tex", "Résumé中文.tex");
+        let st = SyncTex::from_bytes(sample.as_bytes(), Path::new(&b)).unwrap();
+        assert_eq!(st.forward(Path::new("./Résumé中文.tex"), 3)[0].page, 1);
+    }
+
+    #[test]
     fn parse_and_forward() {
         let b = base();
         let st = SyncTex::from_bytes(sample(&b).as_bytes(), Path::new(&b)).expect("parse");
@@ -1174,6 +1332,130 @@ mod tests {
         // Non-finite scale must be rejected gracefully instead of producing NaN/Inf coords.
         let bad_mag = "SyncTeX Version:1\nInput:1:/proj/main.tex\nMagnification:1e308\nUnit:1e308\nContent:\n{1\n}1\n";
         assert!(SyncTex::from_bytes(bad_mag.as_bytes(), Path::new("/proj")).is_err());
+    }
+
+    #[test]
+    fn forward_index_skips_unrelated_lines_and_spans_pages() {
+        use std::cell::Cell;
+        use std::fmt::Write;
+        let mut data = String::from(
+            "SyncTeX Version:1\nInput:1:main.tex\nInput:2:./main.tex\nContent:\n{1\n",
+        );
+        for line in 1..=4096 {
+            writeln!(data, "h1,{line}:0,6578176:10000,10000,0").unwrap();
+        }
+        data.push_str("}1\n{2\nh1,4096:0,6578176:10000,10000,0\nh2,4096:0,7000000:10000,10000,0\n}2\n");
+        let st = SyncTex::from_bytes(data.as_bytes(), Path::new(&base())).unwrap();
+        assert!(st.forward_runs.get().is_none());
+        let calls = Cell::new(0);
+        let (line, runs) = st.source_runs(&[2, 1], 4096, |_| {
+            calls.set(calls.get() + 1);
+            true
+        }).unwrap();
+        assert_eq!(line, 4096);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(runs, [4095..4097, 4097..4098]);
+        assert_eq!(st.pages[0].matching_records(&runs).collect::<Vec<_>>(), [4095]);
+        assert_eq!(st.pages[1].matching_records(&runs).collect::<Vec<_>>(), [4096, 4097]);
+        assert_eq!(st.forward(Path::new("main.tex"), 4096)[0].page, 1);
+        assert_eq!(st.forward(Path::new("main.tex"), u32::MAX)[0].page, 1);
+    }
+
+    #[test]
+    fn forward_uses_following_before_preceding_across_tags_and_preserves_shipout_rules() {
+        let data = b"SyncTeX Version:1\nInput:1:main.tex\nInput:2:./main.tex\nContent:\n\
+            {1\n[1,12:0,0:1000,1000,0\nh1,9:0,0:1000,1000,0\nh1,12:0,0:1000,1000,0\n]\n}1\n\
+            {2\nh2,12:0,0:1000,1000,0\nh2,11:0,0:0,0,0\n}2\n";
+        let st = SyncTex::from_bytes(data, Path::new(&base())).unwrap();
+        let file = Path::new("main.tex");
+        assert_eq!(st.forward(file, 0)[0].page, 1);
+        assert_eq!(st.forward(file, 9)[0].page, 1);
+        for line in [10, 11, 12, 13] {
+            assert_eq!(st.forward(file, line)[0].page, 2);
+        }
+    }
+
+    fn paragraph_map(content: &str, fill: i32) -> SyncTex {
+        let map = format!(
+            "SyncTeX Version:1\nInput:1:main.tex\nInput:2:part.tex\nInput:3:main.aux\nContent:\n\
+             {{1\n(1,7:100000,2000000:20000000,450000,130000\n{content}\
+             k1,7:20100000,2000000:{fill}\ng1,7:20100000,2000000\n)\n}}1\nPostamble:\n"
+        );
+        SyncTex::from_bytes(map.as_bytes(), Path::new(&base())).unwrap()
+    }
+
+    #[test]
+    fn inverse_does_not_attribute_included_text_to_the_final_line_fill() {
+        // XeTeX writes a kern and glue in the parent when it ends the
+        // paragraph. Short included lines have just one or two glue records.
+        let indent = "h2,1:100000,2000000:983040,0,0\n";
+        let word = "g2,1:3000000,2000000\n";
+        let last = "g2,1:6000000,2000000\n";
+        for prefix in [
+            indent.to_owned(),
+            format!("{indent}{word}"),
+            String::new(),
+            word.to_owned(),
+            // pdfTeX can also put the shipout tag on the first character.
+            format!("x1,7:2800000,2000000\n{word}x2,1:5800000,2000000\n"),
+        ] {
+            let st = paragraph_map(&format!("{prefix}{last}"), 14100000);
+            let rect = st.forward(Path::new("part.tex"), 1)[0];
+            for fraction in [0.1, 0.5, 0.9] {
+                let loc = st.inverse(1, rect.x + rect.w * fraction, rect.y + rect.h / 2.0).unwrap();
+                assert!(loc.file.ends_with("part.tex") && loc.line == 1, "{loc:?} for {prefix:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_preserves_the_parent_text_after_an_include() {
+        let st = paragraph_map(
+            "h2,1:100000,2000000:983040,0,0\ng2,1:3000000,2000000\ng2,1:6000000,2000000\n\
+             g1,6:6200000,2000000\ng1,6:9000000,2000000\ng1,6:11000000,2000000\n",
+            6100000,
+        );
+        for (x, file, line) in [(3000000, "part.tex", 1), (9000000, "main.tex", 6)] {
+            let loc = st.inverse(1, f64::from(x) * st.scale, 2e6 * st.scale).unwrap();
+            assert!(loc.file.ends_with(file) && loc.line == line, "{loc:?} at {x}");
+        }
+    }
+
+    #[test]
+    fn inverse_keeps_ambiguous_or_generated_lines_on_the_original_path() {
+        for (text, fill) in [
+            ("g2,1:6000000,2000000\n", 4000000),
+            ("g2,1:6000000,2000000\n", -14100000),
+            ("g3,1:6000000,2000000\n", 14100000),
+            ("g9,1:6000000,2000000\n", 14100000),
+            ("g2,0:6000000,2000000\n", 14100000),
+            ("g2,1:6000000,2000001\n", 14100000),
+            ("g2,1:6000000,2000000\ng2,1:4000000,2000000\n", 16100000),
+            ("g2,1:6000000,2000000\nx1,7:6100000,2000000\n", 14100000),
+        ] {
+            let st = paragraph_map(text, fill);
+            assert_eq!(st.included_prefix_tag(0, 3e6), None);
+            let loc = st.inverse(1, 3e6 * st.scale, 2e6 * st.scale).unwrap();
+            assert!(loc.file.ends_with("main.tex") && loc.line == 7, "{loc:?} for {text}");
+        }
+        let alternating = paragraph_map(
+            "g2,1:6000000,2000000\ng1,6:7000000,2000000\ng2,1:8000000,2000000\n",
+            12100000,
+        );
+        assert_eq!(alternating.included_prefix_tag(0, 3e6), None);
+        let loc = alternating.inverse(1, 3e6 * alternating.scale, 2e6 * alternating.scale).unwrap();
+        assert!(loc.file.ends_with("main.tex") && loc.line == 6, "{loc:?}");
+    }
+
+    #[test]
+    fn majority_ignores_generated_tags_and_breaks_ties_by_lowest_tag() {
+        let data = b"SyncTeX Version:1\nInput:1:main.tex\nInput:2:chapter.tex\nInput:3:main.AUX\nContent:\n\
+            {1\n(1,5:0,0:1000,1000,0\ng2,2:10,10\ng1,1:20,10\ng3,3:30,10\ng3,3:40,10\n\
+            g9,9:50,10\ng9,9:60,10\ng2,0:70,10\n)\n}1\n";
+        let st = SyncTex::from_bytes(data, Path::new(&base())).unwrap();
+        assert_eq!(st.child_tag(0, None), Some(9));
+        assert_eq!(st.child_tag(0, Some(10.0)), Some(1));
+        assert!(st.forward_runs.get().is_none());
     }
 
     #[test]

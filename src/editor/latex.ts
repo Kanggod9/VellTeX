@@ -2,7 +2,7 @@
 import { StreamLanguage, HighlightStyle, syntaxHighlighting, foldService, LanguageSupport } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { tags as t } from "@lezer/highlight";
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 
 export const latexLanguage = StreamLanguage.define(stex);
 
@@ -40,11 +40,55 @@ const SECTION_LEVEL: Record<string, number> = {
 const SECTION_RE = /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(?:\[[^\]]*\])?\s*\{/;
 
 function stripComment(line: string): string {
+  if (!line.includes("%")) return line;
   for (let i = 0; i < line.length; i++) {
     if (line[i] === "\\") { i++; continue; }
     if (line[i] === "%") return line.slice(0, i);
   }
   return line;
+}
+
+// CodeMirror reuses unchanged subtrees across edits. Includes are line-local,
+// so a change only requires parsing the edited leaves and combining their ancestors.
+const includesByText = new WeakMap<Text, readonly string[]>();
+const noIncludes: readonly string[] = [];
+
+export function extractIncludes(source: string | Text): readonly string[] {
+  if (typeof source === "string") return includesInString(source);
+  const cached = includesByText.get(source);
+  if (cached) return cached;
+  let result: readonly string[];
+  if (source.children) {
+    let names: Set<string> | undefined;
+    for (const child of source.children) {
+      for (const name of extractIncludes(child)) (names ??= new Set()).add(name);
+    }
+    result = names ? [...names] : noIncludes;
+  } else {
+    result = includesInString(source.toString());
+  }
+  includesByText.set(source, result);
+  return result;
+}
+
+function includesInString(tex: string): readonly string[] {
+  let at = tex.indexOf("\\include");
+  if (at === -1) return noIncludes;
+  const seen = new Set<string>();
+  const re = /\\include\s*\{([^}]+)\}/g;
+  while (at !== -1) {
+    const start = tex.lastIndexOf("\n", at) + 1;
+    const end = tex.indexOf("\n", at);
+    const line = tex.slice(start, end < 0 ? tex.length : end - Number(tex[end - 1] === "\r"));
+    const code = stripComment(line);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(code))) {
+      const name = m[1].trim();
+      if (name) seen.add(name);
+    }
+    at = end < 0 ? -1 : tex.indexOf("\\include", end + 1);
+  }
+  return [...seen];
 }
 
 /** Fold \begin{x}…\end{x} blocks and sections. */
@@ -54,10 +98,13 @@ const latexFold = foldService.of((state: EditorState, lineStart: number, lineEnd
   const env = /\\begin\{([^}]+)\}/.exec(text);
   if (env && !text.includes(`\\end{${env[1]}}`)) {
     const name = env[1];
-    let depth = 0;
-    for (let n = line.number; n <= Math.min(state.doc.lines, line.number + 5000); n++) {
-      const l = stripComment(state.doc.line(n).text);
-      const re = /\\(begin|end)\{([^}]+)\}/g;
+    let depth = 0, n = line.number - 1;
+    const re = /\\(begin|end)\{([^}]+)\}/g;
+    const stop = Math.min(state.doc.lines, line.number + 5000);
+    for (const raw of state.doc.iterLines(line.number, stop + 1)) {
+      n++;
+      if (!raw.includes("\\begin") && !raw.includes("\\end")) continue;
+      const l = stripComment(raw);
       let m: RegExpExecArray | null;
       while ((m = re.exec(l))) {
         if (m[2] !== name) continue;
@@ -75,16 +122,16 @@ const latexFold = foldService.of((state: EditorState, lineStart: number, lineEnd
     return null;
   }
   const sec = SECTION_RE.exec(text);
-  if (sec) {
+  if (sec && line.number < state.doc.lines) {
     const level = SECTION_LEVEL[sec[1]];
-    let last = line.number;
-    for (let n = line.number + 1; n <= state.doc.lines; n++) {
-      const l = stripComment(state.doc.line(n).text);
+    let last = line.number, n = line.number;
+    for (const raw of state.doc.iterLines(line.number + 1)) {
+      n++;
+      const l = stripComment(raw);
       const s2 = SECTION_RE.exec(l);
       if ((s2 && SECTION_LEVEL[s2[1]] <= level) || /\\end\{document\}|\\appendix|\\bibliography\{|\\printbibliography/.test(l)) break;
-      last = n;
+      if (raw.trim() !== "") last = n;
     }
-    while (last > line.number && state.doc.line(last).text.trim() === "") last--;
     if (last > line.number) return { from: lineEnd, to: state.doc.line(last).to };
   }
   return null;

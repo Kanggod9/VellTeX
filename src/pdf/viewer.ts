@@ -2,13 +2,28 @@
 // in-PDF search & highlights, flicker-free reloads, scroll-anchor preservation across recompiles,
 // SyncTeX highlights, and double-click coordinates in PDF points.
 import * as pdfjs from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { loadPdf } from "./document";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import { pageGlyphs, wordAt, type Glyph, type PdfWord } from "./glyphs";
-
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+import { clearHighlights, highlightMatches, type SearchMatch } from "./highlights";
 
 export type ZoomMode = "page-width" | "page-fit" | number;
+
+// Search uses lowercased strings, but the TextLayer expects offsets into
+// the original UTF-16. Some characters, such as İ, expand on lowercasing.
+// Only build the map for a page with a hit and a changed string length.
+function originalOffsets(text: string, foldedLength: number) {
+  const offsets = new Uint32Array(foldedLength + 1);
+  let pos = 0, original = 0;
+  for (const ch of text) {
+    const next = pos + ch.toLowerCase().length;
+    offsets.fill(original, pos, next);
+    pos = next;
+    original += ch.length;
+  }
+  offsets[pos] = original;
+  return offsets;
+}
 
 interface PageSlot {
   el: HTMLDivElement;
@@ -25,12 +40,6 @@ interface PageSlot {
 }
 
 const MAX_CACHED_CANVASES = 20;
-
-interface SearchMatch {
-  page: number; // 0-based
-  start: number; // char offset in concatenated text items
-  end: number;
-}
 
 export class PdfViewer {
   private doc: PDFDocumentProxy | null = null;
@@ -121,7 +130,7 @@ export class PdfViewer {
     const myVersion = ++this.version;
     this.loading = true;
     const anchor = this.captureAnchor();
-    const task = pdfjs.getDocument({ data: new Uint8Array(data.slice(0)) });
+    const task = loadPdf(data);
     let doc: PDFDocumentProxy;
     const sizes: { w: number; h: number }[] = [];
     try {
@@ -349,8 +358,17 @@ export class PdfViewer {
     const doc = this.doc;
     if (!s || !doc) return Promise.resolve();
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const key = `${this.version}|${this.scale.toFixed(4)}|${dpr}`;
+    const scale = this.scale;
+    const key = `${this.version}|${scale.toFixed(4)}|${dpr}`;
     if (s.renderedKey === key) {
+      // Zoom returned to the displayed page while its replacement was still
+      // pending. The cancelled request must never swap in a different scale.
+      if (s.renderPromise) {
+        s.renderKey = "";
+        s.renderPromise = null;
+        s.task?.cancel();
+        s.task = null;
+      }
       s.lastUsed = ++this.lruClock;
       return Promise.resolve();
     }
@@ -360,16 +378,19 @@ export class PdfViewer {
     s.renderKey = key;
     s.task?.cancel();
     s.textLayer?.cancel();
-    const run = (async () => {
+    // A scale can recur before getPage resolves. A matching key alone does
+    // not identify which request owns the slot.
+    const current = () => s.renderPromise === run && this.doc === doc;
+    const run: Promise<void> = (async () => {
       let page: PDFPageProxy | null = null;
       try {
         page = await doc.getPage(i + 1);
       } catch {
         return;
       }
-      if (s.renderKey !== key || this.doc !== doc) return;
+      if (!current()) return;
       try {
-        const vp = page.getViewport({ scale: this.scale * dpr });
+        const vp = page.getViewport({ scale: scale * dpr });
         const canvas = document.createElement("canvas");
         canvas.width = Math.floor(vp.width);
         canvas.height = Math.floor(vp.height);
@@ -380,8 +401,9 @@ export class PdfViewer {
         } catch {
           return; // cancelled
         }
-        if (s.renderKey !== key || this.doc !== doc) return;
+        if (!current()) return;
         // Swap in the finished canvas (no blank flash), and remove any stale text layer from a prior PDF.
+        s.renderedKey = "";
         if (s.canvas) {
           s.canvas.width = 0;
           s.canvas.height = 0;
@@ -397,10 +419,10 @@ export class PdfViewer {
         }
 
         // Render selectable TextLayer at CSS pixel scale.
-        const textVp = page.getViewport({ scale: this.scale });
+        const textVp = page.getViewport({ scale });
         const textEl = document.createElement("div");
         textEl.className = "textLayer";
-        textEl.style.setProperty("--total-scale-factor", String(this.scale));
+        textEl.style.setProperty("--total-scale-factor", String(scale));
         const tl = new pdfjs.TextLayer({
           textContentSource: page.streamTextContent(),
           container: textEl,
@@ -412,7 +434,7 @@ export class PdfViewer {
         } catch {
           return; // cancelled
         }
-        if (s.renderKey !== key || this.doc !== doc) return;
+        if (!current()) return;
         if (s.textEl) s.textEl.replaceWith(textEl);
         else canvas.insertAdjacentElement("afterend", textEl);
         s.textEl = textEl;
@@ -429,7 +451,7 @@ export class PdfViewer {
         page?.cleanup();
       }
     })().finally(() => {
-      if (s.renderKey === key) {
+      if (s.renderPromise === run) {
         s.renderKey = "";
         s.renderPromise = null;
       }
@@ -452,18 +474,21 @@ export class PdfViewer {
     }
     const doc = this.doc;
     const myVersion = this.version;
+    // Keep writes on this document's array even if the PDF is replaced
+    // while getTextContent is waiting for the worker.
+    const pageTexts = this.pageTexts;
     const qLower = q.toLowerCase();
     const matches: SearchMatch[] = [];
     for (let i = 0; i < doc.numPages; i++) {
       if (seq !== this.searchSeq || myVersion !== this.version) return { current: 0, total: 0 };
-      let text = this.pageTexts[i];
+      let text = pageTexts[i];
       if (text === null) {
         try {
           const p = await doc.getPage(i + 1);
           try {
             const tc = await p.getTextContent();
             text = (tc.items as any[]).map((it) => (typeof it.str === "string" ? it.str : "")).join("");
-            this.pageTexts[i] = text;
+            pageTexts[i] = text;
           } finally {
             p.cleanup();
           }
@@ -472,12 +497,19 @@ export class PdfViewer {
         }
       }
       const lower = text.toLowerCase();
+      let offsets: Uint32Array | undefined;
       let pos = 0;
       while (pos <= lower.length - qLower.length) {
         const hit = lower.indexOf(qLower, pos);
         if (hit === -1) break;
-        matches.push({ page: i, start: hit, end: hit + qLower.length });
-        pos = hit + Math.max(1, qLower.length);
+        let end = hit + qLower.length;
+        if (lower.length !== text.length) {
+          offsets ??= originalOffsets(text, lower.length);
+          // A match ending inside an expansion covers that whole character.
+          while (end < lower.length && offsets[end] === offsets[end - 1]) end++;
+        }
+        matches.push({ page: i, start: offsets?.[hit] ?? hit, end: offsets?.[end] ?? end });
+        pos = end;
       }
     }
     if (seq !== this.searchSeq || myVersion !== this.version) return { current: 0, total: 0 };
@@ -496,6 +528,7 @@ export class PdfViewer {
     }
     if (jump) {
       await this.scrollToActiveMatch();
+      if (seq !== this.searchSeq || doc !== this.doc) return { current: 0, total: 0 };
     }
     this.onSearchChange?.(this.searchCursor + 1, matches.length);
     return { current: this.searchCursor + 1, total: matches.length };
@@ -506,10 +539,11 @@ export class PdfViewer {
     const prevPage = this.searchCursor >= 0 ? this.searchMatches[this.searchCursor]?.page : -1;
     this.searchCursor = (this.searchCursor + dir + this.searchMatches.length) % this.searchMatches.length;
     const nextPage = this.searchMatches[this.searchCursor].page;
+    const matches = this.searchMatches;
     if (prevPage >= 0 && prevPage !== nextPage) this.highlightPageMatches(prevPage);
     this.highlightPageMatches(nextPage);
     await this.scrollToActiveMatch();
-    this.onSearchChange?.(this.searchCursor + 1, this.searchMatches.length);
+    if (matches === this.searchMatches) this.onSearchChange?.(this.searchCursor + 1, matches.length);
   }
 
   private async scrollToActiveMatch() {
@@ -518,8 +552,10 @@ export class PdfViewer {
     const s = this.slots[m.page];
     if (!s) return;
     if (!s.textLayer || !s.textEl) {
+      const doc = this.doc;
       this.scroller.scrollTop = Math.max(0, s.el.offsetTop - 16);
       await this.renderPage(m.page);
+      if (doc !== this.doc || this.searchMatches[this.searchCursor] !== m) return;
     }
     this.highlightPageMatches(m.page);
     const activeMark = s.textEl?.querySelector(".pdf-search-hl.active") as HTMLElement | null;
@@ -531,62 +567,16 @@ export class PdfViewer {
   }
 
   private clearPageHighlights(i: number) {
-    const s = this.slots[i];
-    const tl = s?.textLayer;
-    if (!tl) return;
-    const divs = tl.textDivs;
-    const strs = tl.textContentItemsStr;
-    for (let k = 0; k < divs.length; k++) {
-      if (divs[k].querySelector(".pdf-search-hl")) {
-        divs[k].textContent = strs[k] ?? "";
-      }
-    }
+    const layer = this.slots[i]?.textLayer;
+    if (layer) clearHighlights(layer);
   }
 
   private highlightPageMatches(i: number) {
     const s = this.slots[i];
-    const tl = s?.textLayer;
-    if (!tl) return;
-    this.clearPageHighlights(i);
-    if (!this.searchQuery || !this.searchMatches.length) return;
-    const pageMatches: { idx: number; m: SearchMatch }[] = [];
-    for (let idx = 0; idx < this.searchMatches.length; idx++) {
-      if (this.searchMatches[idx].page === i) pageMatches.push({ idx, m: this.searchMatches[idx] });
-    }
-    if (!pageMatches.length) return;
-    const divs = tl.textDivs;
-    const strs = tl.textContentItemsStr;
-    let offset = 0;
-    for (let k = 0; k < divs.length; k++) {
-      const str = strs[k] ?? "";
-      const spanStart = offset;
-      const spanEnd = offset + str.length;
-      offset = spanEnd;
-      if (!str.length) continue;
-      // Collect overlapping match intervals for this span.
-      const slices: { from: number; to: number; active: boolean }[] = [];
-      for (const { idx, m } of pageMatches) {
-        if (m.end <= spanStart || m.start >= spanEnd) continue;
-        slices.push({
-          from: Math.max(0, m.start - spanStart),
-          to: Math.min(str.length, m.end - spanStart),
-          active: idx === this.searchCursor,
-        });
-      }
-      if (!slices.length) continue;
-      const div = divs[k];
-      div.textContent = "";
-      let pos = 0;
-      for (const sl of slices) {
-        if (sl.from > pos) div.appendChild(document.createTextNode(str.slice(pos, sl.from)));
-        const mark = document.createElement("mark");
-        mark.className = sl.active ? "pdf-search-hl active" : "pdf-search-hl";
-        mark.textContent = str.slice(sl.from, sl.to);
-        div.appendChild(mark);
-        pos = sl.to;
-      }
-      if (pos < str.length) div.appendChild(document.createTextNode(str.slice(pos)));
-    }
+    if (!s?.textLayer) return;
+    if (!this.searchQuery || !this.searchMatches.length) return clearHighlights(s.textLayer);
+    const complete = !!s.textEl && (!s.renderKey || s.renderKey === s.renderedKey);
+    highlightMatches(s.textLayer, i, this.searchMatches, this.searchCursor, complete);
   }
 
   private currentVisiblePage(): number {
@@ -660,7 +650,9 @@ export class PdfViewer {
     if (!p) {
       p = pageGlyphs(page);
       this.glyphCache.set(index, p);
-      p.catch(() => this.glyphCache.delete(index));
+      p.catch(() => {
+        if (this.glyphCache.get(index) === p) this.glyphCache.delete(index);
+      });
     }
     return p;
   }
@@ -696,6 +688,7 @@ export class PdfViewer {
     let word: PdfWord | null = null;
     try {
       const page = await doc.getPage(pageNo);
+      if (seq !== this.dblSeq || doc !== this.doc) return;
       const glyphs = await this.glyphsFor(page, pageNo - 1);
       if (seq !== this.dblSeq || doc !== this.doc) return;
       const vp = page.getViewport({ scale: 1 });

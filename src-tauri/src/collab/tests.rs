@@ -73,6 +73,211 @@ fn project(root: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_binary_requests_follow_edits_and_stop_with_the_peer() {
+    let dir = base("queued");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let (host, editor) = (manager(), manager());
+    let owner = host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let root = editor.join(&link, "Bo", &dir.join("editor")).await.unwrap();
+    let session = editor.running(&root).unwrap();
+    wait_until("the host is connected", || connected(&editor, &root, &owner.my_id)).await;
+    let slots = session.peers.lock()[&owner.my_id].fetch_slots.clone();
+    let limit = slots.available_permits();
+    assert!(limit > 0);
+    let held = slots.acquire_many(limit as u32).await.unwrap();
+    let relative = "fig/picture.png";
+    let old = blob(321, 2048);
+    let new = blob(322, 2048);
+    std::fs::write(hroot.join(relative), &old).unwrap();
+    wait_until("the first download is queued", || session.inflight.lock().contains(blake3::hash(&old).as_bytes())).await;
+    let other = "fig/other.png";
+    std::fs::write(hroot.join(other), &old).unwrap();
+    wait_until("another path refers to the same binary", || {
+        session.core.lock().blob_ref(other).is_some_and(|(h, _)| &h == blake3::hash(&old).as_bytes())
+    }).await;
+    std::fs::write(hroot.join(relative), &new).unwrap();
+    wait_until("the replacement is queued", || session.inflight.lock().contains(blake3::hash(&new).as_bytes())).await;
+    assert!(!root.join(relative).exists());
+    drop(held);
+    wait_until("both paths have their current content", || {
+        session.inflight.lock().is_empty()
+            && std::fs::read(root.join(relative)).ok().as_ref() == Some(&new)
+            && std::fs::read(root.join(other)).ok().as_ref() == Some(&old)
+    }).await;
+    assert_eq!(slots.available_permits(), limit);
+
+    let held = slots.acquire_many(limit as u32).await.unwrap();
+    std::fs::write(hroot.join("fig/queued.png"), blob(323, 2048)).unwrap();
+    wait_until("a request is waiting to stop", || !session.inflight.lock().is_empty()).await;
+    editor.stop(&root, false).await.unwrap();
+    assert!(slots.is_closed());
+    drop(held);
+    wait_until("no requests remain after stop", || session.inflight.lock().is_empty()).await;
+    host.stop(&hroot, false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_path_is_not_lost_during_a_download_notification() {
+    // Insert the next remote update at the exact point where a successful
+    // download has written its paths but the caller has not yet returned.
+    #[derive(Default)]
+    struct OnWrite(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl Events for OnWrite {
+        fn doc_update(&self, _: &str, _: &[u8]) {}
+        fn changed(&self, _: &str) {}
+        fn activity(&self, _: &str, _: &[Entry]) {}
+        fn awareness(&self, _: &str, _: &[u8]) {}
+        fn text_written(&self, _: &str, _: &super::core::Written) {}
+        fn wiped(&self, _: &str, _: &str, _: bool) {}
+        fn files_written(&self, _: &str, paths: &[String]) {
+            if paths.iter().any(|p| p == "fig/first.png") {
+                let callback = self.0.lock().take();
+                if let Some(callback) = callback {
+                    callback();
+                }
+            }
+        }
+    }
+    let dir = base("notify-download");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let (host, editor) = (manager(), manager());
+    let listener = Arc::new(OnWrite::default());
+    editor.set_events(listener.clone());
+    let owner = host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let root = editor.join(&link, "Bo", &dir.join("editor")).await.unwrap();
+    wait_until("host connected", || connected(&editor, &root, &owner.my_id)).await;
+    let session = editor.running(&root).unwrap();
+    let source = dir.join("other");
+    std::fs::create_dir_all(source.join("fig")).unwrap();
+    let data = blob(447, 2048);
+    let hash = *blake3::hash(&data).as_bytes();
+    let second = "fig/second.png";
+    let mut other = super::core::Core::new(&source, None).unwrap();
+    std::fs::write(source.join(second), &data).unwrap();
+    let update = other.ingest_path(second).update.unwrap();
+    let weak = Arc::downgrade(&session);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *listener.0.lock() = Some(Box::new(move || {
+        let s = weak.upgrade().unwrap();
+        let fx = s.core.lock().apply_update(&update, "peer:second").unwrap();
+        let busy = s.inflight.lock().contains(&hash);
+        for (h, path) in &fx.need_blobs {
+            s.spawn_fetch(*h, path.clone(), None);
+        }
+        tx.send((busy, fx.need_blobs)).unwrap();
+    }));
+    std::fs::write(hroot.join("fig/first.png"), &data).unwrap();
+    let (busy, requests) = tokio::time::timeout(Duration::from_secs(45), rx).await.unwrap().unwrap();
+    assert_eq!(requests, [(hash, second.into())]);
+    assert!(!busy, "completed request still suppresses the new path");
+    wait_until("second copy arrives", || std::fs::read(root.join(second)).ok().as_ref() == Some(&data)).await;
+    assert_eq!(std::fs::read(root.join("fig/first.png")).unwrap(), data);
+    editor.stop(&root, false).await.unwrap();
+    host.stop(&hroot, false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_download_can_use_a_peer_that_joins_later() {
+    let dir = base("late-peer");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let (host, editor, other) = (manager(), manager(), manager());
+    let owner = host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let root = editor.join(&link, "Bo", &dir.join("editor")).await.unwrap();
+    let session = editor.running(&root).unwrap();
+    wait_until("the host is connected", || connected(&editor, &root, &owner.my_id)).await;
+    let slots = session.peers.lock()[&owner.my_id].fetch_slots.clone();
+    let _busy = slots.acquire_many(slots.available_permits() as u32).await.unwrap();
+    let refs = std::sync::Arc::strong_count(&slots);
+    let data = blob(436, 2048);
+    let file = "fig/late.png";
+    std::fs::write(hroot.join(file), &data).unwrap();
+    wait_until("the download is waiting for a host slot", || {
+        std::sync::Arc::strong_count(&slots) > refs && session.inflight.lock().contains(blake3::hash(&data).as_bytes())
+    }).await;
+    let third = other.join(&link, "Cy", &dir.join("other")).await.unwrap();
+    let members = [(&host, &hroot), (&editor, &root), (&other, &third)];
+    wait_until("the new peer joins the mesh and obtains the file", || {
+        all_linked(&members) && std::fs::read(third.join(file)).ok().as_ref() == Some(&data)
+    }).await;
+    wait_until("the new peer serves the queued request", || {
+        std::fs::read(root.join(file)).ok().as_ref() == Some(&data)
+    }).await;
+    assert_eq!(slots.available_permits(), 0);
+    assert!(!slots.is_closed());
+    for (member, path) in members {
+        member.stop(path, false).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_downloads_use_another_available_mesh_peer() {
+    let dir = base("busy-peer");
+    let hroot = dir.join("host/Paper");
+    project(&hroot);
+    let (host, editor, other) = (manager(), manager(), manager());
+    let owner = host.share(&hroot, "Ann", RelayChoice::Off, SyncMode::Mesh).await.unwrap();
+    let link = host.invite(&hroot, MemberRole::Editor).await.unwrap();
+    let root = editor.join(&link, "Bo", &dir.join("editor")).await.unwrap();
+    let third = other.join(&link, "Cy", &dir.join("other")).await.unwrap();
+    let members = [(&host, &hroot), (&editor, &root), (&other, &third)];
+    wait_until("mesh before transfer", || all_linked(&members)).await;
+    let session = editor.running(&root).unwrap();
+    let cy = st(&other, &third).my_id;
+    let host_slots = session.peers.lock()[&owner.my_id].fetch_slots.clone();
+    let other_slots = session.peers.lock()[&cy].fetch_slots.clone();
+    let _busy = host_slots.acquire_many(host_slots.available_permits() as u32).await.unwrap();
+    let held = other_slots.acquire_many(other_slots.available_permits() as u32).await.unwrap();
+    let data = blob(435, 2048);
+    let file = "fig/image.png";
+    std::fs::write(hroot.join(file), &data).unwrap();
+    wait_until("one editor has a copy and the other is queued", || {
+        !session.inflight.lock().is_empty() && std::fs::read(third.join(file)).ok().as_ref() == Some(&data)
+    }).await;
+    assert!(!root.join(file).exists());
+    drop(held);
+    wait_until("a free peer serves the file while the host remains busy", || {
+        std::fs::read(root.join(file)).ok().as_ref() == Some(&data)
+    }).await;
+    assert_eq!(host_slots.available_permits(), 0);
+
+    // This time Cy is reachable but initially has no copy. Bo must try Cy
+    // again after a missing reply, even with no change in connections.
+    let third_session = other.running(&third).unwrap();
+    wait_until("the previous transfers have released their slots", || {
+        session.inflight.lock().is_empty() && third_session.inflight.lock().is_empty()
+    }).await;
+    let third_host_slots = third_session.peers.lock()[&owner.my_id].fetch_slots.clone();
+    let held = third_host_slots.acquire_many(third_host_slots.available_permits() as u32).await.unwrap();
+    let next = "fig/next.png";
+    let bytes = blob(437, 4096);
+    let hash = *blake3::hash(&bytes).as_bytes();
+    let refs = std::sync::Arc::strong_count(&host_slots);
+    std::fs::write(hroot.join(next), &bytes).unwrap();
+    wait_until("both editors are waiting on a busy host after a missing reply", || {
+        session.inflight.lock().contains(&hash)
+            && third_session.inflight.lock().contains(&hash)
+            && std::sync::Arc::strong_count(&host_slots) > refs
+            && other_slots.available_permits() > 0
+    }).await;
+    assert!(!root.join(next).exists() && !third.join(next).exists());
+    drop(held);
+    wait_until("both copies arrive through the newly supplied peer", || {
+        [&root, &third].iter().all(|p| std::fs::read(p.join(next)).ok().as_ref() == Some(&bytes))
+    }).await;
+    assert!(!host_slots.is_closed());
+    assert_eq!(host_slots.available_permits(), 0);
+    for (member, path) in members {
+        member.stop(path, false).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mesh_viewers_cohosts_and_removal() {
     let dir = base("mesh");
     let hroot = dir.join("host/Paper");

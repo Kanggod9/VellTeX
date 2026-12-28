@@ -88,6 +88,29 @@ pub fn fold(rel: &str) -> String {
     rel.nfc().collect::<String>().to_lowercase()
 }
 
+/// Ask Windows for the stored name of one entry, without listing all its siblings.
+/// Only an exact long-name match is conclusive. Aliases and errors use the normal
+/// directory walk, including its treatment of short names and Unicode variants.
+#[cfg(windows)]
+fn exact_name(dir: &Path, seg: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let path: Vec<u16> = dir.join(seg).as_os_str().encode_wide().chain([0]).collect();
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: the path is NUL-terminated, the output buffer is valid for the call,
+    // and each successful search handle is closed exactly once.
+    unsafe {
+        let handle = FindFirstFileW(path.as_ptr(), &mut data);
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        FindClose(handle);
+    }
+    data.cFileName.iter().copied().take_while(|&c| c != 0).eq(seg.encode_utf16())
+}
+
 /// Where `rel` is on disk and whether it is spelled exactly so: `None` when there is no such file
 /// in any spelling; `(path, false)` when the disk has it under another spelling, which on Windows
 /// and macOS is the same file.
@@ -96,11 +119,20 @@ pub fn disk_spelling(root: &Path, rel: &str) -> Option<(PathBuf, bool)> {
     std::fs::symlink_metadata(&full).ok()?;
     let mut dir = root.to_path_buf();
     let mut exact = true;
-    for seg in rel.split('/') {
-        let names: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        if names.iter().any(|n| n == seg) {
+    'segments: for seg in rel.split('/') {
+        #[cfg(windows)]
+        if exact_name(&dir, seg) {
             dir.push(seg);
             continue;
+        }
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == seg {
+                dir.push(seg);
+                continue 'segments;
+            }
+            names.push(name);
         }
         let f = fold(seg);
         match names.into_iter().find(|n| fold(n) == f) {
@@ -152,10 +184,11 @@ pub fn read(path: &Path) -> Option<Content> {
     if !md.is_file() || md.len() > MAX_BINARY_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let mut bytes = std::fs::read(path).ok()?;
     if crate::util::is_text_file(path) && bytes.len() <= MAX_TEXT_BYTES {
-        if let Ok(s) = String::from_utf8(bytes.clone()) {
-            return Some(Content::Text(s));
+        match String::from_utf8(bytes) {
+            Ok(s) => return Some(Content::Text(s)),
+            Err(e) => bytes = e.into_bytes(),
         }
     }
     Some(Content::Binary { hash: *blake3::hash(&bytes).as_bytes(), size: bytes.len() as u64 })
@@ -237,7 +270,34 @@ mod tests {
         assert_eq!(disk_spelling(&d, "figs/missing.png"), None);
         let insensitive = d.join("figs/plot.png").exists();
         assert_eq!(disk_spelling(&d, "figs/plot.png"), insensitive.then(|| (d.join("Figs").join("Plot.png"), false)));
+        // Do not cache directory listings: external saves and case-only renames are observed immediately.
+        std::fs::rename(d.join("Figs/Plot.png"), d.join("Figs/café.png")).unwrap();
+        assert_eq!(disk_spelling(&d, "Figs/Plot.png"), None);
+        let actual = std::fs::read_dir(d.join("Figs")).unwrap().next().unwrap().unwrap().file_name();
+        let rel = format!("Figs/{}", actual.to_str().unwrap());
+        assert_eq!(disk_spelling(&d, &rel), Some((d.join(&rel), true)));
+        if d.join("figs").is_dir() {
+            let other = rel.replacen("Figs", "figs", 1);
+            assert_eq!(disk_spelling(&d, &other), Some((d.join(&rel), false)));
+        }
+        assert_eq!(disk_spelling(&d, "Figs/*.png"), None);
+        assert_eq!(disk_spelling(&d, "Figs/../Figs/café.png"), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn invalid_utf8_text_stays_binary_with_the_original_bytes() {
+        let d = std::env::temp_dir().join(format!("vt-collab-encoding-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("chapter.tex");
+        let invalid = b"text\xff\r\n";
+        std::fs::write(&file, invalid).unwrap();
+        let Some(Content::Binary { hash, size }) = read(&file) else { panic!("expected binary") };
+        assert_eq!(hash, *blake3::hash(invalid).as_bytes());
+        assert_eq!(size, invalid.len() as u64);
+        std::fs::write(&file, "🌐\r\n").unwrap();
+        assert!(matches!(read(&file), Some(Content::Text(s)) if s == "🌐\r\n"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -297,13 +297,32 @@ pub fn file_tree(root: &Path) -> FileNode {
 
 pub fn read_text(root: &Path, rel: &str) -> anyhow::Result<String> {
     let p = resolve_in(root, rel)?;
-    let bytes = std::fs::read(&p)?;
-    // Strip a UTF-8 BOM; decode lossily so Latin-1 files still open.
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    Ok(match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    let mut bytes = std::fs::read(&p)?;
+    // Reuse the read buffer for UTF-8. Invalid UTF-8 still uses the original Latin-1 mapping.
+    if bytes.starts_with(b"\xEF\xBB\xBF") {
+        bytes.drain(..3);
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => e.into_bytes().into_iter().map(char::from).collect(),
     })
+}
+
+/// Return a prefix in request order. Never combine more than 1 MiB with the
+/// final file, which may itself be large. A failed read affects only its slot.
+pub fn read_index_files(root: &Path, files: &[String]) -> anyhow::Result<Vec<Option<String>>> {
+    anyhow::ensure!(files.len() <= 32, "too many files in an index batch");
+    let mut out = Vec::with_capacity(files.len());
+    let mut bytes = 0;
+    for file in files {
+        let text = read_text(root, file).ok();
+        bytes += text.as_ref().map_or(0, String::len);
+        out.push(text);
+        if bytes >= 1024 * 1024 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 pub fn write_text(root: &Path, rel: &str, content: &str) -> anyhow::Result<()> {
@@ -692,6 +711,44 @@ pub fn save_as_template(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_batches_keep_path_checks_encoding_order_and_individual_failures() {
+        let dir = std::env::temp_dir().join(format!("vt-index-{}", std::process::id()));
+        let root = dir.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(dir.join("outside.tex"), "outside").unwrap();
+        std::fs::write(root.join("a.tex"), b"\xef\xbb\xbfA\r\n").unwrap();
+        std::fs::write(root.join("b.bib"), b"\xe9").unwrap();
+        let files = ["a.tex", "../outside.tex", "missing.tex", "b.bib"].map(String::from);
+        assert_eq!(
+            read_index_files(&root, &files).unwrap(),
+            [Some("A\r\n".into()), None, None, Some("é".into())]
+        );
+        assert!(read_index_files(&root, &vec!["a.tex".into(); 33]).is_err());
+        let big = "β".repeat(512 * 1024);
+        std::fs::write(root.join("a.tex"), &big).unwrap();
+        assert_eq!(read_index_files(&root, &files).unwrap(), [Some(big)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_text_preserves_encodings_and_line_endings() {
+        let dir = std::env::temp_dir().join(format!("vt-read-encoding-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (bytes, expected) in [
+            (&b""[..], ""),
+            ("a🦀\r\nβ\n".as_bytes(), "a🦀\r\nβ\n"),
+            ("\u{feff}\u{feff}é".as_bytes(), "\u{feff}é"),
+            (b"\xef\xbb\xbf", ""),
+            (b"\xef\xbb\xbf\xff\r\n", "ÿ\r\n"),
+            (b"\xc3\xa9\xa0\xe9", "Ã©\u{a0}é"),
+        ] {
+            std::fs::write(dir.join("test.tex"), bytes).unwrap();
+            assert_eq!(read_text(&dir, "test.tex").unwrap(), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn detect_engine_ignores_comments_and_reads_magic_comments() {

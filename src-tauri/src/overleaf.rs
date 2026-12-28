@@ -355,12 +355,19 @@ pub fn check_compat(root: &Path) -> CompatReport {
             tex_files.push((rel_path(root, f), text));
         }
     }
+    // All paths have now been collected. A repeated reference can reuse its
+    // lookup, but every occurrence still gets its own diagnostic in source order.
+    let main_prefix = if main_dir_rel.is_empty() { String::new() } else { format!("{main_dir_rel}/") };
+    let mut mismatches: HashMap<(&str, &str), Option<&str>> = HashMap::new();
     for (frel, text) in &tex_files {
         for (lineno, line) in text.lines().enumerate() {
+            if !line.contains('\\') {
+                continue;
+            }
             let code = strip_tex_comment(line);
             for c in REF_RE.captures_iter(code) {
-                let cmd = &c[1];
-                let arg = c[3].trim();
+                let cmd = c.get(1).unwrap().as_str();
+                let arg = c.get(3).unwrap().as_str().trim();
                 if cmd == "usepackage" || cmd == "documentclass" {
                     continue;
                 }
@@ -383,38 +390,45 @@ pub fn check_compat(root: &Path) -> CompatReport {
                     if item.contains('\\') || item.contains('#') {
                         continue;
                     }
-                    let exts: &[&str] = match cmd {
-                        "includegraphics" => &["", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".PDF", ".PNG", ".JPG"],
-                        "bibliography" => &[".bib", ""],
-                        "addbibresource" | "lstinputlisting" | "includepdf" => &[""],
-                        _ => &["", ".tex"],
-                    };
-                    let prefixes: Vec<String> = if cmd == "includegraphics" { graphics_paths.clone() } else { vec![String::new()] };
-                    let mut found_exact = false;
-                    let mut found_ci: Option<String> = None;
-                    'outer: for pre in &prefixes {
-                        for x in exts {
-                            let cand = format!("{}{}{}{}", if main_dir_rel.is_empty() { String::new() } else { format!("{main_dir_rel}/") }, pre, item.trim_start_matches("./"), x);
-                            let cand = cand.replace("//", "/");
-                            if exact.contains(&cand) {
-                                found_exact = true;
-                                break 'outer;
-                            }
-                            if let Some(a) = actual.get(&cand.to_lowercase()) {
-                                found_ci = Some(a.clone());
-                            }
-                        }
+                    // Bound the scratch space even for generated projects with
+                    // millions of distinct references. A miss just repeats the lookup.
+                    if mismatches.len() >= 2048 {
+                        mismatches.clear();
                     }
-                    if !found_exact {
-                        if let Some(a) = found_ci {
-                            issues.push(CompatIssue {
-                                severity: "error".into(),
-                                file: Some(frel.clone()),
-                                line: Some(lineno as u32 + 1),
-                                message: format!("`{item}` only matches `{a}` when ignoring case. Windows and macOS accept this, Overleaf (Linux) does not."),
-                                fix: format!("Rename the reference to match the file name exactly: `{a}`."),
-                            });
+                    let mismatch = mismatches.entry((cmd, item)).or_insert_with(|| {
+                        let exts: &[&str] = match cmd {
+                            "includegraphics" => &["", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".PDF", ".PNG", ".JPG"],
+                            "bibliography" => &[".bib", ""],
+                            "addbibresource" | "lstinputlisting" | "includepdf" => &[""],
+                            _ => &["", ".tex"],
+                        };
+                        // The first graphics prefix is always the empty string.
+                        let prefixes = if cmd == "includegraphics" { &graphics_paths[..] } else { &graphics_paths[..1] };
+                        let mut found_ci = None;
+                        for pre in prefixes {
+                            let mut cand = format!("{main_prefix}{pre}{}", item.trim_start_matches("./")).replace("//", "/");
+                            let stem = cand.len();
+                            for x in exts {
+                                cand.truncate(stem);
+                                cand.push_str(x);
+                                if exact.contains(&cand) {
+                                    return None;
+                                }
+                                if let Some(a) = actual.get(&cand.to_lowercase()) {
+                                    found_ci = Some(a.as_str());
+                                }
+                            }
                         }
+                        found_ci
+                    });
+                    if let Some(a) = *mismatch {
+                        issues.push(CompatIssue {
+                            severity: "error".into(),
+                            file: Some(frel.clone()),
+                            line: Some(lineno as u32 + 1),
+                            message: format!("`{item}` only matches `{a}` when ignoring case. Windows and macOS accept this, Overleaf (Linux) does not."),
+                            fix: format!("Rename the reference to match the file name exactly: `{a}`."),
+                        });
                     }
                 }
             }
@@ -521,6 +535,35 @@ mod tests {
             rep.issues
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_references_keep_line_numbers_extension_rules_and_exact_match_priority() {
+        let dir = std::env::temp_dir().join(format!("vt-compat-refs-{}", crate::util::now_ms()));
+        std::fs::create_dir_all(dir.join("one")).unwrap();
+        std::fs::create_dir_all(dir.join("two")).unwrap();
+        std::fs::write(dir.join("one/Logo.pdf"), []).unwrap();
+        std::fs::write(dir.join("two/Logo.png"), []).unwrap();
+        std::fs::write(dir.join("logo.tex"), "source").unwrap();
+        std::fs::write(
+            dir.join("main.tex"),
+            concat!(
+                "\\documentclass{article}\n",
+                "\\graphicspath{{one/}{two/}}\n",
+                "\\input{logo}\\includegraphics{logo}\n",
+                "\\includegraphics{logo}% \\includegraphics{logo}\n",
+                "\\includegraphics{./logo}\\includegraphics{logo}\n",
+                "\\includegraphics{Logo}\\input{logo}\n",
+            ),
+        ).unwrap();
+        let report = check_compat(&dir);
+        let refs: Vec<_> = report.issues.iter().filter(|i| i.severity == "error").collect();
+        assert_eq!(refs.iter().filter_map(|i| i.line).collect::<Vec<_>>(), [3, 4, 5, 5]);
+        assert!(refs.iter().all(|i| i.message.contains("`two/Logo.png`")));
+        // A later exact hit must win over an earlier case-insensitive match.
+        std::fs::write(dir.join("two/logo.jpg"), []).unwrap();
+        assert!(check_compat(&dir).issues.iter().all(|i| i.severity != "error"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

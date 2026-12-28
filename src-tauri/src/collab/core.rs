@@ -17,7 +17,7 @@
 
 use super::files::{self, Content};
 use parking_lot::Mutex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ pub const ORIGIN_INIT: &str = "init";
 /// The user decided to delete a file that was deleted here while the project was closed.
 pub const ORIGIN_RESOLVE: &str = "resolve";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
     Added,
     Edited,
@@ -568,7 +568,13 @@ impl Core {
         for c in &changes {
             self.index_name(&c.path);
         }
-        for c in changes {
+        // A full update may contain thousands of files. Deduplicate notifications
+        // in first-seen order without cloning paths or skipping any disk effects.
+        let first = (changes.len() > 1).then(|| {
+            let mut seen = HashSet::with_capacity(changes.len());
+            changes.iter().map(|c| seen.insert((&c.path, &c.origin, c.kind))).collect::<Vec<_>>()
+        });
+        for (i, c) in changes.into_iter().enumerate() {
             if !files::is_shared_path(&c.path) {
                 // A path no VellTeX would share (e.g. from a modified client): never touch the disk.
                 continue;
@@ -602,10 +608,7 @@ impl Core {
                     Some(Entry::Binary(hash, _)) => {
                         self.base.remove(&c.path);
                         self.fix_spelling(&c.path);
-                        let have = files::resolve(&self.root, &c.path)
-                            .and_then(|p| std::fs::read(p).ok())
-                            .is_some_and(|b| *blake3::hash(&b).as_bytes() == hash);
-                        if !have {
+                        if !self.blob_on_disk(&c.path, &hash) {
                             fx.need_blobs.push((hash, c.path.clone()));
                         }
                     }
@@ -646,8 +649,7 @@ impl Core {
                     }
                 }
             }
-            // One change per path and origin is enough for the caller.
-            if !fx.changes.iter().any(|x| x.path == c.path && x.origin == c.origin && x.kind == c.kind) {
+            if first.as_ref().is_none_or(|flags| flags[i]) {
                 fx.changes.push(c);
             }
         }
@@ -862,9 +864,16 @@ impl Core {
         }
     }
 
-    /// Is binary content `hash` still wanted at `path`?
+    fn blob_on_disk(&self, path: &str, hash: &[u8; 32]) -> bool {
+        files::resolve(&self.root, path).and_then(|p| std::fs::read(p).ok()).is_some_and(|b| blake3::hash(&b).as_bytes() == hash)
+    }
+
+    /// Requests are deduplicated by hash. If the original path changed while
+    /// queued, another visible path may still need the same download.
     pub fn wants_blob(&self, hash: &[u8; 32], path: &str) -> bool {
-        !self.held.contains(path) && self.shown(path) && matches!(self.entry(path), Some(Entry::Binary(h, _)) if &h == hash)
+        let wanted = |p: &str| !self.held.contains(p) && self.shown(p) && files::is_shared_path(p);
+        (wanted(path) && self.blob_ref(path).is_some_and(|(h, _)| &h == hash))
+            || self.paths_with_blob(hash).iter().any(|p| wanted(p) && !self.blob_on_disk(p, hash))
     }
 
     /// Binary files the document refers to that this computer lacks (e.g. after a restart).
@@ -875,8 +884,7 @@ impl Core {
                 continue;
             }
             if let Some(Entry::Binary(h, _)) = self.entry(&p) {
-                let have = files::resolve(&self.root, &p).and_then(|a| std::fs::read(a).ok()).is_some_and(|b| *blake3::hash(&b).as_bytes() == h);
-                if !have {
+                if !self.blob_on_disk(&p, &h) {
                     out.push((h, p));
                 }
             }
@@ -1036,6 +1044,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn queued_download_checks_whether_another_path_still_lacks_the_bytes() {
+        let dir = tmp("superseded");
+        let mut core = Core::new(&dir, None).unwrap();
+        let path = dir.join("existing.png");
+        let data = [0, 1, 2, 0xff];
+        let hash = *blake3::hash(&data).as_bytes();
+        std::fs::write(&path, data).unwrap();
+        core.ingest_path("existing.png");
+        assert_eq!(core.blob_ref("existing.png"), Some((hash, 4)));
+        // The original request is stale. The second path already has a correct copy.
+        assert!(!core.wants_blob(&hash, "superseded.png"));
+        std::fs::write(&path, [0, 1, 2, 3]).unwrap();
+        assert!(core.wants_blob(&hash, "superseded.png"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(core.wants_blob(&hash, "superseded.png"));
+        core.held.insert("existing.png".into());
+        assert!(!core.wants_blob(&hash, "superseded.png"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notifications_keep_the_first_change_per_path_origin_and_kind() {
+        let dir = tmp("notifications");
+        let mut core = Core::new(&dir, None).unwrap();
+        core.use_trash = false;
+        let changes = [
+            ("b.tex", "peer:b", ChangeKind::Added),
+            ("a.tex", "peer:a", ChangeKind::Edited),
+            ("b.tex", "peer:b", ChangeKind::Added),
+            ("b.tex", "peer:a", ChangeKind::Added),
+            ("b.tex", "peer:b", ChangeKind::Edited),
+            ("a.tex", "peer:a", ChangeKind::Edited),
+        ];
+        core.observed.lock().extend(changes.map(|(p, o, kind)| Change {
+            path: p.into(),
+            origin: o.into(),
+            kind,
+        }));
+        let fx = core.finish(None);
+        let got: Vec<_> = fx.changes.iter().map(|c| (c.path.as_str(), c.origin.as_str(), c.kind)).collect();
+        assert_eq!(got, [changes[0], changes[1], changes[3], changes[4]]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

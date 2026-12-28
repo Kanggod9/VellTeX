@@ -43,6 +43,7 @@ fn main() {
             trash_project,
             forget_project,
             file_tree,
+            read_index_files,
             read_text,
             write_text,
             read_binary,

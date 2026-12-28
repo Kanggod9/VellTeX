@@ -237,6 +237,80 @@ test("agent read_file and pdf_text reject inverted ranges", async () => {
   await assert.rejects(() => handlers.pdf_text({ fromPage: 5, toPage: 2 }), /toPage/);
 });
 
+test("agent ranges use the open editor's line index and preserve read limits, blank lines and EOF", async () => {
+  const { EditorState } = await load("@codemirror/state");
+  const file = baseProject.meta.mainFile;
+  const text = "a\n".repeat(4096) + "x".repeat(20001) + "\n\n🦀\n";
+  mockIPC((cmd) => {
+    assert.equal(cmd, "read_text");
+    return text;
+  });
+  const doc = await documents.loadDoc(baseProject.path, file);
+  const requests = [
+    {}, { startLine: 4097, lineNumbers: true }, { startLine: 4098, endLine: 4100 },
+    { startLine: 4100, endLine: 4103 }, { startLine: 4101, endLine: 4200 },
+  ];
+  const read = (args) => handlers.read_file({ file, ...args });
+  const expected = await Promise.all(requests.map(read));
+  doc.state = EditorState.create({ doc: text });
+  assert.equal(documents.isDirty(file), false);
+  doc.state.doc.toString = () => assert.fail("a range read must not serialize the snapshot again");
+  assert.deepEqual(await Promise.all(requests.map(read)), expected);
+  assert.equal(expected[0].nextStartLine, 2001);
+  assert.equal(expected[1].shortenedLines, 1);
+  assert.equal(expected[2]._text, "\n🦀\n");
+  doc.state = doc.state.update({ changes: { from: 0, insert: "draft\n" } }).state;
+  assert.equal((await read({ startLine: 1, endLine: 1 })).unsaved, true);
+});
+
+test("agent check_file preserves diagnostic order and columns with a single pass over newlines", async () => {
+  const text = "part 🧭\r\n".repeat(1200) + "end";
+  let scans = 0;
+  let lookbacks = 0;
+  const counted = new String(text);
+  counted.lastIndexOf = (needle, from) => {
+    if (needle === "\n") lookbacks++;
+    return text.lastIndexOf(needle, from);
+  };
+  counted.indexOf = (needle, from) => {
+    if (needle === "\n") scans++;
+    return text.indexOf(needle, from);
+  };
+  const offsets = [text.length - 3, 0, 5, 7, 8, 9, 9, 17, ...Array.from({ length: 100 }, (_, i) => 10000 - i)];
+  mockIPC((cmd) => {
+    if (cmd === "read_text") return counted;
+    if (cmd === "lint") return offsets.map((from) => ({ from, to: from + 1, kind: "grammar", suggestions: [] }));
+    throw Error(cmd);
+  });
+  const report = await handlers.check_file({ file: baseProject.meta.mainFile });
+  assert.deepEqual(report.findings.map((d) => [d.line, d.column]), offsets.map((p) => {
+    const lines = text.slice(0, p).split("\n");
+    return [lines.length, lines.at(-1).length + 1];
+  }));
+  assert.ok(scans <= 1201, `scanned ${scans} line breaks for a 1201-line document`);
+  assert.equal(lookbacks, new Set(report.findings.map(d => d.line)).size);
+});
+
+test("agent edit_file reports final UTF-16 line ranges for unsorted, adjacent and repeated edits", async () => {
+  const file = baseProject.meta.mainFile;
+  const text = "🧭abc\nabc\nabc\n";
+  let saved = "";
+  mockIPC((cmd, args) => {
+    if (cmd === "read_text") return text;
+    if (cmd === "write_text") saved = args.content;
+  });
+  const edits = [
+    { oldText: "bc", newText: "B\nC", replaceAll: true },
+    { oldText: "a", newText: "", replaceAll: true },
+    { oldText: "🧭", newText: "🌍\n" },
+  ];
+  const result = await handlers.edit_file({ file, edits });
+  assert.equal(saved, "🌍\nB\nC\nB\nC\nB\nC\n");
+  assert.equal(result.totalLines, 8);
+  assert.deepEqual(result.changedLines, [[1, 2], [2, 2], [2, 3], [4, 4], [4, 5], [6, 6], [6, 7]]);
+  await assert.rejects(() => handlers.edit_file({ file, edits: [...edits, { oldText: "🧭ab", newText: "" }] }), /overlap/);
+});
+
 test("agent add_citation detects case-insensitive and parenthesis-delimited duplicates", async () => {
   mockIPC((cmd) => {
     if (cmd === "paper_bibtex") return "@article{einstein1905,\n  title = {Relativity}\n}";

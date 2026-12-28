@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "velltex"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "VellTeX - a fast, local, Overleaf-compatible LaTeX editor"
 default-run = "velltex"
@@ -78,6 +78,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 # persistent Secret Service (GNOME Keyring / KWallet) over D-Bus (needs libdbus-1-dev to build).
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

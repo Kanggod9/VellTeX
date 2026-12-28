@@ -382,6 +382,14 @@ fn ensure_baseline_locked(state: &AppState, project_root: &Path, rel: &str, read
     }
 }
 
+/// Amortize WebView round-trips during a project index rebuild. Each file goes
+/// through the same resolver and decoder as read_text.
+#[tauri::command]
+pub async fn read_index_files(path: String, files: Vec<String>) -> CmdResult<Vec<Option<String>>> {
+    let r = root(&path)?;
+    Ok(tokio::task::spawn_blocking(move || project::read_index_files(&r, &files)).await??)
+}
+
 #[tauri::command]
 pub async fn read_text(path: String, file: String) -> CmdResult<String> {
     let r = root(&path)?;

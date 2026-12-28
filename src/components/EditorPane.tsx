@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg } from "../api";
-import { docs, loadDoc, scheduleSave, isDirty, onDocReplaced, setActiveDocFile } from "../docs";
+import { docs, docText, loadDoc, scheduleSave, isDirty, onDocReplaced, setActiveDocFile } from "../docs";
 import { buildExtensions, editorPhrases, phrasesC, reconfigureAll } from "../editor/setup";
 import { clearFlash } from "../editor/flash";
 import { setActiveView, setActiveViewFile, wrapCommand, insertSnippet, wrapEnvironment, gotoLine, currentLine } from "../editor/commands";
@@ -49,7 +49,10 @@ export default function EditorPane({ dark }: { dark: boolean }) {
       useStore.getState().markDirty();
       // Labels/citations/macros for completions: re-index this file shortly after typing stops
       // (independent of autosave, which Ctrl+S or a tab close can pre-empt).
-      scheduleFileIndex(f, () => docs.get(f)?.state?.doc.toString(), 800);
+      scheduleFileIndex(f, () => {
+        const state = docs.get(f)?.state;
+        return state && docText(state.doc);
+      }, 800);
       scheduleSave(p.path, f, useStore.getState().settings.editor.autoSaveMs, () => {
         useStore.getState().markDirty();
         useStore.getState().scheduleAutoCompile();

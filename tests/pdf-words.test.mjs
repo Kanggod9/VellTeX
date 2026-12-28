@@ -11,6 +11,249 @@ const server = await createServer({
 after(() => server.close());
 const { segmentWords, wordAt } = await server.ssrLoadModule("/src/pdf/words.ts");
 const { findWordInSource, latexToPlain } = await server.ssrLoadModule("/src/pdf/sourceWord.ts");
+const { highlightMatches, clearHighlights } = await server.ssrLoadModule("/src/pdf/highlights.ts");
+
+// Exercise real search and selection logic. Only the PDF worker and glyph
+// extraction are replaced, so a test can control the exact completion order.
+const testViewer = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+  optimizeDeps: { noDiscovery: true, include: [] },
+  plugins: [{
+    name: "pdf-page-promises",
+    enforce: "pre",
+    resolveId(id, importer) {
+      if (importer?.endsWith("/src/pdf/viewer.ts") && ["pdfjs-dist", "./document", "./glyphs"].includes(id)) {
+        return "\0viewer-dependencies";
+      }
+    },
+    load(id) {
+      if (id === "\0viewer-dependencies") {
+        return "export const loadPdf = data => data, pageGlyphs = page => page.glyphs(), wordAt = () => null;";
+      }
+    },
+  }],
+});
+after(() => testViewer.close());
+const { PdfViewer } = await testViewer.ssrLoadModule("/src/pdf/viewer.ts");
+
+function readerWith(text) {
+  return Object.assign(Object.create(PdfViewer.prototype), {
+    doc: { numPages: 1 }, version: 1, pageTexts: [text], searchSeq: 0, searchCursor: -1,
+    slots: [], currentVisiblePage: () => 1, glyphCache: new Map(), scale: 1, dblSeq: 0,
+  });
+}
+
+test("PDF search cannot write a late text extraction into the next document", async () => {
+  const v = readerWith(null);
+  const content = Promise.withResolvers();
+  let cleaned = 0;
+  v.doc.getPage = async () => ({ getTextContent: () => content.promise, cleanup: () => cleaned++ });
+  const pending = v.search("old", false);
+  await Promise.resolve();
+  v.doc = { numPages: 1, getPage: async () => ({
+    getTextContent: async () => ({ items: [{ str: "updated" }] }), cleanup() {},
+  }) };
+  v.version++;
+  v.pageTexts = [null];
+  content.resolve({ items: [{ str: "old" }] });
+  await pending;
+  assert.equal(cleaned, 1);
+  assert.deepEqual(v.pageTexts, [null]);
+  assert.deepEqual(await v.search("updated", false), { current: 1, total: 1 });
+});
+
+test("a late search jump cannot publish an obsolete count or scroll a replaced result", async () => {
+  const v = readerWith("x x y");
+  const rendered = Promise.withResolvers();
+  const notices = [];
+  let scrolled = 0;
+  v.slots = [{ el: { offsetTop: 32 } }];
+  v.scroller = { scrollTo() { scrolled++; } };
+  v.renderPage = () => rendered.promise;
+  v.onSearchChange = (...args) => notices.push(args);
+  const pending = v.search("x");
+  await v.search("y", false);
+  rendered.resolve();
+  await pending;
+  assert.deepEqual(notices, [[1, 1]]);
+  assert.equal(scrolled, 0);
+});
+
+test("PDF search positions stay in original UTF-16 offsets after case expansion", async () => {
+  const v = readerWith("İx 🐘 İXİx ΣΟΣ");
+  for (const [needle, positions] of [
+    ["x", [[1, 2], [7, 8], [9, 10]]],
+    ["i", [[0, 1], [6, 7], [8, 9]]],
+    ["İx", [[0, 2], [6, 8], [8, 10]]],
+    ["\u0307", [[0, 1], [6, 7], [8, 9]]],
+    ["🐘", [[3, 5]]],
+    ["σος", [[11, 14]]],
+  ]) {
+    await v.search(needle, false);
+    assert.deepEqual(v.searchMatches, positions.map(([start, end]) => ({ page: 0, start, end })), needle);
+  }
+});
+
+test("a stale double click cannot seed a replacement document's glyph cache", async () => {
+  const v = readerWith(null);
+  const pending = Promise.withResolvers();
+  v.doc.getPage = () => pending.promise;
+  const click = v.handleDbl({ clientX: 0, clientY: 0, target: { closest: () => ({
+    dataset: { page: "1" }, getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  }) } });
+  v.dblSeq++;
+  v.doc = { numPages: 1 };
+  let reads = 0;
+  pending.resolve({ glyphs() { reads++; return Promise.resolve([]); } });
+  await click;
+  assert.equal(reads, 0);
+  assert.equal(v.glyphCache.size, 0);
+});
+
+test("rejection from a previous document cannot discard the current glyph lookup", async () => {
+  const v = readerWith(null);
+  const old = Promise.withResolvers();
+  const earlier = v.glyphsFor({ glyphs: () => old.promise }, 0);
+  v.glyphCache.clear();
+  const current = v.glyphsFor({ glyphs: () => Promise.resolve([]) }, 0);
+  old.reject(new Error("cancelled"));
+  await assert.rejects(earlier, /cancelled/);
+  assert.strictEqual(v.glyphCache.get(0), current);
+});
+
+function deferredPages(t) {
+  const prior = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  t.after(() => { globalThis.window = prior; });
+  const view = readerWith(null);
+  const slot = { renderKey: "", renderedKey: "", renderPromise: null };
+  view.slots = [slot];
+  const pages = [];
+  view.doc.getPage = () => {
+    const gate = Promise.withResolvers();
+    pages.push(gate);
+    return gate.promise;
+  };
+  return { view, slot, pages };
+}
+
+test("returning to a rendered zoom cancels the pending replacement", async t => {
+  const { view, slot, pages } = deferredPages(t);
+  slot.renderedKey = "1|1.0000|1";
+  view.scale = 2;
+  const abandoned = view.renderPage(0);
+  view.scale = 1;
+  await view.renderPage(0);
+  pages[0].resolve({ getViewport() { assert.fail("rendered a stale zoom"); }, cleanup() {} });
+  await abandoned;
+  assert.equal(slot.renderPromise, null);
+  assert.equal(slot.renderedKey, "1|1.0000|1");
+  assert.equal(pages.length, 1);
+});
+
+test("a late page lookup cannot claim a newer render at the same zoom", async t => {
+  const { view, slot, pages } = deferredPages(t);
+  const first = view.renderPage(0);
+  view.scale = 2;
+  const second = view.renderPage(0);
+  view.scale = 1;
+  const third = view.renderPage(0);
+  assert.strictEqual(view.renderPage(0), third);
+  assert.equal(pages.length, 3);
+  pages[0].resolve({ getViewport() { assert.fail("old request won"); }, cleanup() {} });
+  pages[1].reject(new Error("cancelled"));
+  await Promise.all([first, second]);
+  assert.strictEqual(slot.renderPromise, third);
+  assert.equal(slot.renderKey, "1|1.0000|1");
+  pages[2].reject(new Error("cancelled"));
+  await third;
+  assert.equal(slot.renderPromise, null);
+});
+
+// Model just the text spans and mark nodes used by the PDF.js text layer.
+function makeLayer(...strings) {
+  return {
+    textContentItemsStr: strings,
+    textDivs: strings.map((s) => ({
+      children: [{ textContent: s }],
+      get textContent() { return this.children.map((n) => n.textContent).join(""); },
+      set textContent(text) { this.children = text ? [{ textContent: text }] : []; },
+      querySelector(selector) { return this.children.find((n) => n.className?.includes(selector.slice(1))); },
+      appendChild(child) { this.children.push(child); },
+    })),
+  };
+}
+
+test("PDF search preserves split hits, text, cursor and selection across layer and query changes", () => {
+  const { document, window } = Object.getOwnPropertyDescriptors(globalThis);
+  let isCollapsed = true;
+  globalThis.window = { getSelection: () => ({ isCollapsed }) };
+  globalThis.document = {
+    createTextNode: (textContent) => ({ textContent }),
+    createElement(tag) {
+      assert.equal(tag, "mark");
+      const node = { classList: { toggle(name, on) {
+        assert.equal(name, "active");
+        node.className = on ? "pdf-search-hl active" : "pdf-search-hl";
+      } } };
+      return node;
+    },
+  };
+  try {
+    const hits = [
+      { page: 0, start: 0, end: 2 },
+      { page: 3, start: 3, end: 5 },
+      { page: 3, start: 5, end: 7 },
+      { page: 6, start: 0, end: 2 },
+    ];
+    const parts = ["🙂 語", "", "文語文!"];
+    const layer = makeLayer(...parts);
+    const nodes = (l) => l.textDivs.flatMap((div) => div.children).filter((n) => n.className);
+    const active = (l) => nodes(l).filter((n) => n.className.endsWith(" active")).map((n) => n.textContent);
+    const checkText = () => assert.deepEqual(layer.textDivs.map((div) => div.textContent), parts);
+    highlightMatches(layer, 3, hits, 1, true);
+    const original = nodes(layer);
+    assert.deepEqual(original.map((n) => n.textContent), ["語", "文", "語文"]);
+    assert.deepEqual(active(layer), ["語", "文"]);
+    for (const cursor of [2, 2, 1, 0, 3]) {
+      highlightMatches(layer, 3, hits, cursor, true);
+      assert.deepEqual(active(layer), cursor === 2 ? ["語文"] : cursor === 1 ? ["語", "文"] : []);
+      assert.ok(original.every((node, i) => node === nodes(layer)[i]));
+      checkText();
+    }
+    isCollapsed = false;
+    highlightMatches(layer, 3, hits, 2, true);
+    assert.notEqual(nodes(layer)[0], original[0]);
+    assert.deepEqual(active(layer), ["語文"]);
+    isCollapsed = true;
+    const replacement = [{ page: 3, start: 0, end: 2 }];
+    highlightMatches(layer, 3, replacement, 0, true);
+    assert.deepEqual(active(layer), ["🙂"]);
+    clearHighlights(layer);
+    assert.deepEqual(nodes(layer), []);
+    checkText();
+    highlightMatches(layer, 3, replacement, 0, true);
+    assert.deepEqual(active(layer), ["🙂"]);
+    highlightMatches(layer, 2, replacement, 0, true);
+    assert.deepEqual(nodes(layer), []);
+    checkText();
+
+    const fresh = makeLayer(parts[0]);
+    highlightMatches(fresh, 3, hits, 1, false);
+    assert.deepEqual(active(fresh), ["語"]);
+    fresh.textDivs.push(...makeLayer(parts[2]).textDivs);
+    fresh.textContentItemsStr.push(parts[2]);
+    highlightMatches(fresh, 3, hits, 1, true);
+    assert.deepEqual(active(fresh), ["語", "文"]);
+    assert.equal(nodes(fresh).length, 3);
+  } finally {
+    if (document) Object.defineProperty(globalThis, "document", document);
+    else delete globalThis.document;
+    if (window) Object.defineProperty(globalThis, "window", window);
+    else delete globalThis.window;
+  }
+});
 
 /** Glyphs for `text` on one line (PDF space, y up): 5 pt per letter, 3.5 pt per space, size 10. */
 function line(text, x, base) {
@@ -85,6 +328,22 @@ test("LaTeX is reduced to the text it typesets, mapped back to the source", () =
   assert.equal(p.text, "Belle–Vue café terraces hyphenation “q” a–b ");
   const e = p.text.indexOf("é");
   assert.equal(src.slice(p.from[e], p.to[e]), "\\'{e}");
+});
+
+test("custom LaTeX commands named like object properties keep PDF source offsets intact", () => {
+  const word = { text: "target", fragment: "target", before: ["word"], after: [] };
+  for (const name of ["constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable"]) {
+    for (const suffix of ["", "[short]", "*[short]"]) {
+      const src = "A \\" + name + suffix + "{word} target";
+      const plain = latexToPlain(src);
+      assert.equal(plain.text, "A " + (suffix ? "[short]" : "") + "word target");
+      assert.equal(plain.from.length, plain.text.length);
+      assert.equal(plain.to.length, plain.text.length);
+      const pos = plain.text.indexOf("target");
+      assert.equal(src.slice(plain.from[pos], plain.to[pos + 5]), "target");
+      assert.deepEqual(findWordInSource(src, 1, word), { line: 1, col: src.indexOf("target"), len: 6 });
+    }
+  }
 });
 
 const spot = (src, s) => src.split("\n")[s.line - 1].slice(s.col, s.col + s.len);

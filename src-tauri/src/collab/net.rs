@@ -501,7 +501,16 @@ impl Session {
                     return Ok(());
                 }
             }
-            let peer = Peer { tx: tx.clone(), conn: conn.clone(), generation, dialer, connected_at: Instant::now(), key_epoch: their_epoch, session_key };
+            let peer = Peer {
+                tx: tx.clone(),
+                conn: conn.clone(),
+                fetch_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_BLOBS_PER_PEER)),
+                generation,
+                dialer,
+                connected_at: Instant::now(),
+                key_epoch: their_epoch,
+                session_key,
+            };
             if let Some(old) = peers.insert(id.clone(), peer) {
                 old.conn.close(VarInt::from_u32(CLOSE_DUPLICATE), b"duplicate connection");
             }
@@ -737,39 +746,104 @@ impl Session {
 
     // ------------------------------------------------------------------ binary files
 
+    // Retire a superseded request while the document is still locked. A
+    // subsequent update adding the same hash must be able to start a new one.
+    fn fetch_still_wanted(&self, hash: &[u8; 32], path: &str) -> bool {
+        let core = self.core.lock();
+        if !self.stopped() && !self.is_wiping() && core.wants_blob(hash, path) {
+            return true;
+        }
+        self.inflight.lock().remove(hash);
+        false
+    }
+
     pub(super) fn spawn_fetch(self: &Arc<Self>, hash: [u8; 32], path: String, prefer: Option<String>) {
         if !self.inflight.lock().insert(hash) {
             return;
         }
         let s = self.clone();
         self.rt.spawn(async move {
-            for attempt in 0..10u32 {
-                if s.stopped() || s.is_wiping() || !s.core.lock().wants_blob(&hash, &path) {
-                    break;
+            let mut synced = s.synced.subscribe();
+            let mut stop = s.stop_tx.subscribe();
+            let mut attempt = 0u32;
+            'fetch: while attempt < 10 {
+                // A peer may have joined or become eligible while the last
+                // snapshot was queued. Read the revision before taking a new one.
+                synced.borrow_and_update();
+                if !s.fetch_still_wanted(&hash, &path) {
+                    return;
                 }
-                let conns: Vec<Connection> = {
-                    let peers: Vec<(String, Connection)> = s.peers.lock().iter().map(|(k, p)| (k.clone(), p.conn.clone())).collect();
-                    // Not from a member content is held back from (`ListCheck`).
-                    let peers: Vec<(String, Connection)> = peers.into_iter().filter(|(k, _)| s.content_with(k)).collect();
-                    let mut v: Vec<Connection> = peers.iter().filter(|(k, _)| Some(k) == prefer.as_ref()).map(|(_, c)| c.clone()).collect();
-                    v.extend(peers.iter().filter(|(k, _)| Some(k) != prefer.as_ref()).map(|(_, c)| c.clone()));
-                    v
-                };
-                for conn in conns {
-                    if let Ok(Some(data)) = s.request_blob(&conn, hash).await {
-                        if s.stopped() || s.is_wiping() {
-                            s.inflight.lock().remove(&hash);
-                            return;
+                // Bursts on first sync must not overrun the peer's stream limit and
+                // force otherwise healthy connections into exponential retry delays.
+                let mut peers: Vec<_> = s.peers.lock().iter()
+                    .map(|(id, p)| (id.clone(), p.generation, p.fetch_slots.clone()))
+                    .collect();
+                if let Some(i) = peers.iter().position(|(id, _, _)| Some(id) == prefer.as_ref()) {
+                    peers[..=i].rotate_right(1);
+                }
+                // Do not let a slow peer block an idle one. Poll the preferred peer
+                // first; dropping the other waiters releases any reserved slots.
+                peers.retain(|(id, _, _)| s.content_with(id));
+                let retry = Duration::from_millis(400 * 2u64.pow(attempt.min(5)));
+                let mut tried = false;
+                while !peers.is_empty() {
+                    let slots = peers.iter().map(|(_, _, slots)| Box::pin(slots.clone().acquire_owned()));
+                    let (permit, i, _) = tokio::select! {
+                        biased;
+                        _ = stop.changed() => break 'fetch,
+                        result = futures_util::future::select_all(slots) => result,
+                        // SyncStep2 for a newly available peer cannot start a
+                        // second fetch of this hash. Refresh this one instead.
+                        _ = synced.changed() => continue 'fetch,
+                        // A peer that lacked the file may now have it. Retain
+                        // the normal backoff and never exhaust the last attempt
+                        // just because another peer's slots are busy.
+                        _ = tokio::time::sleep(retry), if tried && attempt < 9 => {
+                            attempt += 1;
+                            continue 'fetch;
                         }
-                        let written = s.core.lock().store_blob(&hash, &data);
+                    };
+                    let (id, generation, _) = peers.remove(i);
+                    let Ok(_permit) = permit else { continue 'fetch };
+                    // Membership, the connection and the requested file may all have
+                    // changed while queued. Never hold a project or peer lock across I/O.
+                    if !s.fetch_still_wanted(&hash, &path) {
+                        return;
+                    }
+                    let conn = s.peers.lock().get(&id)
+                        .filter(|p| p.generation == generation)
+                        .map(|p| p.conn.clone());
+                    let Some(conn) = conn else { continue };
+                    if !s.content_with(&id) {
+                        continue;
+                    }
+                    tried = true;
+                    if let Ok(Some(data)) = s.request_blob(&conn, hash).await {
+                        let written = {
+                            let mut core = s.core.lock();
+                            if s.stopped() || s.is_wiping() {
+                                break 'fetch;
+                            }
+                            let written = core.store_blob(&hash, &data);
+                            // No paths added after this write will be covered
+                            // by it. Release the hash before notifying the UI.
+                            s.inflight.lock().remove(&hash);
+                            written
+                        };
                         if !written.is_empty() {
                             s.events.files_written(&s.root, &written);
                         }
-                        s.inflight.lock().remove(&hash);
                         return;
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(400 * 2u64.pow(attempt.min(5)))).await;
+                attempt += 1;
+                if attempt < 10 {
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = synced.changed() => {},
+                        _ = tokio::time::sleep(retry) => {},
+                    }
+                }
             }
             s.inflight.lock().remove(&hash);
         });

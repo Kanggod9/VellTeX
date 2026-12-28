@@ -4,8 +4,7 @@
 // CodeMirror transactions (undoable, autosaved, kept in local history), compiles run through the
 // store's runCompile (the PDF and log views update), navigation moves the real editor and PDF view.
 import { EditorSelection, type ChangeSpec } from "@codemirror/state";
-import * as pdfjs from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { loadPdf } from "../../src/pdf/document";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, errMsg, type CompileResult, type FileNode, type LogEntry, type LogLevel } from "../../src/api";
 import { docs, currentText, isDirty, flushDoc, reloadDocFromDisk, waitPendingLoad } from "../../src/docs";
@@ -20,8 +19,6 @@ import {
   type CollabStatus, type MemberRole, type MemberStatus, type SyncMode, type RelayChoice,
 } from "../../src/collab";
 import { useStore, rebindCollab, stopCollabAndRebind } from "../../src/store";
-
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 type Args = Record<string, any>;
 export type Handler = (args: Args) => Promise<unknown>;
@@ -158,17 +155,17 @@ function flatten(n: FileNode | null, out: FileNode[] = []): FileNode[] {
   return out;
 }
 
-/** 1-based line number of a UTF-16 offset. */
-function lineAt(text: string, pos: number): number {
-  let n = 1;
-  for (let i = text.indexOf("\n"); i !== -1 && i < pos; i = text.indexOf("\n", i + 1)) n++;
-  return n;
-}
-
-function lineCol(text: string, pos: number): { line: number; column: number } {
-  const line = lineAt(text, pos);
-  const start = text.lastIndexOf("\n", pos - 1) + 1;
-  return { line, column: pos - start + 1 };
+/** 1-based lines for nondecreasing UTF-16 offsets. Scan each line break only once. */
+function lineCounter(text: string) {
+  let line = 1;
+  let next = text.indexOf("\n");
+  return (pos: number) => {
+    while (next !== -1 && next < pos) {
+      line++;
+      next = text.indexOf("\n", next + 1);
+    }
+    return line;
+  };
 }
 
 /** Smallest single change turning `a` into `b` (keeps the cursor and scroll position stable). */
@@ -182,10 +179,15 @@ function minimalChange(a: string, b: string): { from: number; to: number; insert
 }
 
 function applyChangesToString(text: string, changes: { from: number; to: number; insert: string }[]): string {
-  const sorted = [...changes].sort((x, y) => y.from - x.from);
-  let t = text;
-  for (const c of sorted) t = t.slice(0, c.from) + c.insert + t.slice(c.to);
-  return t;
+  // edit_file already sorted and checked for overlaps. Other calls supply one change.
+  const parts: string[] = [];
+  let from = 0;
+  for (const c of changes) {
+    parts.push(text.slice(from, c.from), c.insert);
+    from = c.to;
+  }
+  parts.push(text.slice(from));
+  return parts.join("");
 }
 
 /**
@@ -283,7 +285,7 @@ async function pdfDoc(): Promise<PDFDocumentProxy> {
   if (!buf) throw new Error("There is no PDF yet. Call compile first.");
   if (pdfCache?.data === buf) return pdfCache.promise;
   const old = pdfCache;
-  const task = pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) });
+  const task = loadPdf(buf);
   const entry = { data: buf, promise: task.promise, task };
   pdfCache = entry;
   old?.task.destroy().catch(() => {});
@@ -618,19 +620,23 @@ export const handlers: Record<string, Handler> = {
   async read_file({ file, startLine, endLine, lineNumbers }) {
     const f = rel(file);
     if (BINARY.test(f)) throw new Error(`${f} is a binary file. Use pdf_page_image / pdf_text for the PDF.`);
-    const text = await textOf(f);
-    const lines = text.split("\n");
+    // Use the editor's line index for bounded reads. Shared files must still read
+    // the live Y.Text, even if an open tab has a local snapshot.
+    const snapshot = collabText(project().path, f) ? null : docs.get(f)?.state?.doc;
+    const source = await (snapshot ?? textOf(f));
+    const lines = typeof source === "string" ? source.split("\n") : source;
+    const total = Array.isArray(lines) ? lines.length : lines.lines;
     const a = Math.max(1, Number(startLine) || 1);
-    const reqEnd = endLine !== undefined && endLine !== null ? Number(endLine) : lines.length;
+    const reqEnd = endLine !== undefined && endLine !== null ? Number(endLine) : total;
     if (reqEnd < a) throw new Error(`endLine (${reqEnd}) must be >= startLine (${a})`);
-    const b = Math.min(lines.length, reqEnd);
-    if (a > lines.length) {
+    const b = Math.min(total, reqEnd);
+    if (a > total) {
       return {
         file: f,
-        totalLines: lines.length,
+        totalLines: total,
         startLine: a,
-        endLine: lines.length,
-        note: `startLine (${a}) is past end of file (${lines.length} lines).`,
+        endLine: total,
+        note: `startLine (${a}) is past end of file (${total} lines).`,
         unsaved: isDirty(f) || undefined,
         _text: "",
       };
@@ -639,7 +645,7 @@ export const handlers: Record<string, Handler> = {
     let chars = 0;
     let shortened = 0;
     for (let n = a; n <= b && out.length < READ_MAX_LINES; n++) {
-      let l = lines[n - 1];
+      let l = Array.isArray(lines) ? lines[n - 1] : lines.line(n).text;
       if (l.length > READ_MAX_LINE_CHARS) {
         l = l.slice(0, READ_MAX_LINE_CHARS) + "…";
         shortened++;
@@ -655,14 +661,14 @@ export const handlers: Record<string, Handler> = {
     const notes: string[] = [];
     if (truncated)
       notes.push(
-        `Read limit reached (${READ_MAX_LINES} lines or ${READ_MAX_CHARS} characters per call): showing lines ${a}-${last} of ${lines.length}. ` +
-          `Continue with startLine ${last + 1}${b < lines.length ? ` and endLine ${b}` : ""}, or use search to find a section.`,
+        `Read limit reached (${READ_MAX_LINES} lines or ${READ_MAX_CHARS} characters per call): showing lines ${a}-${last} of ${total}. ` +
+          `Continue with startLine ${last + 1}${b < total ? ` and endLine ${b}` : ""}, or use search to find a section.`,
       );
     if (shortened) notes.push(`${shortened} line(s) longer than ${READ_MAX_LINE_CHARS} characters were cut (marked …).`);
     return {
       file: f,
-      totalLines: lines.length,
-      ...(a !== 1 || last !== lines.length ? { startLine: a, endLine: last } : {}),
+      totalLines: total,
+      ...(a !== 1 || last !== total ? { startLine: a, endLine: last } : {}),
       ...(truncated ? { truncated: true, nextStartLine: last + 1 } : {}),
       ...(shortened ? { shortenedLines: shortened } : {}),
       ...(notes.length ? { note: notes.join(" ") } : {}),
@@ -686,8 +692,11 @@ export const handlers: Record<string, Handler> = {
       if (existed && before === content) return { file: f, changed: false };
       const ch = minimalChange(before, content);
       await applyChanges(f, [ch], before);
-      if (open) await useStore.getState().openFile(f, lineAt(content, ch.from));
-      return { file: f, created: !existed, lines: content.split("\n").length, changedLines: existed ? [lineAt(content, ch.from), lineAt(content, ch.from + ch.insert.length)] : undefined };
+      const line = lineCounter(content);
+      const first = line(ch.from);
+      if (open) await useStore.getState().openFile(f, first);
+      const changedLines = existed ? [first, line(ch.from + ch.insert.length)] : undefined;
+      return { file: f, created: !existed, lines: line(content.length), changedLines };
     });
   },
 
@@ -719,7 +728,7 @@ export const handlers: Record<string, Handler> = {
           throw new Error(`edits[${i}]: oldText not found in ${f}${loose !== -1 ? " (line endings differ)" : ""}. Read the file again; it may have changed.`);
         }
         if (hits.length > 1 && !e.replaceAll) {
-          throw new Error(`edits[${i}]: oldText occurs ${hits.length} times in ${f} (lines ${hits.slice(0, 5).map((h) => lineAt(before, h)).join(", ")}). Add surrounding text to make it unique, or set replaceAll.`);
+          throw new Error(`edits[${i}]: oldText occurs ${hits.length} times in ${f} (lines ${hits.slice(0, 5).map(lineCounter(before)).join(", ")}). Add surrounding text to make it unique, or set replaceAll.`);
         }
         for (const h of hits) changes.push({ from: h, to: h + old.length, insert: neu });
       });
@@ -728,16 +737,17 @@ export const handlers: Record<string, Handler> = {
         if (changes[i].from < changes[i - 1].to) throw new Error("Two edits overlap; combine them into one edit.");
       }
       const after = await applyChanges(f, changes, before);
+      const line = lineCounter(after);
       let shift = 0;
       const ranges = changes.map((c) => {
         const start = c.from + shift;
         shift += c.insert.length - (c.to - c.from);
-        return [lineAt(after, start), lineAt(after, start + c.insert.length)];
+        return [line(start), line(start + c.insert.length)];
       });
       if (open) {
         await useStore.getState().openFile(f, ranges[0][0]);
       }
-      return { file: f, replacements: changes.length, changedLines: ranges, totalLines: after.split("\n").length };
+      return { file: f, replacements: changes.length, changedLines: ranges, totalLines: line(after.length) };
     });
   },
 
@@ -1096,12 +1106,26 @@ export const handlers: Record<string, Handler> = {
     const want: string[] | null = Array.isArray(kinds) && kinds.length ? kinds : null;
     const list = diags.filter((d) => !want || want.includes(d.kind));
     const n = Math.max(1, Number(limit) || 200);
+    // Diagnostic order is user-visible and may differ from source order.
+    const selected = list.slice(0, n);
+    const lineAt = lineCounter(text);
+    const locations = new Map<number, { line: number; column: number }>();
+    let previousLine = 0, previousBreak = -1;
+    for (const pos of selected.map((d) => d.from).sort((a, b) => a - b)) {
+      const line = lineAt(pos);
+      if (line !== previousLine) {
+        // Many findings can be on a single long line. Look back only once per line.
+        previousLine = line;
+        previousBreak = text.lastIndexOf("\n", pos - 1);
+      }
+      locations.set(pos, { line, column: pos - previousBreak });
+    }
     return {
       file: f,
       total: list.length,
       byKind: list.reduce<Record<string, number>>((m, d) => ((m[d.kind] = (m[d.kind] ?? 0) + 1), m), {}),
-      findings: list.slice(0, n).map((d) => {
-        const lc = lineCol(text, d.from);
+      findings: selected.map((d) => {
+        const lc = locations.get(d.from)!;
         return { ...lc, kind: d.kind, rule: d.rule, severity: d.severity, text: text.slice(d.from, d.to).slice(0, 120), message: d.message, suggestions: d.suggestions.length ? d.suggestions : undefined };
       }),
     };

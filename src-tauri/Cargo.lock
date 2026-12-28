@@ -9516,7 +9516,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "velltex"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9558,6 +9558,7 @@ dependencies = [
  "vt-lint",
  "vt-texlog",
  "walkdir",
+ "windows-sys 0.61.2",
  "yrs",
  "zip 9.9.0",
 ]
@@ -9602,7 +9603,7 @@ dependencies = [
 
 [[package]]
 name = "vt-agent"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -9615,7 +9616,7 @@ dependencies = [
 
 [[package]]
 name = "vt-docx"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "once_cell",
@@ -9626,7 +9627,7 @@ dependencies = [
 
 [[package]]
 name = "vt-lint"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "harper-core",
  "serde",
@@ -9635,7 +9636,7 @@ dependencies = [
 
 [[package]]
 name = "vt-texlog"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "flate2",
@@ -9643,6 +9644,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -141,6 +141,7 @@ export const api = {
 
   fileTree: (path: string) => invoke<FileNode>("file_tree", { path }),
   readText: (path: string, file: string) => invoke<string>("read_text", { path, file }),
+  readIndexFiles: (path: string, files: string[]) => invoke<(string | null)[]>("read_index_files", { path, files }),
   writeText: (path: string, file: string, content: string) => invoke<void>("write_text", { path, file, content }),
   readBinary: (path: string, file: string) => invoke<ArrayBuffer>("read_binary", { path, file }),
   writeBinary: (path: string, file: string, data: number[]) => invoke<void>("write_binary", { path, file, data }),
