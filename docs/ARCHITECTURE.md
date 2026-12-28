@@ -24,7 +24,7 @@ VellTeX is a local, Overleaf-compatible LaTeX editor.
 /templates/<id>/       built-in project templates (template.json + files)
 /agent                 AI-agent interface: tool catalogue, crate `vt-agent` (MCP server, CLI, in-app API), webview handlers (see agent/README.md)
 /bench                 benchmark corpus, scripts, results
-/docs                  documentation (RELEASING.md: releases, the update key, in-app updates)
+/docs                  documentation (SANDBOX.md: local and Docker compiles; RELEASING.md: releases, the update key, in-app updates)
 /texlive               optional portable TeX Live for development (git-ignored)
 ```
 
@@ -393,6 +393,9 @@ Releases, the manifest format and the signing key are described in [RELEASING.md
 * **Programmatic edits to another file.** The editor view is shared by all tabs and loads a document
   asynchronously after `openFile`. Code that opens a file and then edits it (Apply AI fix) must wait with
   `viewForFile(file)`; checking the store's `activeFile` is not enough.
+* **Local and sandboxed compiles.** See [SANDBOX.md](SANDBOX.md). In short: `build::run_tool` is the only place
+  that starts TeX tools, always through a `sandbox::Runner`. Paths given to a tool come from `Runner::path`, list
+  separators from `Runner::list_sep`, and text a tool wrote goes through `Runner::to_host`.
 * **Path containment and MSIX redirection.** `util::is_within_dir` checks paths lexically and then only
   rejects symlinks/junctions below the base that point outside it. It deliberately does not compare
   `canonicalize()` results: on Windows, when VellTeX is started from a packaged (MSIX) app (e.g. a terminal

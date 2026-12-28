@@ -73,11 +73,19 @@ export interface CompileResult {
   rawLog: string; bibLog: string | null; buildDir: string; outputFiles: string[];
   preambleCache: string; engine: string; mainFile: string; texCwd: string; consoleTail: string;
   pageCountHint: number | null;
+  /** The tools ran in the Docker sandbox. */
+  sandbox: boolean;
 }
 export interface CompileOptions {
   mainFile: string; engine: string; bibTool: string; haltOnError: boolean; draft: boolean;
   shellEscape: boolean; fastPreamble: boolean; includeOnly: string[] | null; maxPasses: number;
   timeoutSecs: number; clean: boolean;
+}
+export type SandboxChoice = "sandbox" | "local";
+export interface ProjectSandbox {
+  mode: "off" | "untrusted" | "always";
+  choice: SandboxChoice | null;
+  decision: { sandbox: boolean; reason: "always" | "chosen" | "off" | "shared" | "created" | "unknown" };
 }
 export interface PdfRect { page: number; x: number; y: number; w: number; h: number }
 export interface InverseResult { file: string; line: number; column: number | null; inProject: boolean }
@@ -156,6 +164,9 @@ export const api = {
   compile: (path: string, options: CompileOptions) => invoke<CompileResult>("compile", { path, options }),
   cancelCompile: (path: string) => invoke<boolean>("cancel_compile", { path }),
   cleanBuild: (path: string) => invoke<void>("clean_build", { path }),
+  /** Where a project compiles, and the user's own decision about it (null: follow the app setting). */
+  sandboxProject: (path: string) => invoke<ProjectSandbox>("sandbox_project", { path }),
+  sandboxSetProject: (path: string, choice: SandboxChoice | null) => invoke<ProjectSandbox>("sandbox_set_project", { path, choice }),
   readPdf: (file: string) => invoke<ArrayBuffer>("read_pdf", { file }),
   readBuildFile: (path: string, name: string) => invoke<ArrayBuffer>("read_build_file", { path, name }),
   copyFileOut: (src: string, dest: string, overwrite?: boolean) => invoke<void>("copy_file_out", { src, dest, overwrite }),
@@ -213,9 +224,9 @@ export function errMsg(e: unknown): string {
   return String(e);
 }
 
-// ------------------------------------------------------------------ guided setup (TeX Live, Pandoc)
+// ------------------------------------------------------------------ accessories (TeX Live, Pandoc, Docker)
 
-export type SetupKind = "tex" | "pandoc";
+export type SetupKind = "tex" | "pandoc" | "docker";
 export interface SetupTexStatus { found: boolean; kind: string | null; name: string | null; version: string | null; binDir: string | null; managed: boolean }
 export interface SetupPandocStatus { found: boolean; path: string | null; version: string | null; managed: boolean }
 export interface SetupStatus {
@@ -226,7 +237,11 @@ export interface SetupStatus {
   installDirs: { texlive: string; pandoc: string; texliveCustom: boolean; pandocCustom: boolean; texliveWarning: string | null };
   freeSpace: number | null;
   texliveDirInUse: boolean;
-  running: { tex: boolean; pandoc: boolean };
+  running: { tex: boolean; pandoc: boolean; docker: boolean };
+}
+export interface DockerStatus {
+  state: "notInstalled" | "notRunning" | "noPermission" | "windowsContainers" | "remote" | "noImage" | "ready";
+  path: string | null; version: string | null; image: string; imageBytes: number | null; tex: string | null; detail: string | null;
 }
 /** Payload of the `setup-progress` event. `percent` is 0–100 within the current phase. */
 export interface SetupProgress {
@@ -243,6 +258,10 @@ export const setupApi = {
   installPandoc: () => invoke<SetupPandocStatus>("setup_install_pandoc"),
   installTexlive: (scheme: "small" | "full") => invoke<SetupTexStatus>("setup_install_texlive", { scheme }),
   cancel: (kind: SetupKind) => invoke<boolean>("setup_cancel", { kind }),
+  /** Can take many seconds while Docker is starting. */
+  dockerStatus: () => invoke<DockerStatus>("docker_status"),
+  /** Download the TeX Live image for the sandbox and select it. */
+  pullImage: (image: string) => invoke<DockerStatus>("setup_pull_image", { image }),
 };
 
 // ------------------------------------------------------------------ in-app updates (src-tauri/src/updates.rs)

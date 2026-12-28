@@ -15,6 +15,7 @@ pub mod settings;
 pub mod setup;
 pub mod state;
 pub mod tex;
+pub mod trust;
 pub mod updates;
 pub mod util;
 pub mod watcher;

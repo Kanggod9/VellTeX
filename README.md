@@ -108,7 +108,25 @@ the best Word conversion), and if they are missing it offers:
 * **Manual instructions** for your system, e.g. [MacTeX](https://tug.org/mactex/) on macOS,
   `sudo apt install texlive-full` on Debian/Ubuntu, or the [TeX Live installer](https://tug.org/texlive/).
 
-You can reopen this at any time from **Help → Set up TeX Live and Pandoc** or **Settings → TeX distribution**.
+You can reopen this at any time from **Help → Accessories** or **Settings → TeX distribution**.
+
+### Compiling documents you don't trust (optional)
+
+A LaTeX document is a program. TeX restricts what it may do, but documents from strangers are still safer in
+a sandbox. With [Docker](https://docs.docker.com/get-started/get-docker/) installed, VellTeX can run TeX in a
+container that has no network access, can read only the project and can write only to its build folder.
+
+1. Open **Help → Accessories**. VellTeX detects Docker, or shows how to install it.
+2. Download TeX Live for Docker there (about 3 GB, 10 GB on disk).
+3. Choose what to compile in the sandbox: nothing (the default), projects not created in VellTeX, or
+   everything. **Settings → This project** overrides this for one project. A shield above the PDF marks
+   documents compiled in the sandbox.
+
+If a project belongs in the sandbox and Docker isn't available, VellTeX doesn't compile it, rather than
+compiling it unprotected. Without Docker nothing changes: everything compiles with your own TeX distribution.
+
+The sandbox covers compiling only. Word import and export (Pandoc, Ghostscript) still run directly on your
+computer, and a container is strong protection but not as strong as a separate computer.
 
 ## Live collaboration (preview)
 

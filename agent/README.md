@@ -91,7 +91,7 @@ annotations), shared by every layer. `velltex agent tools` lists it.
 | collab | `collab_status` (members, roles, who has which file open, activity), `collab_share`, `collab_invite`, `collab_join`, `collab_member` (roles, co-host permissions, remove), `collab_settings` (sync mode, what read-only members see), `collab_deletions`, `collab_stop` |
 | refs | `search_papers`, `add_citation` |
 | io | `export` (pdf, docx, zip, to any folder; replaces a file only with `overwrite`), `import` (files, docx, zip, folder), `show_folder` (opens it in the file manager) |
-| packages | `find_package`, `install_packages`, `setup_tex` (TeX Live / Pandoc status and one-click install) |
+| packages | `find_package`, `install_packages`, `setup_tex` (TeX Live / Pandoc status and one-click install, Docker sandbox status) |
 | settings | `get_settings`, `update_settings`, `show` (notification, panels, layout) |
 
 Tools that change files or run outward actions carry `destructiveHint` / `openWorldHint`, so MCP hosts ask the

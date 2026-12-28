@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! velltex-cli compile <project-dir> [--main main.tex] [--engine pdflatex] [--no-preamble] [--clean] [--json]
+//!     [--sandbox [--image texlive/texlive:latest]] [--timeout <seconds>]
 //! velltex-cli bench   <project-dir> [--main main.tex] [--engine pdflatex] [--runs 5] [--edit <file>] [--out results.json]
 //! ```
 //!
@@ -58,13 +59,23 @@ async fn main() -> anyhow::Result<()> {
     let dir = std::fs::canonicalize(&args[2])?;
     let dir = PathBuf::from(velltex_core::util::strip_win_verbatim(&dir.to_string_lossy()));
     let tex_override = arg(&args, "--tex").map(PathBuf::from);
-    let distro = distro::detect(tex_override.as_deref()).ok_or_else(|| anyhow::anyhow!("no TeX distribution found"))?;
+    // `--sandbox [--image <name>]`: compile in Docker, like the app does for projects it does not trust.
+    let distro = if flag(&args, "--sandbox") {
+        let image = arg(&args, "--image").unwrap_or_else(|| velltex_core::tex::sandbox::DEFAULT_IMAGE.into());
+        let (status, distro) = velltex_core::tex::sandbox::detect(&image);
+        distro.ok_or_else(|| anyhow::anyhow!("{} ({})", status.problem(), status.state))?
+    } else {
+        distro::detect(tex_override.as_deref()).ok_or_else(|| anyhow::anyhow!("no TeX distribution found"))?
+    };
     let meta = velltex_core::project::read_meta(&dir);
     let mut opts = CompileOptions {
         main_file: arg(&args, "--main").unwrap_or(meta.main_file.clone()),
         engine: arg(&args, "--engine").unwrap_or(meta.engine.clone()),
         fast_preamble: !flag(&args, "--no-preamble"),
         clean: flag(&args, "--clean"),
+        // Only for testing what the sandbox holds back.
+        shell_escape: flag(&args, "--shell-escape") && flag(&args, "--sandbox"),
+        timeout_secs: arg(&args, "--timeout").and_then(|s| s.parse().ok()).unwrap_or(300),
         ..Default::default()
     };
     match args[1].as_str() {

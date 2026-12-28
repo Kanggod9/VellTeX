@@ -207,7 +207,13 @@ export default function LogsPanel() {
               )}
               {(open[key] || e.level === "error") && (
                 <div className="row" style={{ padding: "6px 10px", borderTop: "1px solid var(--border)" }}>
-                  {e.missingFile && (heldFile(e.missingFile, held)
+                  {e.missingFile && r.sandbox && !heldFile(e.missingFile, held) && (
+                    <span className="small row grow">
+                      <span className="grow">{t("The sandbox's TeX Live does not have {file}. Download the full version in Accessories, or add the file to the project.", { file: e.missingFile })}</span>
+                      <button className="btn small" onClick={() => s.setDialog({ kind: "setup", focus: "docker" })}>{t("Accessories…")}</button>
+                    </span>
+                  )}
+                  {e.missingFile && (!r.sandbox || heldFile(e.missingFile, held)) && (heldFile(e.missingFile, held)
                     ? <button className="btn small primary" onClick={() => s.setDialog({ kind: "collabDeletions" })}><RotateCcw size={13} /> {t("Restore or delete {file}…", { file: e.missingFile })}</button>
                     : <button className="btn small primary" onClick={() => installFor(e.missingFile!)}><Package size={13} /> {t("Install the package for {file}", { file: e.missingFile })}</button>)}
                   <button className="btn small" disabled={aiBusy !== null} onClick={() => explain(e, key)}>{aiBusy === key ? <span className="spinner" /> : <Sparkles size={13} />} {t("Ask AI to explain & fix")}</button>

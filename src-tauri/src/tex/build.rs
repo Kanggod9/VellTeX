@@ -10,8 +10,13 @@
 //!   reused until it changes — typically 40–80 % faster passes for heavy preambles.
 //! * **Unwrapped logs** (`max_print_line=10000`) + `-file-line-error` for exact error locations.
 //! * **Cancellation**: a newer compile request kills the running TeX process (and its children) immediately.
+//!
+//! Every tool is started by [`run_tool`] through a [`Runner`], which runs it on this computer or in a Docker
+//! container (`tex::sandbox`). Paths handed to a tool must come from [`Runner::path`], and paths read from
+//! its output must go through [`Runner::to_host`].
 
 use super::distro::{tex_env, TexDistro, TEX_ENV_REMOVALS};
+use super::sandbox::{Runner, CACHE_DIR_NAME, KILLED, MEMORY_LIMIT};
 use vt_texlog::{parse_bibtex_log, parse_latex_log, LogEntry, LogLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -98,6 +103,8 @@ pub struct CompileResult {
     /// Tail of stdout, useful when TeX failed before writing a log.
     pub console_tail: String,
     pub page_count_hint: Option<u32>,
+    /// The tools ran in the sandbox (`tex::sandbox`).
+    pub sandbox: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,8 +122,11 @@ struct RunOutcome {
     ms: u64,
 }
 
-/// Run one external tool with cancellation and a deadline.
+/// Run one external tool with cancellation and a deadline, where `runner` says.
+#[allow(clippy::too_many_arguments)]
 async fn run_tool(
+    runner: &Runner,
+    progress: &(dyn Fn(Progress) + Send + Sync),
     program: &Path,
     args: &[String],
     cwd: &Path,
@@ -125,8 +135,9 @@ async fn run_tool(
     deadline: Instant,
 ) -> anyhow::Result<RunOutcome> {
     let t = Instant::now();
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
+    let run = runner.prepare(program, args, cwd, env, deadline.saturating_duration_since(t))?;
+    let mut cmd = tokio::process::Command::new(&run.program);
+    cmd.args(&run.args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -135,8 +146,13 @@ async fn run_tool(
     for k in TEX_ENV_REMOVALS {
         cmd.env_remove(k);
     }
-    for (k, v) in env {
-        cmd.env(k, v);
+    if run.container.is_none() {
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+    }
+    if let Some(p) = &run.path {
+        cmd.env("PATH", p);
     }
     crate::util::hide_window_tokio(&mut cmd);
     // Own process group, so cancellation can also stop anything TeX started (shell-escape, epstopdf…).
@@ -144,7 +160,7 @@ async fn run_tool(
     cmd.process_group(0);
     let mut child = cmd
         .spawn()
-        .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", program.display()))?;
+        .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", run.program.display()))?;
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -172,18 +188,38 @@ async fn run_tool(
 
     let mut cancelled = false;
     let mut timed_out = false;
+    // Containers start in a fraction of a second. Docker Desktop, however, first asks the user before it
+    // shares a new folder, and until then the command just waits.
+    let mut held_up = false;
+    let mut look = Box::pin(tokio::time::sleep(Duration::from_secs(4)));
+    let mut looked = run.container.is_none();
     let status = loop {
         tokio::select! {
             st = child.wait() => break st.ok(),
+            _ = &mut look, if !looked => {
+                looked = true;
+                if let Some(name) = &run.container {
+                    held_up = !runner.started(name).await;
+                    if held_up {
+                        progress(Progress { stage: "docker-permission".into(), pass: 0 });
+                    }
+                }
+            }
             changed = cancel.changed() => {
                 if changed.is_err() || *cancel.borrow() {
                     cancelled = true;
-                    break terminate(&mut child, pid).await;
+                    break stop_run(runner, run.container.as_deref(), &mut child, pid).await;
                 }
             }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                 timed_out = true;
-                break terminate(&mut child, pid).await;
+                if held_up {
+                    held_up = match &run.container {
+                        Some(name) => !runner.started(name).await,
+                        None => false,
+                    };
+                }
+                break stop_run(runner, run.container.as_deref(), &mut child, pid).await;
             }
         }
     };
@@ -200,16 +236,35 @@ async fn run_tool(
             task.await.unwrap_or_default()
         }
     }
+    if timed_out && held_up {
+        return Err(super::sandbox::no_answer().into());
+    }
     let bounded = cancelled || timed_out;
     let mut output = finish_pipe(&mut out_task, bounded).await;
     output.extend(finish_pipe(&mut err_task, bounded).await);
+    let code = status.and_then(|s| s.code());
+    let output = String::from_utf8_lossy(&output).to_string();
+    runner.settle(if bounded { None } else { code }, &output).await?;
     Ok(RunOutcome {
-        code: status.and_then(|s| s.code()),
-        output: String::from_utf8_lossy(&output).to_string(),
+        code,
+        output: runner.to_host(&output).into_owned(),
         cancelled,
         timed_out,
         ms: t.elapsed().as_millis() as u64,
     })
+}
+
+/// Stop a tool that `run_tool` started, in its container if it has one.
+async fn stop_run(runner: &Runner, container: Option<&str>, child: &mut tokio::process::Child, pid: Option<u32>) -> Option<std::process::ExitStatus> {
+    let Some(name) = container else { return terminate(child, pid).await };
+    let removed = runner.stop(name).await;
+    let st = terminate(child, pid).await;
+    if !removed {
+        // `docker run` may have been about to create the container when it was stopped.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        runner.stop(name).await;
+    }
+    st
 }
 
 /// Stop a running tool and everything it started, then reap it.
@@ -291,13 +346,13 @@ fn mirror_dirs(src: &Path, dst: &Path) {
 
 const AUX_EXTS: &[&str] = &["aux", "toc", "lof", "lot", "out", "nav", "snm", "thm", "loa", "lol", "brf", "mtc", "maf", "ptc", "listing"];
 
-/// Hash of all auxiliary files that influence the next pass (skips `_view/` and hashes raw bytes).
+/// Hash of all auxiliary files that influence the next pass (skips `_view/` and font caches, hashes raw bytes).
 fn aux_hash(bd: &Path) -> String {
     let mut h = blake3::Hasher::new();
     let mut files: Vec<PathBuf> = walkdir::WalkDir::new(bd)
         .max_depth(6)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || e.file_name() != "_view")
+        .filter_entry(|e| e.depth() == 0 || (e.file_name() != "_view" && e.file_name() != CACHE_DIR_NAME))
         .flatten()
         .filter(|e| e.file_type().is_file())
         .filter(|e| {
@@ -843,18 +898,19 @@ pub async fn build_preamble_format(job: FmtJob) -> anyhow::Result<u64> {
     let exe = job.distro.require("pdflatex")?;
     job.check_inputs()?;
     let name = format!("vtpre-{}", job.sig);
+    let runner = Runner::new(&job.distro, &job.project_root, &job.bd);
     let mut env = tex_env(&job.distro);
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    env.push(("TEXFORMATS".into(), format!("{}{sep}", job.bd.display()).into()));
+    let sep = runner.list_sep();
+    env.push(("TEXFORMATS".into(), format!("{}{sep}", runner.path(&job.bd)).into()));
     if job.tex_cwd != job.project_root {
-        env.push(("TEXINPUTS".into(), format!(".{sep}{}{sep}", job.project_root.display()).into()));
+        env.push(("TEXINPUTS".into(), format!(".{sep}{}{sep}", runner.path(&job.project_root)).into()));
     }
     let mut args: Vec<String> = vec![
         "-ini".into(),
         "-interaction=nonstopmode".into(),
         "-halt-on-error".into(),
         format!("-jobname={name}"),
-        format!("-output-directory={}", job.bd.display()),
+        format!("-output-directory={}", runner.path(&job.bd)),
     ];
     if job.shell_escape {
         args.push("-shell-escape".into());
@@ -878,7 +934,7 @@ pub async fn build_preamble_format(job: FmtJob) -> anyhow::Result<u64> {
     }
     let (_tx, mut rx) = watch::channel(false);
     let started = SystemTime::now();
-    let out = run_tool(&exe, &args, &job.tex_cwd, &env, &mut rx, Instant::now() + Duration::from_secs(180)).await?;
+    let out = run_tool(&runner, &|_| {}, &exe, &args, &job.tex_cwd, &env, &mut rx, Instant::now() + Duration::from_secs(180)).await?;
     anyhow::ensure!(!out.timed_out && !out.cancelled, "preamble format build interrupted");
     let known = job.check_inputs()?;
     let bytes = std::fs::symlink_metadata(&fmt).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
@@ -892,7 +948,7 @@ pub async fn build_preamble_format(job: FmtJob) -> anyhow::Result<u64> {
     let extra = if job.distro.kind == "texlive" && file_stamp(&recorder).is_some() && file_stamp(&recorder) != old_recorder {
         anyhow::ensure!(std::fs::symlink_metadata(&recorder)?.is_file(), "invalid preamble recorder");
         let fls = read_lossy(&recorder).ok_or_else(|| anyhow::anyhow!("missing preamble recorder"))?;
-        job.recorded_inputs(&fls, known)?
+        job.recorded_inputs(&runner.to_host(&fls), known)?
     } else {
         anyhow::ensure!(!ok || job.distro.kind != "texlive", "preamble recorder was not rewritten");
         BTreeMap::new()
@@ -946,7 +1002,11 @@ pub async fn compile(
     if opts.clean && bd.exists() {
         let _ = std::fs::remove_dir_all(&bd);
     }
-    std::fs::create_dir_all(&bd)?;
+    let runner = Runner::new(distro, project_root, &bd);
+    {
+        let r = runner.clone();
+        tokio::task::spawn_blocking(move || r.prepare_build_dir()).await??;
+    }
     {
         let tc = tex_cwd.clone();
         let bd_c = bd.clone();
@@ -959,17 +1019,17 @@ pub async fn compile(
     };
     let engine = distro.require(&engine_name)?;
 
-    let sep = if cfg!(windows) { ";" } else { ":" };
+    let sep = runner.list_sep();
     let mut env = tex_env(distro);
-    let mut search = format!("{}{sep}", tex_cwd.display());
+    let mut search = format!("{}{sep}", runner.path(&tex_cwd));
     if tex_cwd != project_root {
-        search = format!("{}{sep}{}{sep}", tex_cwd.display(), project_root.display());
+        search = format!("{}{sep}{}{sep}", runner.path(&tex_cwd), runner.path(project_root));
     }
     env.push(("BIBINPUTS".into(), search.clone().into()));
     env.push(("BSTINPUTS".into(), search.clone().into()));
     env.push(("INDEXSTYLE".into(), search.clone().into()));
     if tex_cwd != project_root {
-        env.push(("TEXINPUTS".into(), format!(".{sep}{}{sep}", project_root.display()).into()));
+        env.push(("TEXINPUTS".into(), format!(".{sep}{}{sep}", runner.path(project_root)).into()));
     }
 
     // Snapshot existing PDF and DVI metadata so a fast-failing compile cannot pass off stale output as fresh.
@@ -1037,7 +1097,7 @@ pub async fn compile(
             "-synctex=1".to_string(),
             "-interaction=nonstopmode".to_string(),
             "-file-line-error".to_string(),
-            format!("-output-directory={}", bd.display()),
+            format!("-output-directory={}", runner.path(&bd)),
             format!("-jobname={job}"),
         ];
         if opts.halt_on_error {
@@ -1073,7 +1133,7 @@ pub async fn compile(
     let mut check_plain_retry = false;
     let log_path = bd.join(format!("{job}.log"));
     let mut fmt_env = env.clone();
-    fmt_env.push(("TEXFORMATS".into(), format!("{}{sep}", bd.display()).into()));
+    fmt_env.push(("TEXFORMATS".into(), format!("{}{sep}", runner.path(&bd)).into()));
 
     // Compute aux hash once before the loop and carry `after` forward into subsequent passes.
     let mut prev_aux = {
@@ -1087,7 +1147,7 @@ pub async fn compile(
         progress(Progress { stage: format!("{engine_name} (pass {pass_no})"), pass: pass_no });
         let args = engine_args(&use_fmt);
         let log_before = file_stamp(&log_path);
-        let out = run_tool(&engine, &args, &tex_cwd, if use_fmt.is_some() { &fmt_env } else { &env }, &mut cancel, deadline).await?;
+        let out = run_tool(&runner, progress, &engine, &args, &tex_cwd, if use_fmt.is_some() { &fmt_env } else { &env }, &mut cancel, deadline).await?;
         passes.push(PassInfo {
             tool: engine_name.clone(),
             label: if use_fmt.is_some() { format!("{engine_name} (cached preamble)") } else { engine_name.clone() },
@@ -1107,6 +1167,7 @@ pub async fn compile(
             && !out.output.contains("Transcript written on ")
             && !is_file_fresh(&log_path, log_before, "");
         let raw = if early_failure { String::new() } else { read_lossy(&log_path).unwrap_or_default() };
+        let raw = runner.to_host(&raw).into_owned();
         summary = parse_latex_log(&raw, &tex_cwd);
         last_raw_log = raw;
         if early_failure {
@@ -1117,6 +1178,11 @@ pub async fn compile(
             // A crash can leave a fresh log without a TeX diagnostic. Allow the
             // normal plain retry, but never build a format from a failed run.
             summary.fatal = true;
+        }
+        if runner.sandboxed() && out.code == Some(KILLED) {
+            summary.fatal = true;
+            summary.errors += 1;
+            summary.entries.push(LogEntry::new(LogLevel::Error, format!("{engine_name} was stopped in the sandbox, most likely because it ran out of memory. The limit is {MEMORY_LIMIT}, or whatever Docker itself has if that is less.")));
         }
 
         // A cached preamble that misbehaves: fall back to a normal pass and remember it.
@@ -1193,14 +1259,14 @@ pub async fn compile(
                         BibTool::Bibtex => (vec![job.clone()], &bd),
                         BibTool::Biber => (
                             vec![
-                                format!("--input-directory={}", bd.display()),
-                                format!("--output-directory={}", bd.display()),
+                                format!("--input-directory={}", runner.path(&bd)),
+                                format!("--output-directory={}", runner.path(&bd)),
                                 job.clone(),
                             ],
                             &tex_cwd,
                         ),
                     };
-                    let out = run_tool(&exe, &args, cwd, &env, &mut cancel, deadline).await?;
+                    let out = run_tool(&runner, progress, &exe, &args, cwd, &env, &mut cancel, deadline).await?;
                     passes.push(PassInfo { tool: name.into(), label: name.into(), ms: out.ms, exit_code: out.code });
                     if out.cancelled || out.timed_out {
                         return Ok(finish(
@@ -1209,6 +1275,7 @@ pub async fn compile(
                         ));
                     }
                     let blg = read_lossy(&bd.join(format!("{job}.blg"))).unwrap_or_else(|| out.output.clone());
+                    let blg = runner.to_host(&blg).into_owned();
                     bib_entries = parse_bibtex_log(&blg, &tex_cwd);
                     for e in bib_entries.iter_mut() {
                         e.source = name.into();
@@ -1241,7 +1308,7 @@ pub async fn compile(
             if std::fs::read_to_string(&sig_path).unwrap_or_default() != sig {
                 if let Some(exe) = distro.tool("makeindex").cloned() {
                     progress(Progress { stage: "makeindex".into(), pass: pass_no });
-                    let out = run_tool(&exe, &[format!("{job}.idx")], &bd, &env, &mut cancel, deadline).await?;
+                    let out = run_tool(&runner, progress, &exe, &[format!("{job}.idx")], &bd, &env, &mut cancel, deadline).await?;
                     passes.push(PassInfo { tool: "makeindex".into(), label: "makeindex".into(), ms: out.ms, exit_code: out.code });
                     if out.cancelled || out.timed_out {
                         return Ok(finish(
@@ -1268,7 +1335,7 @@ pub async fn compile(
             if std::fs::read_to_string(&sig_path).unwrap_or_default() != sig {
                 if let Some(exe) = distro.tool("makeglossaries").cloned() {
                     progress(Progress { stage: "makeglossaries".into(), pass: pass_no });
-                    let out = run_tool(&exe, std::slice::from_ref(&job), &bd, &env, &mut cancel, deadline).await?;
+                    let out = run_tool(&runner, progress, &exe, std::slice::from_ref(&job), &bd, &env, &mut cancel, deadline).await?;
                     passes.push(PassInfo { tool: "makeglossaries".into(), label: "makeglossaries".into(), ms: out.ms, exit_code: out.code });
                     if out.cancelled || out.timed_out {
                         return Ok(finish(
@@ -1301,8 +1368,10 @@ pub async fn compile(
             progress(Progress { stage: "dvipdfmx".into(), pass: pass_no });
             let pdf = bd.join(format!("{job}.pdf"));
             let out = run_tool(
+                &runner,
+                progress,
                 &exe,
-                &["-o".into(), pdf.to_string_lossy().to_string(), dvi_path.to_string_lossy().to_string()],
+                &["-o".into(), runner.path(&pdf), runner.path(&dvi_path)],
                 &tex_cwd,
                 &env,
                 &mut cancel,
@@ -1346,6 +1415,9 @@ pub async fn compile(
     let pr = project_root.to_path_buf();
     let opts_c = opts.clone();
     let res = tokio::task::spawn_blocking(move || {
+        if let Err(e) = runner.localize_synctex(&job) {
+            eprintln!("SyncTeX data keeps the sandbox's paths: {e:#}");
+        }
         finish(status, &bd, &job, &tex_cwd, &pr, t0, pdf_before, passes, entries, last_raw_log, bib_log, console_tail, preamble_cache, &opts_c, &engine_name)
     })
     .await?;
@@ -1546,6 +1618,7 @@ fn finish(
         tex_cwd: tex_cwd.to_string_lossy().to_string(),
         console_tail,
         page_count_hint,
+        sandbox: false,
     }
 }
 
@@ -1693,6 +1766,7 @@ mod tests {
             tools: Default::default(),
             texmf_local: None,
             system_packaged: false,
+            sandbox: None,
         }
     }
 

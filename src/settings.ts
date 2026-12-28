@@ -47,6 +47,8 @@ export interface Settings {
   docx: { converter: "auto" | "pandoc" | "builtin"; pandocPath: string };
   /** `texliveDir` / `pandocDir`: install folders chosen in the setup dialog ("" = the default). */
   setup: { prompted: boolean; texliveDir: string; pandocDir: string };
+  /** Compile in a Docker container: never, projects not created here, or all. `image` holds its TeX Live. */
+  sandbox: { mode: "off" | "untrusted" | "always"; image: string };
   /** Local control API for AI agents (agent/README.md). */
   agent: { enabled: boolean };
   /** In-app updates (src/updates.ts): look for a new release at start-up and once a day. */
@@ -97,6 +99,7 @@ export const defaultSettings: Settings = {
   tex: { binDir: "" },
   docx: { converter: "auto", pandocPath: "" },
   setup: { prompted: false, texliveDir: "", pandocDir: "" },
+  sandbox: { mode: "off", image: "texlive/texlive:latest" },
   agent: { enabled: true },
   updates: { autoCheck: true },
 };

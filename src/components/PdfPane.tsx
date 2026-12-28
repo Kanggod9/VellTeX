@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   RefreshCw, ChevronDown, Download, Moon, Sun, ChevronUp, ZoomIn, ZoomOut, ArrowLeft, FileWarning, Square, Maximize2, Search, X,
-} from "lucide-react";
+  ShieldCheck } from "lucide-react";
 import { useStore, ENGINE_LABEL } from "../store";
 import { api, errMsg } from "../api";
 import { PdfViewer, type ZoomMode } from "../pdf/viewer";
@@ -241,6 +241,7 @@ export default function PdfPane() {
           </span>
         )}
         <div className="grow" />
+        {r?.sandbox && !compile.running && <span className="faint" style={{ display: "inline-flex" }} title={t("Compiled in the sandbox")}><ShieldCheck size={14} /></span>}
         {r && !compile.running && (
           <span className="faint small tb-optional" title={r.passes.map((p) => `${p.label}: ${p.ms} ms`).join("\n") + `\n${t("preamble cache: {state}", { state: r.preambleCache })}`}>
             {(r.durationMs / 1000).toFixed(2)}s{r.preambleCache === "used" ? " ⚡" : ""}

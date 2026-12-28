@@ -180,7 +180,7 @@ export default function EditorLayout({ dark }: { dark: boolean }) {
     { label: t("LaTeX documentation (Overleaf Learn)"), onClick: () => openUrl("https://www.overleaf.com/learn") },
     { label: t("Find packages on CTAN"), onClick: () => openUrl("https://ctan.org") },
     { divider: true },
-    { label: t("Set up TeX Live and Pandoc…"), onClick: () => s.setDialog({ kind: "setup" }) },
+    { label: t("Accessories…"), onClick: () => s.setDialog({ kind: "setup" }) },
     { label: t("About VellTeX"), onClick: () => s.setDialog({ kind: "about" }) },
   ];
 

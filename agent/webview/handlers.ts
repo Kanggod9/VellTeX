@@ -1329,13 +1329,15 @@ export const handlers: Record<string, Handler> = {
       ...(j.done ? { done: j.done } : {}),
     });
     const report = async () => {
-      await useSetup.getState().refresh();
+      await Promise.all([useSetup.getState().refresh(), useSetup.getState().refreshDocker()]);
       const s = useSetup.getState();
       const st = s.status;
       return {
         tex: st?.tex ?? null,
         pandoc: st?.pandoc ?? null,
         installTo: st ? { texlive: st.installDirs.texlive, pandoc: st.installDirs.pandoc, freeSpaceBytes: st.freeSpace, ...(st.installDirs.texliveWarning ? { warning: st.installDirs.texliveWarning } : {}) } : null,
+        // Read only: the user decides about the sandbox.
+        docker: s.dockerStatus ? { state: s.dockerStatus.state, version: s.dockerStatus.version, image: s.dockerStatus.image, tex: s.dockerStatus.tex } : null,
         ...(st?.perlNeeded && !st.perlFound ? { problem: "TeX Live's installer needs Perl, which was not found." } : {}),
         texliveInstall: job(s.tex),
         pandocInstall: job(s.pandoc),
@@ -1538,6 +1540,7 @@ export const handlers: Record<string, Handler> = {
     if (!isPlainObj(patch)) throw new Error("patch must be an object");
     if ("agent" in patch) throw new Error("Agent access settings can only be changed by the user in Settings → AI agents.");
     if ("setup" in patch) throw new Error("Setup/installer settings can only be changed by the user in Settings.");
+    if ("sandbox" in patch) throw new Error("Sandbox settings can only be changed by the user in Help → Accessories.");
     if ("projectsRoot" in patch) throw new Error("projectsRoot can only be changed by the user in Settings.");
     if ("recentProjects" in patch) throw new Error("recentProjects can only be changed through open_project / manage_project.");
     if ("updates" in patch) throw new Error("Update settings can only be changed by the user in Settings → Updates.");

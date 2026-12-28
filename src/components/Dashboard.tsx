@@ -123,7 +123,7 @@ export default function Dashboard() {
           <div key={k} className={`nav ${filter === k ? "on" : ""}`} onClick={() => setFilter(k)}>{icon}{label}</div>
         ))}
         <div style={{ flex: 1 }} />
-        <div className="nav" onClick={() => setDialog({ kind: "setup" })}><Download size={15} /> {t("Set up TeX & Pandoc")}</div>
+        <div className="nav" onClick={() => setDialog({ kind: "setup" })}><Download size={15} /> {t("Accessories")}</div>
         <div className="nav" onClick={() => setDialog({ kind: "settings" })}><Gear size={15} /> {t("Settings")}</div>
         <div className="env-card small">
           {tex ? (

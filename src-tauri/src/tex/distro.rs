@@ -34,6 +34,9 @@ pub struct TexDistro {
     pub texmf_local: Option<PathBuf>,
     /// TeX Live without its own TEXDIR (Linux distribution packages, Homebrew): tlmgr cannot manage it.
     pub system_packaged: bool,
+    /// The tools are in a Docker image: `tools` holds plain names, and only `sandbox::Runner` can start them.
+    #[serde(skip)]
+    pub sandbox: Option<std::sync::Arc<super::sandbox::DockerSandbox>>,
 }
 
 const TOOLS: &[&str] = &[
@@ -375,6 +378,7 @@ pub fn detect(override_bin: Option<&Path>) -> Option<TexDistro> {
             tools,
             texmf_local,
             system_packaged,
+            sandbox: None,
         };
         if d.kind == "texlive" {
             // Query kpsewhich on all platforms (including Windows where standard TeX Live uses `<TEXDIR>/../texmf-local`).

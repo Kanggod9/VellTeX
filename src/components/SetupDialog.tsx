@@ -1,4 +1,4 @@
-// Guided setup: one-click installs of TeX Live and Pandoc, plus manual instructions per OS.
+// Accessories: one-click installs of TeX Live and Pandoc, the Docker sandbox, and manual instructions per OS.
 // Install state lives in a module-level store so an install keeps running (and reporting) when the
 // dialog is closed and reopened.
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, AlertTriangle, Download, RefreshCw, ExternalLink, Copy, FolderOpen, X as XIcon } from "lucide-react";
-import { api, errMsg, setupApi, type SetupKind, type SetupProgress, type SetupStatus } from "../api";
+import { api, errMsg, setupApi, type DockerStatus, type SetupKind, type SetupProgress, type SetupStatus } from "../api";
 import { useStore } from "../store";
 import { withDefaults } from "../settings";
 import { pickFolder } from "../fileDialogs";
@@ -30,6 +30,11 @@ interface SetupStore {
   loading: boolean;
   tex: JobState;
   pandoc: JobState;
+  docker: JobState;
+  /** null until Docker has answered. */
+  dockerStatus: DockerStatus | null;
+  refreshDocker: () => Promise<void>;
+  pullImage: (image: string) => void;
   refresh: (redetect?: boolean) => Promise<void>;
   installTex: (scheme: "small" | "full") => void;
   installPandoc: () => void;
@@ -46,7 +51,7 @@ function ensureListener() {
   listening = true;
   listen<SetupProgress>("setup-progress", (e) => {
     const p = e.payload;
-    if (p.kind !== "tex" && p.kind !== "pandoc") return;
+    if (p.kind !== "tex" && p.kind !== "pandoc" && p.kind !== "docker") return;
     useSetup.setState((s) => {
       const prev = s[p.kind];
       const finished = p.phase === "done" || p.phase === "error" || p.phase === "cancelled";
@@ -83,6 +88,33 @@ export const useSetup = create<SetupStore>((set, get) => ({
   loading: false,
   tex: idle,
   pandoc: idle,
+  docker: idle,
+  dockerStatus: null,
+
+  refreshDocker: async () => {
+    try {
+      set({ dockerStatus: await setupApi.dockerStatus() });
+    } catch (e) {
+      useStore.getState().toast(errMsg(e), "error");
+    }
+  },
+
+  pullImage: (image) => {
+    ensureListener();
+    if (get().docker.running) return;
+    set({ docker: { ...idle, running: true } });
+    setupApi.pullImage(image)
+      .then(async (dockerStatus) => {
+        await syncAppState(false);
+        useStore.getState().toast(t("The sandbox is ready."), "success");
+        set((s) => ({ dockerStatus, docker: { ...s.docker, running: false, error: null, done: t("The sandbox is ready.") } }));
+      })
+      .catch((e) => {
+        const msg = errMsg(e);
+        set((s) => ({ docker: { ...s.docker, running: false, error: isCancel(msg) ? null : msg } }));
+        get().refreshDocker();
+      });
+  },
 
   refresh: async (redetect = false) => {
     ensureListener();
@@ -95,6 +127,7 @@ export const useSetup = create<SetupStore>((set, get) => ({
         // Sync running state with backend so a reload mid-install can both attach and clear on completion.
         tex: { ...s.tex, running: status.running.tex },
         pandoc: { ...s.pandoc, running: status.running.pandoc },
+        docker: { ...s.docker, running: status.running.docker },
       }));
     } catch (e) {
       useStore.getState().toast(errMsg(e), "error");
@@ -342,6 +375,7 @@ function ManualFor({ os }: { os: OS }) {
         <div><b>{t("TeX:")}</b> {tx("the {installer} (recommended, same as Overleaf) or {miktex}.", { installer: <Link href="https://tug.org/texlive/windows.html">{t("TeX Live installer")}</Link>, miktex: <Link href="https://miktex.org/download">MiKTeX</Link> })}</div>
         <div><b>{t("Pandoc:")}</b> {tx("the installer from {site}, or in a terminal:", { site: <Link href="https://pandoc.org/installing.html">pandoc.org</Link> })}</div>
         <Cmd text="winget install JohnMacFarlane.Pandoc" />
+        <DockerManual os={os} />
       </div>
     );
   }
@@ -352,6 +386,7 @@ function ManualFor({ os }: { os: OS }) {
         <Cmd text="brew install --cask mactex-no-gui" />
         <div><b>{t("Pandoc:")}</b> {tx("the installer from {site}, or:", { site: <Link href="https://pandoc.org/installing.html">pandoc.org</Link> })}</div>
         <Cmd text="brew install pandoc" />
+        <DockerManual os={os} />
       </div>
     );
   }
@@ -364,7 +399,22 @@ function ManualFor({ os }: { os: OS }) {
       <div><b>{t("Pandoc:")}</b></div>
       <Cmd text="sudo apt install pandoc" />
       <div>{tx("or the newer {file} from {site}.", { file: <code>.deb</code>, site: <Link href="https://github.com/jgm/pandoc/releases/latest">GitHub</Link> })}</div>
+      <DockerManual os={os} />
     </div>
+  );
+}
+
+function DockerManual({ os }: { os: OS }) {
+  if (os === "linux") {
+    return <div><b>{t("Docker:")}</b> {tx("install Docker Engine as described on {site}, then set up its {rootless}, which needs no administrator rights to compile.", { site: <Link href="https://docs.docker.com/engine/install/">docs.docker.com</Link>, rootless: <Link href="https://docs.docker.com/engine/security/rootless/">rootless mode</Link> })}</div>;
+  }
+  const site = <Link href={`https://docs.docker.com/desktop/setup/install/${os === "windows" ? "windows" : "mac"}-install/`}>docker.com</Link>;
+  return (
+    <>
+      <div><b>{t("Docker:")}</b> {os === "windows" ? tx("the installer from {site}, or in a terminal:", { site }) : tx("the installer from {site}, or:", { site })}</div>
+      <Cmd text={os === "windows" ? "winget install Docker.DockerDesktop" : "brew install --cask docker-desktop"} />
+      <div className="faint">{t("Docker Desktop is free for personal use, education and small companies. Check its license for other uses.")}</div>
+    </>
   );
 }
 
@@ -381,19 +431,99 @@ function PerlHelp({ os }: { os: OS }) {
   );
 }
 
+// ------------------------------------------------------------------ sandbox
+
+/** Which projects compile in the sandbox (also in Settings → TeX distribution). */
+export function SandboxMode() {
+  const mode = useStore((s) => s.settings.sandbox.mode);
+  const setSettings = useStore((s) => s.setSettings);
+  const toast = useStore((s) => s.toast);
+  return (
+    <select className="select" value={mode} onChange={(e) => setSettings({ sandbox: { mode: e.target.value } }).catch((err) => toast(errMsg(err), "error"))}>
+      <option value="off">{t("Never")}</option>
+      <option value="untrusted">{t("Projects not created in VellTeX")}</option>
+      <option value="always">{t("All projects")}</option>
+    </select>
+  );
+}
+
+export function SandboxModeHint() {
+  const mode = useStore((s) => s.settings.sandbox.mode);
+  if (mode === "off") return null;
+  return <div className="small faint">{mode === "always" ? t("If the sandbox is not available, nothing is compiled.") : t("If the sandbox is not available, these projects are not compiled. You can decide for each project in Settings → This project.")}</div>;
+}
+
+const FULL_IMAGE = "texlive/texlive:latest";
+const SMALL_IMAGE = "texlive/texlive:latest-small";
+
+function dockerProblem(st: DockerStatus): string {
+  switch (st.state) {
+    case "notInstalled": return t("Docker is not installed. Everything compiles directly on this computer.");
+    case "notRunning": return t("Docker is installed but not running. Start it, then click Detect again.");
+    case "noPermission": return t("Your user account may not use Docker. Set up Docker's rootless mode, or ask the administrator of this computer.");
+    case "windowsContainers": return t("Docker is set to Windows containers. Switch it to Linux containers from its icon in the taskbar.");
+    case "remote": return t("Docker is connected to another computer, which cannot see your files. Switch to the local Docker context.");
+    default: return t("Docker is ready, but its TeX Live has not been downloaded yet.");
+  }
+}
+
+function DockerCard({ os, highlight, cardRef }: { os: OS; highlight: boolean; cardRef: Ref<HTMLDivElement> }) {
+  const { docker, dockerStatus: st, pullImage } = useSetup();
+  const mode = useStore((s) => s.settings.sandbox.mode);
+  const ready = st?.state === "ready";
+  const usable = ready || st?.state === "noImage";
+  return (
+    <Card title="Docker" badge={t("Optional · compiles in a sandbox")} highlight={highlight} cardRef={cardRef}>
+      <div className="col" style={{ gap: 8 }}>
+        <div className="small muted">{t("For documents you did not write yourself: TeX runs in a Docker container that has no network access, can only read the project, and can only write to its build folder.")}</div>
+        {!st ? <span className="spinner" /> : ready ? (
+          <div className="col" style={{ gap: 2 }}>
+            <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{st.version}</b></div>
+            <div className="small faint">{st.tex} · <span className="mono">{st.image}</span>{st.imageBytes != null && <> · {fmtSize(st.imageBytes)}</>}</div>
+          </div>
+        ) : (
+          <div className="small"><AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> {dockerProblem(st)}</div>
+        )}
+        {st?.detail && !ready && <div className="small faint" style={{ wordBreak: "break-word" }}>{st.detail}</div>}
+        {st && (st.state === "notInstalled" || st.state === "noPermission") && <div className="col small" style={{ gap: 6 }}><DockerManual os={os} /></div>}
+        {docker.running ? <JobProgress kind="docker" job={docker} /> : usable && (
+          <>
+            {!(ready && st.image === FULL_IMAGE) && (
+              <div className="row" style={{ flexWrap: "wrap" }}>
+                <button className={`btn ${ready ? "" : "primary"}`} onClick={() => pullImage(FULL_IMAGE)}><Download size={14} /> {t("Download TeX Live for Docker (recommended, about 3 GB, 10 GB on disk)")}</button>
+                {!ready && <button className="btn" onClick={() => pullImage(SMALL_IMAGE)}>{t("Small version (about 0.7 GB, 2.5 GB on disk)")}</button>}
+              </div>
+            )}
+            <div className="small faint">{t("The sandbox has its own TeX Live. Packages cannot be added to it later, so the small version only suits simple documents.")}</div>
+          </>
+        )}
+        <JobResult job={docker} />
+        {(usable || mode !== "off") && (
+          <div className="col" style={{ gap: 4 }}>
+            <label className="row small">{t("Compile in the sandbox")} <SandboxMode /></label>
+            <SandboxModeHint />
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 // ------------------------------------------------------------------ dialog
 
-export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pandoc"; onClose: () => void }) {
-  const { status, loading, tex, pandoc, refresh, installTex, installPandoc } = useSetup();
+export default function SetupDialog({ focus, onClose }: { focus?: SetupKind; onClose: () => void }) {
+  const { status, loading, tex, pandoc, docker, refresh, refreshDocker, installTex, installPandoc } = useSetup();
   const setDialog = useStore((s) => s.setDialog);
   const texRef = useRef<HTMLDivElement>(null);
   const pandocRef = useRef<HTMLDivElement>(null);
+  const dockerRef = useRef<HTMLDivElement>(null);
+  const dockerKnown = useSetup((s) => s.dockerStatus !== null);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { refresh(); refreshDocker(); }, [refresh, refreshDocker]);
   useEffect(() => {
-    const el = focus === "pandoc" ? pandocRef.current : focus === "tex" ? texRef.current : null;
+    const el = focus === "pandoc" ? pandocRef.current : focus === "docker" ? dockerRef.current : focus === "tex" ? texRef.current : null;
     el?.scrollIntoView({ block: "nearest" });
-  }, [focus, status !== null]);
+  }, [focus, status !== null, dockerKnown]);
 
   const os: OS = status?.os ?? guessOs();
   const others = (["windows", "macos", "linux"] as OS[]).filter((o) => o !== os);
@@ -404,18 +534,18 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
 
   return (
     <Dialog
-      title={t("Set up VellTeX")}
+      title={t("Accessories")}
       size="medium"
       onClose={onClose}
       footer={<>
-        <button className="btn" disabled={loading} onClick={() => refresh(true)}>{loading ? <span className="spinner" /> : <RefreshCw size={14} />} {t("Detect again")}</button>
+        <button className="btn" disabled={loading} onClick={() => { refresh(true); refreshDocker(); }}>{loading ? <span className="spinner" /> : <RefreshCw size={14} />} {t("Detect again")}</button>
         <div style={{ flex: 1 }} />
-        <button className="btn" onClick={onClose}>{tex.running || pandoc.running ? t("Continue in background") : t("Close")}</button>
+        <button className="btn" onClick={onClose}>{tex.running || pandoc.running || docker.running ? t("Continue in background") : t("Close")}</button>
       </>}
     >
       <div className="col" style={{ gap: 14 }}>
         <div className="small muted">
-          {t("VellTeX compiles your documents with a TeX distribution on this computer. Everything below installs into your user folder unless you choose another folder: no administrator rights, no changes to PATH.")}
+          {t("Programs VellTeX works with. It installs TeX Live and Pandoc into your user folder unless you choose another folder: no administrator rights, no changes to PATH.")}
         </div>
 
         <Card title="TeX Live" badge={t("Required to compile")} highlight={focus === "tex"} cardRef={texRef}>
@@ -482,6 +612,8 @@ export default function SetupDialog({ focus, onClose }: { focus?: "tex" | "pando
           )}
           <JobResult job={pandoc} />
         </Card>
+
+        <DockerCard os={os} highlight={focus === "docker"} cardRef={dockerRef} />
 
         <details>
           <summary style={{ cursor: "pointer", fontWeight: 600 }}>{t("Install manually instead")}</summary>
