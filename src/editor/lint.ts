@@ -3,6 +3,7 @@ import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { StateEffect } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { api, type LogEntry } from "../api";
+import { docText } from "../docs";
 import { useStore } from "../store";
 import { effectiveDialect } from "../settings";
 import { t } from "../i18n";
@@ -49,7 +50,6 @@ export function latexLinter() {
         const s = useStore.getState().settings.lint;
         const project = useStore.getState().project;
         const meta = project?.meta;
-        const text = view.state.doc.toString();
         const opts = {
           structure: s.structure,
           spelling: s.spelling,
@@ -62,9 +62,10 @@ export function latexLinter() {
         const fileAtStart = currentFile;
         if (fileAtStart && /\.(tex|ltx)$/i.test(fileAtStart) && (s.structure || s.spelling || s.grammar)) {
           try {
+            const text = docText(view.state.doc);
             const res = await api.lint(text, opts, project?.path);
             // Guard against stale async results if the user switched files or kept typing.
-            if (currentFile !== fileAtStart || view.state.doc.toString() !== text) {
+            if (currentFile !== fileAtStart || docText(view.state.doc) !== text) {
               return compileDiagnostics(view);
             }
             const len = view.state.doc.length;

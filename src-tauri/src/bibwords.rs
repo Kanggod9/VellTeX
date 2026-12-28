@@ -58,11 +58,7 @@ impl BibWordsCache {
         }
         let old = self.projects.lock().get(&key).map(|p| p.files.clone()).unwrap_or_default();
         let files = scan(root, &old);
-        let mut all: Vec<String> = Vec::new();
-        for f in files.values() {
-            all.extend(f.words.iter().cloned());
-        }
-        let words = Arc::new(WordSet::new(all));
+        let words = Arc::new(WordSet::new(files.values().flat_map(|f| f.words.iter())));
         let mut map = self.projects.lock();
         // Keep the cache small: a handful of recently linted projects.
         if map.len() > 16 {

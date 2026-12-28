@@ -1,14 +1,18 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { CaseSensitive, Regex, WholeWord, Replace, FileText } from "lucide-react";
 import { useStore } from "../store";
 import { api, errMsg, type SearchHit } from "../api";
 import { flushAll, docs, reloadDocFromDisk } from "../docs";
 import { collabReadOnly, collabText, editShared, flushCollab, readOnlyMessage } from "../collab";
 import { rebuildIndex } from "../editor/projectIndex";
-import { t, tn } from "../i18n";
+import { t, tn, useLocale } from "../i18n";
 
-export default function SearchPanel() {
-  const { project, openFile, toast, setDialog } = useStore();
+export default memo(function SearchPanel() {
+  useLocale();
+  const { project, openFile, toast, setDialog } = useStore(useShallow((s) => ({
+    project: s.project, openFile: s.openFile, toast: s.toast, setDialog: s.setDialog,
+  })));
   const [q, setQ] = useState("");
   const [rep, setRep] = useState("");
   const [showRep, setShowRep] = useState(false);
@@ -126,4 +130,4 @@ export default function SearchPanel() {
       </div>
     </>
   );
-}
+});

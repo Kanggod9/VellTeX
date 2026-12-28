@@ -1,5 +1,5 @@
 // Open documents: one CodeMirror EditorState per file (keeps undo history per tab), autosave.
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import { api } from "./api";
 import { collabReadOnly, collabText, editShared, isCollabFile } from "./collab";
 
@@ -61,21 +61,48 @@ export async function loadDoc(project: string, file: string): Promise<Doc> {
   return promise;
 }
 
-export function currentText(file: string): string | null {
+// A CodeMirror Text is immutable. Lint, indexing, autosave and the agent often request
+// the same snapshot. Do not keep old snapshots alive or cache mutable shared text.
+const snapshots = new WeakMap<Text, string>();
+export function docText(doc: Text): string {
+  let text = snapshots.get(doc);
+  if (text === undefined) {
+    text = doc.toString();
+    snapshots.set(doc, text);
+  }
+  return text;
+}
+
+function backgroundText(d: Doc) {
+  if (activeDocFile === d.file) return null;
+  const yt = collabText(d.project, d.file);
+  return yt && d.collabBound === yt ? yt : null;
+}
+
+/** Keep the editor's immutable line tree available to consumers that can use it. */
+export function currentSource(file: string): Text | string | null {
   const d = docs.get(file);
   if (!d) return null;
-  if (activeDocFile !== file) {
-    const yt = collabText(d.project, file);
-    if (yt && d.collabBound === yt) return yt.toString();
-  }
-  return d.state ? d.state.doc.toString() : d.text;
+  return backgroundText(d)?.toString() ?? d.state?.doc ?? d.text;
+}
+
+export function currentText(file: string): string | null {
+  const source = currentSource(file);
+  return source === null || typeof source === "string" ? source : docText(source);
 }
 
 export function isDirty(file: string): boolean {
   const d = docs.get(file);
   if (!d) return false;
-  const t = currentText(file);
-  return t !== null && t !== d.savedText;
+  const yt = backgroundText(d);
+  if (yt) return yt.toString() !== d.savedText;
+  if (!d.state) return d.text !== d.savedText;
+  // Text.length and Text.toString() both count one UTF-16 unit per line break.
+  const doc = d.state.doc;
+  if (doc.length !== d.savedText.length || docText(doc) !== d.savedText) return true;
+  // Reuse the saved string even for an undo that rebuilt an equal document.
+  snapshots.set(doc, d.savedText);
+  return false;
 }
 
 export function anyDirty(): boolean {
@@ -97,7 +124,7 @@ export function flushDoc(project: string, file: string): Promise<void> {
     .then(async () => {
       const d = captured;
       window.clearTimeout(d.saveTimer);
-      const t = (docs.get(file) === d ? currentText(file) : null) ?? (d.state ? d.state.doc.toString() : d.text);
+      const t = (docs.get(file) === d ? currentText(file) : null) ?? (d.state ? docText(d.state.doc) : d.text);
       if (t === d.savedText) return;
       // Files of a shared project are written by the collaboration backend (from the shared
       // document, which also has collaborators' edits), never by the window.

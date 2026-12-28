@@ -73,19 +73,10 @@ pub fn run_git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
         }
         buf
     });
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() >= GIT_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            drop(t_out);
-            drop(t_err);
-            anyhow::bail!("git {} timed out after {}s", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+    let Some(status) = crate::util::wait_for_child(&mut child, GIT_TIMEOUT)? else {
+        drop(t_out);
+        drop(t_err);
+        anyhow::bail!("git {} timed out after {}s", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs());
     };
     let stdout = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).to_string();
     let stderr = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).to_string();

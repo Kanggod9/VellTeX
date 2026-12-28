@@ -441,12 +441,22 @@ pub fn bibliography_words(text: &str, source: BibSource) -> Vec<String> {
     };
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
+    // Identical fields yield identical prose. Bound the number of borrowed fields
+    // on large databases. Forgetting one simply repeats the parse.
+    let mut fields = HashSet::new();
     for fragment in fragments {
-        let extraction = crate::prose::extract(&fragment, true, false);
+        if fields.len() >= 2048 {
+            fields.clear();
+        }
+        if !fields.insert(fragment) {
+            continue;
+        }
+        let extraction = crate::prose::extract(fragment, true, false);
         for chunk in &extraction.chunks {
             for word in chunk.text.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’')) {
                 let word = word.trim_matches(|c| c == '\'' || c == '’');
-                if word.chars().count() >= 2 && word.chars().all(char::is_alphabetic) && seen.insert(word.to_string()) {
+                if word.chars().nth(1).is_some() && !seen.contains(word) && word.chars().all(char::is_alphabetic) {
+                    seen.insert(word.to_string());
                     out.push(word.to_string());
                 }
             }
@@ -456,7 +466,7 @@ pub fn bibliography_words(text: &str, source: BibSource) -> Vec<String> {
 }
 
 /// The raw values of the [`BIB_FIELDS`] of a `.bib` database (`{...}` or `"..."` values).
-fn bib_field_values(text: &str) -> Vec<String> {
+fn bib_field_values(text: &str) -> Vec<&str> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -471,7 +481,7 @@ fn bib_field_values(text: &str) -> Vec<String> {
         while j > 0 && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_' || b[j - 1] == b'-') {
             j -= 1;
         }
-        if !BIB_FIELDS.contains(&text[j..name_end].to_ascii_lowercase().as_str()) {
+        if !BIB_FIELDS.iter().any(|field| field.eq_ignore_ascii_case(&text[j..name_end])) {
             continue;
         }
         let mut k = eq + 1;
@@ -505,7 +515,7 @@ fn bib_field_values(text: &str) -> Vec<String> {
         }
         let m = m.min(b.len());
         if let Some(v) = text.get(start..m) {
-            out.push(v.to_string());
+            out.push(v);
         }
         i = i.max(m);
     }
@@ -513,7 +523,7 @@ fn bib_field_values(text: &str) -> Vec<String> {
 }
 
 /// The contents of the `thebibliography` environments of a LaTeX source.
-fn thebibliography_blocks(text: &str) -> Vec<String> {
+fn thebibliography_blocks(text: &str) -> Vec<&str> {
     const BEGIN: &str = "\\begin{thebibliography}";
     const END: &str = "\\end{thebibliography}";
     let mut out = Vec::new();
@@ -521,7 +531,7 @@ fn thebibliography_blocks(text: &str) -> Vec<String> {
     while let Some(b) = rest.find(BEGIN) {
         let body = &rest[b + BEGIN.len()..];
         let end = body.find(END).unwrap_or(body.len());
-        out.push(body[..end].to_string());
+        out.push(&body[..end]);
         rest = &body[end..];
         if rest.is_empty() {
             break;
@@ -534,6 +544,22 @@ fn thebibliography_blocks(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bibliography_preserves_first_occurrence_across_repeated_fields_and_blocks() {
+        let mut bib = String::from(r#"@book{a, AuTHor="Zoë and Müller", title={東京 A É}, url={Ignore}}"#);
+        for i in 0..2100 {
+            bib.push_str(&format!("\n@misc{{b{i}, title={{Entry {i}}}, editor={{Zoë and Müller}}}}"));
+        }
+        bib.push_str(r#"@misc{c, TITLE={東京 A É}, publisher={Müller and müller}, subtitle={Schr{\"o}dinger"#);
+        assert_eq!(
+            bibliography_words(&bib, BibSource::BibTeX),
+            ["Zoë", "and", "Müller", "東京", "Entry", "müller", "Schrödinger"],
+        );
+        let block = r"\begin{thebibliography}{9}\bibitem{a} Müller and Zoë\end{thebibliography}";
+        let tex = format!("{block} Outside. {block} \\begin{{thebibliography}}{{1}}\\bibitem{{b}} Last");
+        assert_eq!(bibliography_words(&tex, BibSource::LaTeX), ["Müller", "and", "Zoë", "Last"]);
+    }
 
     #[test]
     fn plurals() {

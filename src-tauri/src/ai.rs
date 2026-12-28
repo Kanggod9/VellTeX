@@ -218,12 +218,37 @@ where
         Some(value.strip_prefix(' ').unwrap_or(value))
     });
     if let Some(first) = fields.next() {
+        let Some(second) = fields.next() else {
+            return on_event(first);
+        };
         let mut data = first.to_owned();
-        for field in fields {
+        for field in std::iter::once(second).chain(fields) {
             data.push('\n');
             data.push_str(field);
         }
         on_event(&data)?;
+    }
+    Ok(())
+}
+
+/// The buffer contains only an incomplete event between chunks. A separator
+/// spanning the boundary can start at most three bytes before the new data.
+fn push_sse_chunk<F>(buf: &mut Vec<u8>, chunk: &[u8], on_event: &mut F) -> anyhow::Result<()>
+where
+    F: FnMut(&str) -> anyhow::Result<()>,
+{
+    let mut scan = buf.len().saturating_sub(3);
+    buf.extend_from_slice(chunk);
+    let mut consumed = 0;
+    while let Some((pos, len)) = find_sse_boundary(&buf[scan..]) {
+        let end = scan + pos;
+        dispatch_sse_event(&buf[consumed..end], on_event)?;
+        consumed = end + len;
+        scan = consumed;
+    }
+    // Move the incomplete tail at most once, even if a chunk carried many events.
+    if consumed != 0 {
+        buf.drain(..consumed);
     }
     Ok(())
 }
@@ -244,12 +269,7 @@ where
             chunk = stream.next() => {
                 let Some(chunk) = chunk else { break };
                 let chunk = chunk?;
-                buf.extend_from_slice(&chunk);
-                while let Some((pos, sep_len)) = find_sse_boundary(&buf) {
-                    let event = buf[..pos].to_vec();
-                    buf.drain(..pos + sep_len);
-                    dispatch_sse_event(&event, &mut on_event)?;
-                }
+                push_sse_chunk(&mut buf, &chunk, &mut on_event)?;
             }
             changed = cancel.changed() => {
                 if changed.is_err() || *cancel.borrow() {
@@ -968,6 +988,74 @@ mod tests {
         assert_eq!(find_sse_boundary(b"data: a\n\ndata: b"), Some((7, 2)));
         assert_eq!(find_sse_boundary(b"data: a\r\n\r\ndata: b"), Some((7, 4)));
         assert_eq!(find_sse_boundary(b"data: a\r\n"), None);
+    }
+
+    #[test]
+    fn sse_preserves_payloads_across_every_pair_of_chunk_boundaries() {
+        let mut stream = ": comment\n\ndata: α🦀\r\n\r\nevent: item\ndata\n\ndata: first\r\ndata:  second\r\n\r\n".as_bytes().to_vec();
+        stream.extend_from_slice(b"data:\xff\n\ndata: tail");
+        for i in 0..=stream.len() {
+            for j in i..=stream.len() {
+                let mut events = Vec::new();
+                let mut buf = Vec::new();
+                let mut emit = |s: &str| {
+                    events.push(s.to_owned());
+                    Ok(())
+                };
+                for chunk in [&stream[..i], &stream[i..j], &stream[j..]] {
+                    push_sse_chunk(&mut buf, chunk, &mut emit).unwrap();
+                }
+                assert_eq!(buf, b"data: tail");
+                dispatch_sse_event(&buf, &mut emit).unwrap();
+                assert_eq!(events, ["α🦀", "", "first\n second", "�", "tail"], "split at {i} and {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn sse_stops_delivery_at_the_first_callback_error() {
+        let mut count = 0;
+        let result = push_sse_chunk(&mut Vec::new(), b"data: one\n\ndata: two\n\ndata: three\n\n", &mut |_| {
+            count += 1;
+            anyhow::ensure!(count < 2, "stop");
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().to_string(), "stop");
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    #[ignore]
+    fn profile_sse_chunks() {
+        let small = "data: abcdefghijklmnopqrstuvwxyz\n\n".repeat(2048);
+        let large = format!("data: {}\r\n\r\n", "x".repeat(524288));
+        for (name, input, width, expected) in [
+            ("token-chunks", &small, 34, (2048, 2048 * 26)),
+            ("batched-16k", &small, 16384, (2048, 2048 * 26)),
+            ("batched-64k", &small, 65536, (2048, 2048 * 26)),
+            ("partial-1k", &large, 1024, (1, 524288)),
+            ("partial-16k", &large, 16384, (1, 524288)),
+        ] {
+            let mut times = Vec::new();
+            for _ in 0..9 {
+                let mut count = 0;
+                let mut bytes = 0;
+                let mut buf = Vec::new();
+                let start = std::time::Instant::now();
+                for part in input.as_bytes().chunks(width) {
+                    push_sse_chunk(&mut buf, part, &mut |s| {
+                        count += 1;
+                        bytes += std::hint::black_box(s).len();
+                        Ok(())
+                    }).unwrap();
+                }
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert_eq!((count, bytes), expected);
+                assert!(buf.is_empty());
+            }
+            times.sort_by(f64::total_cmp);
+            println!("{name} (ms): {times:?}");
+        }
     }
 
     #[test]

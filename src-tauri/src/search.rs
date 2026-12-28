@@ -45,13 +45,30 @@ pub fn search(root: &Path, query: &str, regex: bool, case_sensitive: bool, whole
         let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
         let rel = crate::util::rel_path(root, e.path());
         for (i, line) in text.lines().enumerate() {
+            // find_iter yields non-overlapping matches in order. Count each gap once,
+            // even on a whole paragraph exported as one long Unicode line.
+            let (mut byte, mut column) = (0, 0);
             for m in re.find_iter(line) {
-                let from = line[..m.start()].encode_utf16().count() as u32;
-                let to = from + line[m.start()..m.end()].encode_utf16().count() as u32;
-                let start = line[..m.start()].char_indices().rev().nth(29).map_or(0, |(i, _)| i);
-                let preview_from = from - line[start..m.start()].encode_utf16().count() as u32;
-                let shown: String = line[start..].chars().take(300).collect();
-                hits.push(SearchHit { file: rel.clone(), line: i as u32 + 1, from, to, preview_from, text: shown });
+                let from = column + line[byte..m.start()].encode_utf16().count();
+                let to = from + m.as_str().encode_utf16().count();
+                (byte, column) = (m.end(), to);
+                // Advance by scalar values, retaining the unconsumed slices as byte
+                // boundaries. A short prefix or suffix simply exhausts the iterator.
+                let mut before = line[..m.start()].chars();
+                before.nth_back(29);
+                let start = before.as_str().len();
+                let preview_from = from - line[start..m.start()].encode_utf16().count();
+                let mut rest = line[start..].chars();
+                rest.nth(299);
+                let shown = line[start..line.len() - rest.as_str().len()].to_string();
+                hits.push(SearchHit {
+                    file: rel.clone(),
+                    line: i as u32 + 1,
+                    from: from as u32,
+                    to: to as u32,
+                    preview_from: preview_from as u32,
+                    text: shown,
+                });
                 if hits.len() >= limit {
                     return Ok(hits);
                 }
@@ -104,21 +121,23 @@ where
         let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
         let mut count = 0;
         let mut new = String::new();
+        let (mut offset, mut copied) = (0, 0);
         // Search previews match individual lines. Use identical subjects for anchors and captures,
         // preserving the original mix of CRLF, LF and unterminated final lines.
         for raw in text.split_inclusive('\n') {
             let line = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
-            let mut end = 0;
             for caps in re.captures_iter(line) {
                 let m = caps.get(0).unwrap();
-                new.push_str(&line[end..m.start()]);
+                // Copy unchanged spans only when we have a match. Most files need no output.
+                new.push_str(&text[copied..offset + m.start()]);
                 caps.expand(&rep, &mut new);
-                end = m.end();
+                copied = offset + m.end();
                 count += 1;
             }
-            new.push_str(&raw[end..]);
+            offset += raw.len();
         }
         if count > 0 {
+            new.push_str(&text[copied..]);
             let rel = crate::util::rel_path(root, e.path());
             on_before_write(e.path(), &rel, &text, &new);
             crate::util::write_atomic(e.path(), new.as_bytes())?;
@@ -132,6 +151,56 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_unicode_hits_keep_code_unit_offsets_and_scalar_previews() {
+        let root = std::env::temp_dir().join(format!("vt-search-unicode-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let text = format!("prefix\r\n{}\n🦀e\u{301}ββ\n\nlast🦀", "é🦀β café🦀 ".repeat(440));
+        std::fs::write(root.join("main.tex"), &text).unwrap();
+        for query in [r"🦀|β+|é", r"^|$|\b", r"é🦀β", r"(?i)cafÉ", r".{307}"] {
+            let hits = search(&root, query, true, true, false, 2000).unwrap();
+            let mut actual = hits.iter();
+            let re = regex::Regex::new(query).unwrap();
+            'lines: for (i, line) in text.lines().enumerate() {
+                for m in re.find_iter(line) {
+                    let hit = actual.next().unwrap();
+                    let start = line[..m.start()].chars().count().saturating_sub(30);
+                    assert_eq!(hit.line, i as u32 + 1);
+                    assert_eq!(hit.from as usize, line[..m.start()].encode_utf16().count());
+                    assert_eq!(hit.to as usize, line[..m.end()].encode_utf16().count());
+                    assert_eq!(hit.preview_from as usize, line.chars().take(start).map(char::len_utf16).sum::<usize>());
+                    assert_eq!(hit.text, line.chars().skip(start).take(300).collect::<String>());
+                    if actual.len() == 0 && hits.len() == 2000 {
+                        break 'lines;
+                    }
+                }
+            }
+            assert!(actual.next().is_none());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sparse_replacements_keep_unmatched_lines_and_original_hook_values() {
+        let root = std::env::temp_dir().join(format!("vt-search-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("main.tex");
+        let old = "prefix\r\nunchanged\n🦀catcat\r\n\nspace\ncat\r\ntail";
+        let expected = "prefix\r\nunchanged\n🦀<cat><cat>\r\n\nspace\n<cat>\r\ntail";
+        std::fs::write(&path, old).unwrap();
+        let n = replace_all_with_hooks(&root, "(cat)", "<$1>", true, true, false, |p, _, before, after| {
+            assert_eq!(std::fs::read_to_string(p).unwrap(), old);
+            assert_eq!((before, after), (old, expected));
+        }, |p, _, after| {
+            assert_eq!(std::fs::read_to_string(p).unwrap(), expected);
+            assert_eq!(after, expected);
+        }).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(replace_all(&root, r"^$", "$$", true, true, false).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected.replace("\r\n\n", "\r\n$\n"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn preview_matches_replacement_with_alternation_anchors_and_crlf() {

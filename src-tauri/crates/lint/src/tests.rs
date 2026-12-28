@@ -876,6 +876,49 @@ fn big_document(lines: usize) -> String {
 
 #[test]
 #[ignore = "benchmark; run with --ignored --nocapture"]
+fn perf_bibliography() {
+    use std::fmt::Write;
+
+    for (kind, expected) in [("small", 263), ("library", 20023), ("mixed", 20027), ("regular", 20024), ("repeated", 83)] {
+        let n = if kind == "small" { 120 } else { 10_000 };
+        let mut bib = String::new();
+        for i in 0..n {
+            let k = if kind == "repeated" { i % 30 } else { i };
+            let suffix: String = [26 * 26 * 26, 26 * 26, 26, 1].into_iter()
+                .map(|place| (b'a' + (k / place % 26) as u8) as char)
+                .collect();
+            let publisher = if kind == "regular" {
+                format!("Additional Publisher {suffix}")
+            } else {
+                format!("Publisher {}", i % 14)
+            };
+            let authors = if kind == "mixed" && i % 2 == 0 {
+                r#"Schr{\"o}dinger, Erwin and 林, 云 and Bürki, Zoë"#
+            } else {
+                "Bell, Emma and Walker, John"
+            };
+            writeln!(bib, r#"@article{{cite{i}, author={{{authors} and Adams{suffix}, David}},
+title={{A theoretical analysis of electromagnetic waves in anisotropic materials {suffix}}},
+journal={{Journal of Materials Research and Theory}}, year={{{}}},volume={{{}}},
+publisher={{{publisher}}}, issue={{1}}, pages={{2--10}}, keywords={{light, energy, resonance, electromagnetic waves, photonics}},
+doi={{10.123/foo-{k}}}}}"#, 2000 + i % 27, i % 20).unwrap();
+        }
+        let gold = bibliography_words(&bib, BibSource::BibTeX);
+        assert_eq!(gold.len(), expected);
+        let mut samples = Vec::new();
+        for _ in 0..9 {
+            let start = Instant::now();
+            let words = bibliography_words(&bib, BibSource::BibTeX);
+            samples.push(start.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(gold, words);
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("bib/{kind} {} bytes {expected} words {samples:?}", bib.len());
+    }
+}
+
+#[test]
+#[ignore = "benchmark; run with --ignored --nocapture"]
 fn perf_large_document() {
     let doc = big_document(3000);
     if let Ok(path) = std::env::var("VT_LINT_SAVE_DOC") {

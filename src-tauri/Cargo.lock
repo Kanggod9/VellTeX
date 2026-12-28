@@ -9558,6 +9558,7 @@ dependencies = [
  "vt-lint",
  "vt-texlog",
  "walkdir",
+ "windows-sys 0.61.2",
  "yrs",
  "zip 9.9.0",
 ]
@@ -9643,6 +9644,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

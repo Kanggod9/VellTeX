@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
 
 /// Name of the hybrid post-quantum key exchange every peer connection must use.
 pub const KEY_EXCHANGE: &str = "X25519MLKEM768";
@@ -201,6 +201,9 @@ impl PeerTx {
 
 pub(super) struct Peer {
     pub tx: PeerTx,
+    /// Outgoing binary requests on this connection. The serving side enforces
+    /// its own independent limit even when an older peer does not queue.
+    pub fetch_slots: Arc<Semaphore>,
     pub conn: Connection,
     pub generation: u64,
     /// Endpoint id of whoever opened the connection (to drop duplicates the same way on both ends).
@@ -211,6 +214,13 @@ pub(super) struct Peer {
     pub key_epoch: u64,
     /// Known only to the two ends of this connection (TLS exporter); seals secrets handed over.
     pub session_key: [u8; 32],
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        // Wake requests waiting for a connection that closed or was replaced.
+        self.fetch_slots.close();
+    }
 }
 
 pub(super) struct DialState {

@@ -268,6 +268,37 @@ pub fn run_capture(program: &Path, args: &[&str], cwd: Option<&Path>, path_prepe
     ))
 }
 
+/// Wait for a child with the existing timeout and kill/reap policy. On timeout
+/// the caller must not join readers whose pipes may still be open in a grandchild.
+pub(crate) fn wait_for_child(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    const INTERVAL_MS: u32 = 25;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{Foundation::WAIT_FAILED, System::Threading::WaitForSingleObject};
+            // Avoid adding the remainder of a polling interval to every short Git or TeX command.
+            // SAFETY: the borrowed child owns the process handle throughout this bounded wait.
+            if unsafe { WaitForSingleObject(child.as_raw_handle(), INTERVAL_MS) } != WAIT_FAILED {
+                continue;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(INTERVAL_MS.into()));
+    }
+}
+
 /// Run a command synchronously with a timeout and bounded output capture, killing the child on timeout.
 pub fn run_capture_timeout(
     program: &Path,
@@ -307,21 +338,10 @@ pub fn run_capture_timeout(
         }
         buf
     });
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            // Do not unconditionally join reader threads on timeout: a grandchild process
-            // may still hold stdout/stderr open and would block this worker indefinitely.
-            drop(t_out);
-            drop(t_err);
-            anyhow::bail!("{} timed out after {}s", program.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Command".into()), timeout.as_secs());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+    let Some(status) = wait_for_child(&mut child, timeout)? else {
+        drop(t_out);
+        drop(t_err);
+        anyhow::bail!("{} timed out after {}s", program.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Command".into()), timeout.as_secs());
     };
     let out = t_out.join().unwrap_or_default();
     let err = t_err.join().unwrap_or_default();
@@ -523,6 +543,36 @@ pub fn folder_to_open(p: &str) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn child_wait_preserves_exit_status_and_reaps_timeouts() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+        const MARKER: &str = "VELLTEX_TEST_CHILD_WAIT";
+        if std::env::var_os(MARKER).is_some() {
+            // The parent keeps the write end open. No external tools or timing-sensitive sleeps.
+            let _ = std::io::stdin().read_exact(&mut [0]);
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let (ok, out, _) = super::run_capture_timeout(&exe, &["--list"], None, None, Duration::from_secs(30)).unwrap();
+        assert_eq!(ok, 0);
+        assert!(out.contains("child_wait_preserves_exit_status_and_reaps_timeouts"));
+        let (failed, _, err) = super::run_capture_timeout(&exe, &["--invalid-test-option"], None, None, Duration::from_secs(30)).unwrap();
+        assert_ne!(failed, 0);
+        assert!(!err.is_empty());
+
+        let mut cmd = Command::new(exe);
+        cmd.args(["--exact", "util::tests::child_wait_preserves_exit_status_and_reaps_timeouts"])
+            .env(MARKER, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+        super::hide_window_std(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        assert!(super::wait_for_child(&mut child, Duration::from_millis(100)).unwrap().is_none());
+        assert!(!child.try_wait().unwrap().unwrap().success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn project_relative_through_symlink() {

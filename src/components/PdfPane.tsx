@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   RefreshCw, ChevronDown, Download, Moon, Sun, ChevronUp, ZoomIn, ZoomOut, ArrowLeft, FileWarning, Square, Maximize2, Search, X,
@@ -9,36 +9,11 @@ import { PdfViewer, type ZoomMode } from "../pdf/viewer";
 import { MenuButton, type MenuItem } from "./ui";
 import LogsPanel from "./LogsPanel";
 import { getActiveView, getActiveViewFile, currentLine } from "../editor/commands";
-import { currentText, loadDoc } from "../docs";
+import { currentSource, currentText, loadDoc } from "../docs";
+import { extractIncludes } from "../editor/latex";
 import { findWordInSource } from "../pdf/sourceWord";
 import { IS_MAC, kbd } from "../platform";
 import { t, tn, tx } from "../i18n";
-
-function extractIncludes(tex: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const re = /\\include\s*\{([^}]+)\}/g;
-  for (const line of tex.split(/\r?\n/)) {
-    let ci = -1;
-    let bs = 0;
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === "\\") bs++;
-      else if (line[i] === "%" && bs % 2 === 0) { ci = i; break; }
-      else bs = 0;
-    }
-    const code = ci >= 0 ? line.slice(0, ci) : line;
-    let m: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((m = re.exec(code))) {
-      const t = m[1].trim();
-      if (t && !seen.has(t)) {
-        seen.add(t);
-        out.push(t);
-      }
-    }
-  }
-  return out;
-}
 
 export default function PdfPane() {
   const s = useStore();
@@ -52,7 +27,7 @@ export default function PdfPane() {
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findState, setFindState] = useState({ cur: 0, total: 0 });
-  const [includes, setIncludes] = useState<string[]>([]);
+  const [includes, setIncludes] = useState<readonly string[]>([]);
 
   useEffect(() => {
     if (!scrollRef.current) return;
@@ -95,19 +70,36 @@ export default function PdfPane() {
     return () => { ro.disconnect(); v.destroy(); viewerRef.current = null; };
   }, []);
 
+  // Focus as the bar mounts. A delayed select() can select the first
+  // character the user has already entered, losing it on the next key.
+  const focusOnOpen = useRef(false);
+  const openFind = useCallback(() => {
+    const input = searchInputRef.current;
+    focusOnOpen.current = !input;
+    useStore.getState().setRightView("pdf");
+    setFindOpen(true);
+    input?.focus();
+    input?.select();
+  }, []);
+  useLayoutEffect(() => {
+    const input = searchInputRef.current;
+    if (!input || !focusOnOpen.current) return;
+    focusOnOpen.current = false;
+    input.focus();
+    input.select();
+  }, [findOpen, rightView]);
+
   // Keyboard shortcut Ctrl+Shift+P to find inside the PDF.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        useStore.getState().setRightView("pdf");
-        setFindOpen(true);
-        window.setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); }, 0);
+        openFind();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [openFind]);
 
   // Debounced in-PDF search.
   useEffect(() => {
@@ -122,15 +114,18 @@ export default function PdfPane() {
   useEffect(() => {
     if (!project) return;
     const main = project.meta.mainFile;
-    const openTxt = currentText(main);
+    const update = (next: readonly string[]) => {
+      setIncludes((prev) => prev.length === next.length && prev.every((s, i) => s === next[i]) ? prev : next);
+    };
+    const openTxt = currentSource(main);
     if (openTxt !== null) {
-      setIncludes(extractIncludes(openTxt));
+      update(extractIncludes(openTxt));
       return;
     }
     let cancelled = false;
     api.readText(project.path, main).then((txt) => {
-      if (!cancelled) setIncludes(extractIncludes(txt));
-    }).catch(() => { if (!cancelled) setIncludes([]); });
+      if (!cancelled) update(extractIncludes(txt));
+    }).catch(() => { if (!cancelled) update([]); });
     return () => { cancelled = true; };
   }, [project?.path, project?.meta.mainFile, s.dirtyTick]);
 
@@ -237,11 +232,7 @@ export default function PdfPane() {
           disabled={!compile.pdfData}
           onClick={() => {
             if (findOpen) closeFind();
-            else {
-              s.setRightView("pdf");
-              setFindOpen(true);
-              window.setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); }, 0);
-            }
+            else openFind();
           }}
         ><Search size={14} /></button>
         {s.includeOnly && (
