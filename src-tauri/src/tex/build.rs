@@ -1113,6 +1113,10 @@ pub async fn compile(
             summary.fatal = true;
             summary.errors += 1;
             summary.entries.push(LogEntry::new(LogLevel::Error, format!("{engine_name} exited before writing the log.")));
+        } else if out.code != Some(0) && summary.errors == 0 {
+            // A crash can leave a fresh log without a TeX diagnostic. Allow the
+            // normal plain retry, but never build a format from a failed run.
+            summary.fatal = true;
         }
 
         // A cached preamble that misbehaves: fall back to a normal pass and remember it.
@@ -1378,6 +1382,24 @@ fn normalize_rel_join(prefix: &str, rel: &str) -> String {
     segs.join("/")
 }
 
+// A killed engine can leave a non-empty PDF, even one mentioned in the log.
+// Check only the header and final block of TeX output, not every page.
+fn pdf_has_markers(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0; 5];
+    file.read_exact(&mut header)?;
+    if &header != b"%PDF-" {
+        return Ok(false);
+    }
+    let mut tail = [0; 1024];
+    let len = file.metadata()?.len();
+    let n = len.min(tail.len() as u64) as usize;
+    file.seek(SeekFrom::Start(len - n as u64))?;
+    file.read_exact(&mut tail[..n])?;
+    Ok(tail[..n].trim_ascii_end().ends_with(b"%%EOF"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish(
     status: &str,
@@ -1408,6 +1430,26 @@ fn finish(
             }
         }
     }
+    // Only the final engine pass counts. A failed cached pass can be
+    // superseded by a successful plain retry. DVI conversion must also succeed.
+    let last_engine = passes.iter().rev().find(|p| p.tool == engine);
+    let converter = passes.last().filter(|p| p.tool == "dvipdfmx");
+    let failed = last_engine.into_iter().chain(converter).find(|p| p.exit_code != Some(0));
+    let pdf_path = bd.join(format!("{job}.pdf"));
+    let evidence = if engine != "latex" && failed.is_none() { raw_log.as_str() } else { "" };
+    let fresh = status == "done" && is_file_fresh(&pdf_path, pdf_before, evidence);
+    let pdf_ok = fresh && pdf_has_markers(&pdf_path).unwrap_or(false);
+    if status == "done" && !entries.iter().any(|e| e.level == LogLevel::Error) {
+        if let Some(pass) = failed {
+            let message = match pass.exit_code {
+                Some(code) => format!("{} exited with code {code}.", pass.tool),
+                None => format!("{} terminated without an exit code.", pass.tool),
+            };
+            entries.push(LogEntry::new(LogLevel::Error, message));
+        } else if fresh && !pdf_ok {
+            entries.push(LogEntry::new(LogLevel::Error, "The output PDF is incomplete or unreadable."));
+        }
+    }
     // Deduplicate entries BEFORE tallying errors/warnings/typesetting counts.
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
     entries.retain(|e| {
@@ -1418,26 +1460,10 @@ fn finish(
     let warnings = entries.iter().filter(|e| matches!(e.level, LogLevel::Warning)).count();
     let typesetting = entries.iter().filter(|e| matches!(e.level, LogLevel::Typesetting)).count();
 
-    let pdf_path = bd.join(format!("{job}.pdf"));
     let synctex = [bd.join(format!("{job}.synctex.gz")), bd.join(format!("{job}.synctex"))]
         .into_iter()
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().to_string());
-    let pdf_ok = std::fs::metadata(&pdf_path)
-        .ok()
-        .map(|m| {
-            if m.len() == 0 {
-                return false;
-            }
-            match (pdf_before, m.modified().ok()) {
-                (Some((old_t, old_len)), Some(new_t)) => {
-                    new_t != old_t || m.len() != old_len || (engine != "latex" && raw_log.contains("Output written on "))
-                }
-                (None, _) => true,
-                (Some(_), None) => raw_log.contains("Output written on "),
-            }
-        })
-        .unwrap_or(false);
     let status = match status {
         "done" => {
             if !pdf_ok {
@@ -1566,6 +1592,95 @@ fn is_file_fresh(path: &Path, before: Option<(SystemTime, u64)>, raw_log: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COMPLETE: &[u8] = b"%PDF-1.5\n...\n%%EOF\r\n";
+
+    fn finish_fixture(
+        status: &str,
+        steps: &[(&str, Option<i32>)],
+        bytes: &[u8],
+        unchanged: bool,
+        entries: Vec<LogEntry>,
+    ) -> CompileResult {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bd = std::env::temp_dir().join(format!("vt-output-{}-{}-{seq}", std::process::id(), crate::util::now_ms()));
+        std::fs::create_dir(&bd).unwrap();
+        let file = bd.join("main.pdf");
+        std::fs::write(&file, bytes).unwrap();
+        let before = if unchanged { Some(file_stamp(&file).unwrap()) } else { None };
+        let passes = steps.iter().map(|&(tool, exit_code)| PassInfo {
+            tool: tool.into(), label: tool.into(), ms: 1, exit_code,
+        }).collect();
+        let result = finish(
+            status, &bd, "main", &bd, &bd, Instant::now(), before, passes, entries,
+            "Output written on main.pdf (1 page).".into(), None, String::new(), "off".into(),
+            &CompileOptions::default(), steps[0].0,
+        );
+        if let Some(view) = &result.pdf {
+            assert!(Path::new(view).starts_with(bd.join("_view")));
+            assert_eq!(std::fs::read(view).unwrap(), bytes);
+        } else {
+            assert!(!bd.join("_view").exists());
+        }
+        std::fs::remove_dir_all(bd).unwrap();
+        result
+    }
+
+    #[test]
+    fn incomplete_pdf_never_reaches_the_viewer_even_with_a_success_log() {
+        for bytes in [b"%PD".as_slice(), b"%PDF-1.7\n...", b"junk\n%%EOF\n", b"%PDF-1.7\n%%EOF\npartial"] {
+            for exit in [Some(0), Some(29), None] {
+                let r = finish_fixture("done", &[("pdflatex", exit)], bytes, false, vec![]);
+                assert_eq!(r.status, "failure");
+                assert!(r.pdf.is_none());
+                assert_eq!(r.errors, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_final_engine_or_converter_is_an_error_with_a_complete_preview() {
+        let latex = ("latex", Some(0));
+        for steps in [
+            vec![("pdflatex", Some(29))],
+            vec![("xelatex", None)],
+            vec![("lualatex", Some(0)), ("lualatex", Some(1))],
+            vec![latex, ("dvipdfmx", Some(1))],
+            vec![("latex", Some(1)), ("dvipdfmx", Some(0))],
+        ] {
+            let r = finish_fixture("done", &steps, COMPLETE, false, vec![]);
+            assert_eq!(r.status, "error");
+            assert_eq!(r.errors, 1);
+            assert!(r.pdf.is_some());
+            let stale = finish_fixture("done", &steps, COMPLETE, true, vec![]);
+            assert_eq!(stale.status, "failure");
+            assert!(stale.pdf.is_none());
+        }
+        let diagnostic = LogEntry::new(LogLevel::Error, "Undefined control sequence.");
+        let r = finish_fixture("done", &[("pdflatex", Some(1))], COMPLETE, false, vec![diagnostic.clone()]);
+        assert_eq!(r.entries, vec![diagnostic]);
+        assert_eq!(r.status, "error");
+        assert!(r.pdf.is_some());
+    }
+
+    #[test]
+    fn recovered_preamble_and_cancelled_compiles_keep_their_final_status() {
+        let mut large = b"%PDF-1.5\n".to_vec();
+        large.resize(8192, b'x');
+        large.extend_from_slice(b"\n%%EOF\n");
+        let steps = [("pdflatex", Some(1)), ("pdflatex", Some(0))];
+        let r = finish_fixture("done", &steps, &large, false, vec![]);
+        assert_eq!(r.status, "success");
+        assert_eq!(r.errors, 0);
+        assert!(r.pdf.is_some());
+        for status in ["cancelled", "timeout"] {
+            let r = finish_fixture(status, &[("pdflatex", None)], COMPLETE, false, vec![]);
+            assert_eq!(r.status, status);
+            assert_eq!(r.errors, 0);
+            assert!(r.pdf.is_none());
+        }
+    }
 
     fn test_distro() -> TexDistro {
         TexDistro {
