@@ -125,6 +125,8 @@ container that has no network access, can read only the project and can write on
 If a project belongs in the sandbox and Docker isn't available, VellTeX doesn't compile it, rather than
 compiling it unprotected. Without Docker nothing changes: everything compiles with your own TeX distribution.
 
+**The sandbox has not been tested on macOS yet.** It has been tested with real containers on Windows and Linux.
+
 The sandbox covers compiling only. Word import and export (Pandoc, Ghostscript) still run directly on your
 computer, and a container is strong protection but not as strong as a separate computer.
 

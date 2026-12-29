@@ -1019,5 +1019,6 @@
   "Accessories…": "Lisäohjelmat…",
   "Docker:": "Docker:",
   "Same as app setting": "Sama kuin sovelluksen asetus",
-  "Docker asks to share the folder: answer in its window": "Docker pyytää lupaa jakaa kansio: vastaa sen ikkunassa"
+  "Docker asks to share the folder: answer in its window": "Docker pyytää lupaa jakaa kansio: vastaa sen ikkunassa",
+  "The sandbox has not been tested on macOS yet.": "Hiekkalaatikkoa ei ole vielä testattu macOS:ssä."
 }

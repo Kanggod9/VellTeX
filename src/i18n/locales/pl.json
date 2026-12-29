@@ -1037,5 +1037,6 @@
   "Accessories…": "Akcesoria…",
   "Docker:": "Docker:",
   "Same as app setting": "Tak jak w ustawieniach aplikacji",
-  "Docker asks to share the folder: answer in its window": "Docker prosi o udostępnienie folderu: odpowiedz w jego oknie"
+  "Docker asks to share the folder: answer in its window": "Docker prosi o udostępnienie folderu: odpowiedz w jego oknie",
+  "The sandbox has not been tested on macOS yet.": "Piaskownica nie była jeszcze testowana w systemie macOS."
 }

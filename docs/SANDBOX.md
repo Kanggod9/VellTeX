@@ -84,7 +84,7 @@ Mount sources are canonicalized first. That resolves links, junctions and `subst
 | | File owner (`--user`) | Good to know |
 |---|---|---|
 | **Windows** (Docker Desktop) | any; `1000:1000` | Drive paths work with spaces, commas and Unicode. `\\server\share` cannot be mounted and is refused with an explanation. Docker must use Linux containers. |
-| **macOS** (Docker Desktop, OrbStack, Colima) | the user's own IDs | Docker Desktop shares `/Users`, `/Volumes`, `/private`, `/tmp` by default; a project elsewhere must be added under File sharing. Apps started from the Dock have a short `PATH`, so `docker` is also looked up in the usual folders. |
+| **macOS** (Docker Desktop, OrbStack, Colima) | the user's own IDs | **Not tested yet.** Docker Desktop shares `/Users`, `/Volumes`, `/private`, `/tmp` by default; a project elsewhere must be added under File sharing. Apps started from the Dock have a short `PATH`, so `docker` is also looked up in the usual folders. |
 | **Linux** (Docker Engine) | the user's own IDs | Otherwise output would belong to root. With `userns-remap`, `--userns host` keeps the IDs meaningful. |
 | **Linux** (rootless, or Docker Desktop) | `0:0` | Root in there *is* the user outside; any other ID could not write. |
 | **Linux with SELinux** (Fedora) | as above | `label=disable`, because `:Z` would relabel the user's files on disk. The other layers stay. |
@@ -106,6 +106,10 @@ recommend rootless mode.
 
 ## Limits
 
+* **Untested on macOS.** The app and its other tests run there, but no document has been compiled in the sandbox on
+  a Mac yet. Folder sharing and file ownership are what to check first (`npm run test:sandbox`). When it passes,
+  remove this note, the ones in the table above and in `README.md`, and the line on the Docker card in
+  `SetupDialog.tsx`.
 * Only compiling is sandboxed. Pandoc and Ghostscript (Word import and export) run locally.
 * Packages cannot be installed into the image on demand, so VellTeX does not offer to. The full image has
   everything in TeX Live. The small one lacks even `mylatexformat`, so there the preamble is never cached.

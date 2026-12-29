@@ -1001,5 +1001,6 @@
   "Accessories…": "부속 프로그램…",
   "Docker:": "Docker:",
   "Same as app setting": "앱 설정과 같음",
-  "Docker asks to share the folder: answer in its window": "Docker가 폴더 공유를 요청합니다. Docker 창에서 응답하세요"
+  "Docker asks to share the folder: answer in its window": "Docker가 폴더 공유를 요청합니다. Docker 창에서 응답하세요",
+  "The sandbox has not been tested on macOS yet.": "샌드박스는 아직 macOS에서 테스트되지 않았습니다."
 }

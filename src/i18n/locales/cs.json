@@ -1037,5 +1037,6 @@
   "Accessories…": "Příslušenství…",
   "Docker:": "Docker:",
   "Same as app setting": "Stejně jako v nastavení aplikace",
-  "Docker asks to share the folder: answer in its window": "Docker žádá o sdílení složky: odpovězte v jeho okně"
+  "Docker asks to share the folder: answer in its window": "Docker žádá o sdílení složky: odpovězte v jeho okně",
+  "The sandbox has not been tested on macOS yet.": "Sandbox zatím nebyl na macOS otestován."
 }

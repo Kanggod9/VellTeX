@@ -1019,5 +1019,6 @@
   "Accessories…": "Tilbehør …",
   "Docker:": "Docker:",
   "Same as app setting": "Samme som appinnstillingen",
-  "Docker asks to share the folder: answer in its window": "Docker ber om å dele mappen: svar i vinduet"
+  "Docker asks to share the folder: answer in its window": "Docker ber om å dele mappen: svar i vinduet",
+  "The sandbox has not been tested on macOS yet.": "Sandkassen er ikke testet på macOS ennå."
 }

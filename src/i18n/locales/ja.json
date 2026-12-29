@@ -1001,5 +1001,6 @@
   "Accessories…": "アクセサリ…",
   "Docker:": "Docker:",
   "Same as app setting": "アプリの設定と同じ",
-  "Docker asks to share the folder: answer in its window": "Docker がフォルダーの共有許可を求めています。Docker のウィンドウで回答してください"
+  "Docker asks to share the folder: answer in its window": "Docker がフォルダーの共有許可を求めています。Docker のウィンドウで回答してください",
+  "The sandbox has not been tested on macOS yet.": "サンドボックスは macOS ではまだテストされていません。"
 }

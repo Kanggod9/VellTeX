@@ -1037,5 +1037,6 @@
   "Accessories…": "Дополнения…",
   "Docker:": "Docker:",
   "Same as app setting": "Как в настройках приложения",
-  "Docker asks to share the folder: answer in its window": "Docker просит доступ к папке: ответьте в его окне"
+  "Docker asks to share the folder: answer in its window": "Docker просит доступ к папке: ответьте в его окне",
+  "The sandbox has not been tested on macOS yet.": "Песочница ещё не проверялась на macOS."
 }

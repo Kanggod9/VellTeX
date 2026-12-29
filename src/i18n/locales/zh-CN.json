@@ -1001,5 +1001,6 @@
   "Accessories…": "附加组件…",
   "Docker:": "Docker：",
   "Same as app setting": "与应用设置相同",
-  "Docker asks to share the folder: answer in its window": "Docker 请求共享该文件夹：请在其窗口中作答"
+  "Docker asks to share the folder: answer in its window": "Docker 请求共享该文件夹：请在其窗口中作答",
+  "The sandbox has not been tested on macOS yet.": "沙盒尚未在 macOS 上测试。"
 }

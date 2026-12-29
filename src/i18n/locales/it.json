@@ -1019,5 +1019,6 @@
   "Accessories…": "Accessori…",
   "Docker:": "Docker:",
   "Same as app setting": "Come nelle impostazioni dell'app",
-  "Docker asks to share the folder: answer in its window": "Docker chiede di condividere la cartella: rispondi nella sua finestra"
+  "Docker asks to share the folder: answer in its window": "Docker chiede di condividere la cartella: rispondi nella sua finestra",
+  "The sandbox has not been tested on macOS yet.": "La sandbox non è ancora stata provata su macOS."
 }

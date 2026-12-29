@@ -1019,5 +1019,6 @@
   "Accessories…": "Ek programlar…",
   "Docker:": "Docker:",
   "Same as app setting": "Uygulama ayarıyla aynı",
-  "Docker asks to share the folder: answer in its window": "Docker klasörü paylaşmak istiyor: penceresinde yanıtlayın"
+  "Docker asks to share the folder: answer in its window": "Docker klasörü paylaşmak istiyor: penceresinde yanıtlayın",
+  "The sandbox has not been tested on macOS yet.": "Korumalı alan macOS'te henüz test edilmedi."
 }

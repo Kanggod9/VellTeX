@@ -476,6 +476,7 @@ function DockerCard({ os, highlight, cardRef }: { os: OS; highlight: boolean; ca
     <Card title="Docker" badge={t("Optional · compiles in a sandbox")} highlight={highlight} cardRef={cardRef}>
       <div className="col" style={{ gap: 8 }}>
         <div className="small muted">{t("For documents you did not write yourself: TeX runs in a Docker container that has no network access, can only read the project, and can only write to its build folder.")}</div>
+        {os === "macos" && <div className="small"><AlertTriangle size={13} color="var(--warn)" style={{ verticalAlign: "-2px" }} /> {t("The sandbox has not been tested on macOS yet.")}</div>}
         {!st ? <span className="spinner" /> : ready ? (
           <div className="col" style={{ gap: 2 }}>
             <div className="row small"><CheckCircle2 size={14} color="var(--accent)" /><b>{st.version}</b></div>

@@ -1019,5 +1019,6 @@
   "Accessories…": "Accessoires…",
   "Docker:": "Docker:",
   "Same as app setting": "Zelfde als app-instelling",
-  "Docker asks to share the folder: answer in its window": "Docker vraagt om de map te delen: antwoord in het venster ervan"
+  "Docker asks to share the folder: answer in its window": "Docker vraagt om de map te delen: antwoord in het venster ervan",
+  "The sandbox has not been tested on macOS yet.": "De sandbox is nog niet getest op macOS."
 }
