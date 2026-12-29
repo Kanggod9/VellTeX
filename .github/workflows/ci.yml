@@ -61,6 +61,16 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      # Real containers: file ownership and permissions on Linux Engine. The Windows and macOS runners have
+      # no Linux containers.
+      - name: Docker sandbox tests
+        if: runner.os == 'Linux'
+        env:
+          VELLTEX_TEST_IMAGE: texlive/texlive:latest-small
+        run: |
+          docker pull --quiet "$VELLTEX_TEST_IMAGE"
+          npm run test:sandbox
+
       # The MCP server and CLI run inside the VellTeX executable before any window opens, so this works
       # on headless runners. VELLTEX_MCP_NO_LAUNCH keeps the tool call from starting the app.
       - name: Agent interface smoke test (MCP over stdio, CLI)

@@ -13,6 +13,7 @@ import { t } from "./i18n";
 
 /** A compile stage from the backend ("pdfLaTeX (pass 2)", "makeindex"), in the interface language. */
 const stageText = (stage: string) => {
+  if (stage === "docker-permission") return t("Docker asks to share the folder: answer in its window");
   const m = /^(.*) \(pass (\d+)\)$/.exec(stage);
   return m ? t("{tool} (pass {n})", { tool: m[1], n: m[2] }) : stage;
 };
@@ -45,7 +46,7 @@ export type Dialog =
   | { kind: "prompt"; title: string; label: string; value: string; onOk: (v: string) => void; okText?: string }
   | { kind: "confirm"; title: string; message: string; onOk: () => void; danger?: boolean; okText?: string }
   | { kind: "report"; title: string; intro: string; items: string[] }
-  | { kind: "setup"; focus?: "tex" | "pandoc" };
+  | { kind: "setup"; focus?: "tex" | "pandoc" | "docker" };
 
 export interface Toast { id: number; kind: "info" | "error" | "success"; text: string }
 
@@ -565,7 +566,8 @@ export const useStore = create<Store>((set, get) => ({
       // delete it for everyone), not a package to install; and no dialog the user has open is replaced.
       const held = useCollab.getState().status?.pendingDeletions ?? [];
       const missing = result.entries.find((e) => e.missingFile && !heldFile(e.missingFile, held));
-      if (missing?.missingFile && result.status === "failure" && !get().dialog) {
+      // Packages are installed into the TeX Live of this computer, which would not help the sandbox.
+      if (missing?.missingFile && result.status === "failure" && !result.sandbox && !get().dialog) {
         get().setDialog({ kind: "missingPackage", file: missing.missingFile });
       }
       if (settings.compile.syncAfterCompile && get().activeFile) {
@@ -577,6 +579,8 @@ export const useStore = create<Store>((set, get) => ({
       if (my !== compileSeq) return;
       set((s) => ({ compile: { ...s.compile, running: false, stage: "" } }));
       get().toast(errMsg(e), "error");
+      // The sandbox is not set up: show what is missing (after an explicit compile only).
+      if (/^Sandbox: .*Accessories/s.test(errMsg(e)) && !opts?.auto && !get().dialog) get().setDialog({ kind: "setup", focus: "docker" });
       return undefined;
     } finally {
       if (my === compileSeq && get().compile.pending) {

@@ -32,7 +32,11 @@ pub async fn get_settings(state: St<'_>) -> CmdResult<serde_json::Value> {
 #[tauri::command]
 pub async fn patch_settings(state: St<'_>, patch: serde_json::Value) -> CmdResult<serde_json::Value> {
     let bin_changed = patch.pointer("/tex/binDir").is_some();
+    let sandbox_changed = patch.get("sandbox").is_some();
     let v = state.settings.patch(patch)?;
+    if sandbox_changed {
+        state.invalidate_sandbox();
+    }
     if bin_changed {
         state.invalidate_distro();
     }
@@ -152,7 +156,10 @@ pub async fn create_project(state: St<'_>, name: String, template_id: Option<Str
         let templates = project::list_templates(builtin_dir(&s).as_deref());
         let explicit_tid = template_id.filter(|t| !t.trim().is_empty());
         let tid = explicit_tid.as_deref().unwrap_or("blank");
-        let dst = if let Some(t) = templates.iter().find(|t| t.id == tid) {
+        let template = templates.iter().find(|t| t.id == tid);
+        // A template the user added may come from anywhere.
+        let own_content = template.is_none_or(|t| !t.user);
+        let dst = if let Some(t) = template {
             project::create_from_template(Path::new(&t.path), &parent, &name)?
         } else if explicit_tid.is_some() && tid != "blank" {
             anyhow::bail!("unknown template `{tid}`");
@@ -170,6 +177,11 @@ pub async fn create_project(state: St<'_>, name: String, template_id: Option<Str
             project::write_meta(&dst, &m)?;
             dst
         };
+        if own_content {
+            s.trust.set_created(&dst)?;
+        } else {
+            s.trust.forget(&dst)?;
+        }
         s.settings.push_recent(&dst)?;
         Ok(project::project_info(&dst))
     })
@@ -213,6 +225,8 @@ pub async fn import_zip(state: St<'_>, zip: String) -> CmdResult<project::Projec
     let s = state.inner().clone();
     Ok(tokio::task::spawn_blocking(move || -> anyhow::Result<project::ProjectInfo> {
         let dst = overleaf::import_zip(Path::new(&zip), &s.settings.projects_root(), None)?;
+        // Nothing decided about an earlier project of this name applies to this one.
+        s.trust.forget(&dst)?;
         s.settings.push_recent(&dst)?;
         Ok(project::project_info(&dst))
     })
@@ -228,6 +242,13 @@ pub async fn import_folder(state: St<'_>, folder: String) -> CmdResult<project::
             let mut m = project::detect_meta(&r);
             m.created = crate::util::now_ms();
             project::write_meta(&r, &m)?;
+        } else if !s.settings.recent_projects().iter().any(|p| crate::util::path_key(p) == crate::util::path_key(&r)) {
+            // Settings that came with a folder must not switch on shell-escape by themselves.
+            let mut m = project::read_meta(&r);
+            if m.shell_escape {
+                m.shell_escape = false;
+                project::write_meta(&r, &m)?;
+            }
         }
         s.settings.push_recent(&r)?;
         Ok(project::project_info(&r))
@@ -265,6 +286,7 @@ pub async fn duplicate_project(state: St<'_>, path: String, name: String) -> Cmd
         m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         m.created = crate::util::now_ms();
         project::write_meta(&dst, &m)?;
+        s.trust.copy(&r, &dst)?;
         s.settings.push_recent(&dst)?;
         Ok(project::project_info(&dst))
     })
@@ -306,6 +328,7 @@ pub async fn rename_project(state: St<'_>, path: String, name: String) -> CmdRes
         let mut m = project::read_meta(&dst);
         m.name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         project::write_meta(&dst, &m)?;
+        s_move.trust.relocate(&r, &dst)?;
         s_move.settings.remove_recent(&r)?;
         s_move.settings.push_recent(&dst)?;
         Ok((project::project_info(&dst), dst))
@@ -339,6 +362,7 @@ pub async fn trash_project(state: St<'_>, path: String) -> CmdResult<()> {
             }
         }
         trash::delete(&r)?;
+        s.trust.forget(&r)?;
         s.settings.remove_recent(&r)?;
         Ok(())
     })
@@ -571,16 +595,25 @@ pub async fn compile(app: tauri::AppHandle, state: St<'_>, path: String, options
     };
     let mut fmt_job = None;
     let result = async {
+        let decision = s.sandbox_decision(&r);
         let distro = tokio::task::spawn_blocking({
             let s = s.clone();
-            move || s.distro()
+            // Without a working sandbox a project that needs it is not compiled at all.
+            move || if decision.sandbox { s.sandbox_distro().map(Some) } else { Ok(s.distro()) }
         })
-        .await?;
+        .await??;
         if *rx.borrow() {
             return Ok(cancelled_result(&options));
         }
         let distro = distro.ok_or_else(|| anyhow::anyhow!("No TeX distribution found. Open Settings → TeX distribution to install or locate one."))?;
-        build::compile(&distro, &r, &options, rx, &progress, &mut fmt_job).await
+        let mut res = build::compile(&distro, &r, &options, rx, &progress, &mut fmt_job).await;
+        match &mut res {
+            Ok(done) => done.sandbox = decision.sandbox,
+            // Docker may have been stopped, or its image removed: look again next time.
+            Err(e) if e.is::<crate::tex::sandbox::SandboxError>() => s.invalidate_sandbox(),
+            Err(_) => {}
+        }
+        res
     }.await;
     {
         let mut m = s.compiles.lock();
@@ -640,7 +673,37 @@ fn cancelled_result(o: &build::CompileOptions) -> build::CompileResult {
         tex_cwd: String::new(),
         console_tail: String::new(),
         page_count_hint: None,
+        sandbox: false,
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSandbox {
+    /// "off" | "untrusted" | "always"
+    pub mode: &'static str,
+    /// The user's decision for this project, if any.
+    pub choice: Option<crate::trust::Choice>,
+    pub decision: crate::trust::Decision,
+}
+
+fn project_sandbox(s: &AppState, r: &Path) -> ProjectSandbox {
+    ProjectSandbox { mode: s.sandbox_mode().as_str(), choice: s.trust.get(r).choice, decision: s.sandbox_decision(r) }
+}
+
+/// Where a project compiles, and why.
+#[tauri::command]
+pub async fn sandbox_project(state: St<'_>, path: String) -> CmdResult<ProjectSandbox> {
+    Ok(project_sandbox(&state, &root(&path)?))
+}
+
+/// Decide where a project compiles; `choice` None follows the app setting. Only the user may do this:
+/// the agent interface deliberately has no tool for it.
+#[tauri::command]
+pub async fn sandbox_set_project(state: St<'_>, path: String, choice: Option<crate::trust::Choice>) -> CmdResult<ProjectSandbox> {
+    let r = root(&path)?;
+    state.trust.set_choice(&r, choice)?;
+    Ok(project_sandbox(&state, &r))
 }
 
 #[tauri::command]
@@ -986,6 +1049,7 @@ pub async fn docx_import(state: St<'_>, docx: String, location: Option<String>) 
         m.engine = engine;
         m.created = crate::util::now_ms();
         project::write_meta(&dst, &m)?;
+        s.trust.forget(&dst)?;
         s.settings.push_recent(&dst)?;
         Ok(DocxImportResult { project: project::project_info(&dst), report })
     })
@@ -1108,7 +1172,15 @@ pub async fn git_clone(state: St<'_>, url: String) -> CmdResult<project::Project
         let mut m = project::detect_meta(&dst);
         m.created = crate::util::now_ms();
         let _ = project::write_meta(&dst, &m);
+    } else {
+        // A repository must not switch on shell-escape by itself.
+        let mut m = project::read_meta(&dst);
+        if m.shell_escape {
+            m.shell_escape = false;
+            project::write_meta(&dst, &m)?;
+        }
     }
+    state.trust.forget(&dst)?;
     state.settings.push_recent(&dst)?;
     Ok(project::project_info(&dst))
 }
@@ -1174,8 +1246,10 @@ pub async fn move_project_to(state: St<'_>, path: String, dest_parent: String, c
             }
         }
         project::copy_tree(&r, &dst, &[])?;
+        s_move.trust.copy(&r, &dst)?;
         if !copy {
             trash::delete(&r).map_err(|e| anyhow::anyhow!("copied to {}, but could not remove original folder: {e}", dst.display()))?;
+            s_move.trust.forget(&r)?;
             s_move.settings.remove_recent(&r)?;
         }
         s_move.settings.push_recent(&dst)?;
@@ -1420,6 +1494,7 @@ pub async fn collab_share(
 pub async fn collab_join(state: St<'_>, ticket: String, name: String) -> CmdResult<String> {
     let parent = state.settings.projects_root();
     let r = state.collab.join(&ticket, &name, &parent).await?;
+    state.trust.forget(&r)?;
     Ok(r.to_string_lossy().to_string())
 }
 

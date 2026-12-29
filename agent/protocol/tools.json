@@ -780,8 +780,8 @@
     {
       "name": "setup_tex",
       "group": "packages",
-      "title": "Set up TeX Live and Pandoc",
-      "description": "Help → Set up TeX Live and Pandoc: report whether a TeX distribution and Pandoc are installed and where new installs would go, or start VellTeX's one-click install of TeX Live (small: about 1 GB and 10–30 min, full: about 5 GB and 1–2 h) or Pandoc, or cancel one. Installs run in the background and show their progress in the window; call again with action status to follow them. Ask the user before installing.",
+      "title": "Accessories (TeX Live, Pandoc)",
+      "description": "Help → Accessories: report whether a TeX distribution, Pandoc and the optional Docker sandbox are available and where new installs would go, or start VellTeX's one-click install of TeX Live (small: about 1 GB and 10–30 min, full: about 5 GB and 1–2 h) or Pandoc, or cancel one. Installs run in the background and show their progress in the window; call again with action status to follow them. Ask the user before installing.",
       "inputSchema": {
         "type": "object",
         "properties": {

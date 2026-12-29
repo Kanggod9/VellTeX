@@ -3,11 +3,11 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, AlertTriangle, Info, Cloud, GitBranch, FileArchive, Package, Image as ImageIcon } from "lucide-react";
 import { useStore, ENGINE_LABEL, type Dialog as D } from "../store";
-import { api, errMsg, type CompatReport, type TemplateInfo, type WordCount } from "../api";
+import { api, errMsg, type CompatReport, type ProjectSandbox, type SandboxChoice, type TemplateInfo, type WordCount } from "../api";
 import { Dialog, fmtBytes } from "./ui";
 import { getActiveView, insertText } from "../editor/commands";
 import { index } from "../editor/projectIndex";
-import SetupDialog, { useSetupAutoPrompt } from "./SetupDialog";
+import SetupDialog, { SandboxMode, SandboxModeHint, useSetupAutoPrompt } from "./SetupDialog";
 import { EXE, keychain, joinPath, kbd, IS_MAC, cloudFolderLabels } from "../platform";
 import { SPELL_DIALECTS, dialectLabel } from "../settings";
 import { AgentSettings } from "../../agent/webview/AgentUi";
@@ -509,6 +509,11 @@ function TexSettings() {
         <span className="small faint">{t("One-click TeX Live and Pandoc setup, or instructions for installing them yourself.")}</span>
       </div>
       <div className="form-grid">
+        <label>{t("Compile in the sandbox")}</label>
+        <div className="col" style={{ gap: 6 }}>
+          <div className="row"><SandboxMode /><button className="btn" onClick={() => s.setDialog({ kind: "setup", focus: "docker" })}>{t("Accessories…")}</button></div>
+          <SandboxModeHint />
+        </div>
         <label>{t("Custom bin folder")}</label>
         <div className="row">
           <input className="input grow" placeholder={t("e.g. C:\\texlive\\2026\\bin\\windows (leave empty to auto-detect)")} value={bin} onChange={(e) => setBin(e.target.value)} />
@@ -520,6 +525,33 @@ function TexSettings() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Where this project compiles. The backend keeps the decision outside the project's folder (src-tauri/src/trust.rs). */
+function ProjectSandboxRow({ path }: { path: string }) {
+  const toast = useStore((s) => s.toast);
+  const [st, setSt] = useState<ProjectSandbox | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.sandboxProject(path).then((r) => { if (alive) setSt(r); }).catch((e) => toast(errMsg(e), "error"));
+    return () => { alive = false; };
+  }, [path]);
+  const follows = st?.mode === "always" || !st?.choice;
+  return (
+    <>
+      <label>{t("Compile in")}</label>
+      <select
+        className="select"
+        disabled={!st || st.mode === "always"}
+        value={follows ? "" : st!.choice!}
+        onChange={(e) => api.sandboxSetProject(path, (e.target.value || null) as SandboxChoice | null).then(setSt).catch((err) => toast(errMsg(err), "error"))}
+      >
+        <option value="">{follows && st ? t("Same as app setting ({value})", { value: st.decision.sandbox ? t("Sandbox (Docker)") : t("This computer") }) : t("Same as app setting")}</option>
+        <option value="sandbox">{t("Sandbox (Docker)")}</option>
+        <option value="local">{t("This computer (I trust this project)")}</option>
+      </select>
+    </>
   );
 }
 
@@ -552,6 +584,7 @@ function ProjectSettings() {
         <option value="">{t("Same as app setting ({value})", { value: dialectLabel(s.settings.lint.dialect) })}</option>
         {SPELL_DIALECTS.map(([k]) => <option key={k} value={k}>{dialectLabel(k)}</option>)}
       </select>
+      <ProjectSandboxRow path={p.path} />
       <label>{t("Shell escape")}</label>
       <label className="check"><input type="checkbox" checked={p.meta.shellEscape} onChange={(e) => saveMeta({ shellEscape: e.target.checked })} /> {t("Allow -shell-escape (needed for minted, svg; Overleaf enables it)")}</label>
       <label>{t("Project dictionary")}</label>

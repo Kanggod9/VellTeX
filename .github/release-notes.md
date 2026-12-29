@@ -1,13 +1,12 @@
 **VellTeX** is a fast, local, Overleaf-compatible LaTeX editor.
 
-### What's new in 0.2.3
+### What's new in 0.2.4
 
-* **Editing large projects.** VellTeX reuses unchanged text and file tree rows as you type. It reads closed files in batches when indexing labels and citations, and keeps newer edits when an older read finishes late.
-* **More reliable pdfLaTeX builds.** A cached preamble could add a blank first page before a figure or table. This update fixes that layout issue and checks the saved format, compiler and project inputs before reuse. VellTeX rebuilds older preamble caches once.
-* **Failed builds.** VellTeX now reports compiler and DVI conversion failures even when the log has no error message. It keeps a complete preview available for inspection and rejects PDFs with a missing header or end marker.
-* **PDF search and SyncTeX.** Search reuses highlights, and repeated jumps between source and PDF use an index. Navigation also handles included files and more Windows filenames correctly.
-* **Live collaboration.** File requests now queue when a peer is busy and resume when a connection is available. Edits in shared background tabs stay in sync.
-* **History and agent tools.** VellTeX finds recent snapshots faster and does less work when an agent reads part of a long file or applies several edits together.
+* **Optional Docker sandbox for documents you don't trust.** With Docker installed, VellTeX can run TeX in a container that has no network access, can read only the project and can write only to its build folder. It is off by default. Turn it on in **Help → Accessories** for projects not created in VellTeX or for everything, or for one project in **Settings → This project**.
+* **Not tested on macOS yet.** The sandbox has been tested with real containers on Windows and Linux only. Compiling without it is unchanged on all three systems.
+* **If Docker isn't available,** a project that belongs in the sandbox is not compiled, instead of being compiled unprotected.
+* **Accessories.** "Install TeX Live & Pandoc" is now called **Accessories**. It also detects Docker, shows how to install it and downloads TeX Live for it (about 3 GB).
+* **Safer cloned and opened projects.** A project you clone or open for the first time can no longer arrive with shell escape already switched on.
 
 ### Downloads
 

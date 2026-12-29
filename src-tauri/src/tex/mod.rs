@@ -3,3 +3,4 @@
 pub mod build;
 pub mod distro;
 pub mod packages;
+pub mod sandbox;

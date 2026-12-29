@@ -2,6 +2,8 @@
 
 use crate::settings::SettingsStore;
 use crate::tex::distro::TexDistro;
+use crate::tex::sandbox::{self, DockerStatus, SandboxError};
+use crate::trust::{self, TrustStore};
 use crate::watcher::WatchState;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -49,6 +51,10 @@ pub struct AppState {
     pub resource_dir: RwLock<Option<PathBuf>>,
     /// Live collaboration sessions (collab/).
     pub collab: crate::collab::Manager,
+    /// Which projects are known to be safe.
+    pub trust: TrustStore,
+    /// The checked sandbox and its image name, until something about Docker changes.
+    sandbox: Mutex<Option<(String, TexDistro)>>,
 }
 
 impl AppState {
@@ -76,7 +82,46 @@ impl AppState {
             bib_words: Default::default(),
             resource_dir: RwLock::new(None),
             collab: Default::default(),
+            trust: TrustStore::load(),
+            sandbox: Mutex::new(None),
         }
+    }
+
+    pub fn sandbox_mode(&self) -> trust::Mode {
+        trust::Mode::parse(self.settings.str_at("/sandbox/mode").as_deref())
+    }
+
+    pub fn sandbox_image(&self) -> String {
+        self.settings.str_at("/sandbox/image").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| sandbox::DEFAULT_IMAGE.into())
+    }
+
+    /// Whether a project compiles in the sandbox, and why.
+    pub fn sandbox_decision(&self, project_root: &Path) -> trust::Decision {
+        trust::decide(self.sandbox_mode(), self.trust.get(project_root), self.collab.is_shared(project_root))
+    }
+
+    /// Look at Docker again.
+    pub fn docker_status(&self) -> DockerStatus {
+        let image = self.sandbox_image();
+        let (status, distro) = sandbox::detect(&image);
+        *self.sandbox.lock() = distro.map(|d| (image, d));
+        status
+    }
+
+    /// The distribution to compile with in the sandbox. Fails when it is not ready; callers must not
+    /// compile locally instead.
+    pub fn sandbox_distro(&self) -> anyhow::Result<TexDistro> {
+        let image = self.sandbox_image();
+        let cached = |s: &Self| s.sandbox.lock().as_ref().filter(|(i, _)| *i == image).map(|(_, d)| d.clone());
+        if let Some(d) = cached(self) {
+            return Ok(d);
+        }
+        let status = self.docker_status();
+        cached(self).ok_or_else(|| SandboxError(status.problem()).into())
+    }
+
+    pub fn invalidate_sandbox(&self) {
+        *self.sandbox.lock() = None;
     }
 
     pub fn compile_lock(&self, project_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -222,7 +267,7 @@ mod tests {
         TexDistro {
             kind: "texlive".into(), name: name.into(), version_line: String::new(),
             bin_dir: PathBuf::new(), root: None, bundled: false, tools: Default::default(),
-            texmf_local: None, system_packaged: false,
+            texmf_local: None, system_packaged: false, sandbox: None,
         }
     }
 

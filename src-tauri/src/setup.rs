@@ -12,6 +12,7 @@
 //!   archive extraction (no `..`, absolute paths or links), no shell interpolation of user data.
 
 use crate::state::AppState;
+use crate::tex::sandbox::{self, DockerStatus};
 use crate::util::CmdResult;
 use anyhow::{anyhow, bail, Context};
 use once_cell::sync::Lazy;
@@ -87,6 +88,8 @@ pub struct InstallDirs {
 pub struct RunningJobs {
     pub tex: bool,
     pub pandoc: bool,
+    /// The sandbox's TeX Live image is being downloaded.
+    pub docker: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -347,7 +350,7 @@ pub fn compute_status(state: &AppState) -> SetupStatus {
     let perl = find_perl();
     let running = {
         let j = JOBS.lock();
-        RunningJobs { tex: j.contains_key("tex"), pandoc: j.contains_key("pandoc") }
+        RunningJobs { tex: j.contains_key("tex"), pandoc: j.contains_key("pandoc"), docker: j.contains_key("docker") }
     };
     SetupStatus {
         os: os_name().into(),
@@ -376,7 +379,7 @@ pub fn compute_status(state: &AppState) -> SetupStatus {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupProgress {
-    /// "tex" | "pandoc"
+    /// "tex" | "pandoc" | "docker"
     pub kind: String,
     /// "download" | "extract" | "install" | "verify" | "done" | "error" | "cancelled"
     pub phase: String,
@@ -494,7 +497,14 @@ impl Drop for JobSlot {
 fn claim_job(kind: &'static str) -> anyhow::Result<(JobSlot, watch::Receiver<bool>)> {
     let mut jobs = JOBS.lock();
     if jobs.contains_key(kind) {
-        bail!("An installation of {} is already running.", if kind == "tex" { "TeX Live" } else { "Pandoc" });
+        bail!(
+            "An installation of {} is already running.",
+            match kind {
+                "tex" => "TeX Live",
+                "docker" => "the sandbox",
+                _ => "Pandoc",
+            }
+        );
     }
     let (tx, rx) = watch::channel(false);
     jobs.insert(kind, tx);
@@ -505,6 +515,7 @@ fn job_kind(kind: &str) -> anyhow::Result<&'static str> {
     match kind {
         "tex" => Ok("tex"),
         "pandoc" => Ok("pandoc"),
+        "docker" => Ok("docker"),
         _ => bail!("unknown setup kind: {kind}"),
     }
 }
@@ -1686,6 +1697,9 @@ pub async fn setup_status(state: St<'_>) -> CmdResult<SetupStatus> {
 #[tauri::command]
 pub async fn setup_choose_dir(state: St<'_>, kind: String, folder: Option<String>) -> CmdResult<SetupStatus> {
     let k = job_kind(&kind)?;
+    if k == "docker" {
+        return Err(anyhow!("Docker decides where its images are stored.").into());
+    }
     if JOBS.lock().contains_key(k) {
         return Err(anyhow!("An installation is running. Wait for it to finish (or cancel it) before choosing another folder.").into());
     }
@@ -1791,7 +1805,95 @@ pub async fn setup_install_texlive(app: tauri::AppHandle, state: St<'_>, scheme:
     }
 }
 
-/// Cancel a running install (`kind`: "tex" | "pandoc"). Returns false if none was running.
+/// Docker, its TeX Live image, and whether the sandbox is ready. Separate from [`setup_status`] because
+/// a Docker that is still starting can take many seconds to answer.
+#[tauri::command]
+pub async fn docker_status(state: St<'_>) -> CmdResult<DockerStatus> {
+    let s = state.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || s.docker_status()).await?)
+}
+
+/// Download the TeX Live image the sandbox compiles with, check it, and select it.
+#[tauri::command]
+pub async fn setup_pull_image(app: tauri::AppHandle, state: St<'_>, image: String) -> CmdResult<DockerStatus> {
+    let (_slot, rx) = claim_job("docker")?;
+    let job = Job::new("docker", reporter(&app), rx);
+    let done = async {
+        pull_image(&image, &job).await?;
+        job.phase("verify", None, "Checking the image");
+        state.settings.patch(json!({ "sandbox": { "image": image } }))?;
+        let s = state.inner().clone();
+        let st = tokio::task::spawn_blocking(move || s.docker_status()).await?;
+        if st.state != "ready" {
+            bail!(st.detail.clone().unwrap_or_else(|| st.problem()));
+        }
+        Ok(st)
+    };
+    match done.await {
+        Ok(st) => {
+            job.phase("done", Some(100.0), "The sandbox is ready.");
+            Ok(st)
+        }
+        Err(e) if is_cancelled(&e) => {
+            job.phase("cancelled", None, "Download cancelled.");
+            Err(e.into())
+        }
+        Err(e) => {
+            finish_error(&job, &e);
+            Err(e.into())
+        }
+    }
+}
+
+async fn pull_image(image: &str, job: &Job) -> anyhow::Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    if !sandbox::valid_image_name(image) {
+        bail!("{image:?} is not a valid image name.");
+    }
+    let docker = sandbox::find_docker().ok_or_else(|| anyhow!("Docker is not installed."))?;
+    let mut cmd = tokio::process::Command::new(&docker);
+    cmd.args(["pull", image]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    if let Some(dir) = docker.parent() {
+        // Docker's credential helpers are next to it.
+        cmd.env("PATH", crate::util::prepend_path(dir));
+    }
+    crate::util::hide_window_tokio(&mut cmd);
+    job.phase("download", None, "Contacting the image registry");
+    let mut child = cmd.spawn()?;
+    let mut out = tokio::io::BufReader::new(child.stdout.take().context("no output")?).lines();
+    let mut stderr = child.stderr.take().context("no output")?;
+    let errors = tokio::spawn(async move {
+        let mut s = String::new();
+        let _ = tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut s).await;
+        s
+    });
+    let mut progress = sandbox::PullProgress::default();
+    let mut cancel = job.cancel.clone();
+    loop {
+        let line = tokio::select! {
+            l = out.next_line() => l?,
+            // Docker stops the download when its client goes away.
+            _ = wait_cancel(&mut cancel) => {
+                let _ = child.kill().await;
+                return Err(Cancelled.into());
+            }
+        };
+        let Some(line) = line else { break };
+        job.push_log(&line);
+        if let Some((done, all)) = progress.line(&line) {
+            // The layers differ too much in size for a percentage to mean anything.
+            job.phase("download", None, format!("{done} of {all} parts finished"));
+        }
+    }
+    let status = child.wait().await?;
+    let errors = errors.await.unwrap_or_default();
+    if !status.success() {
+        bail!("The download failed: {}", errors.trim().lines().last().unwrap_or("unknown error"));
+    }
+    Ok(())
+}
+
+/// Cancel a running install (`kind`: "tex" | "pandoc" | "docker"). Returns false if none was running.
 #[tauri::command]
 pub async fn setup_cancel(kind: String) -> CmdResult<bool> {
     let k = job_kind(&kind)?;
